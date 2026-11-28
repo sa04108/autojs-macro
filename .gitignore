@@ -1,0 +1,69 @@
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*.Zone.Identifier
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+
+# Secrets & local configuration (never commit to public repo)
+.env
+.env.*
+!.env.example
+secrets.json
+*.secret.json
+*.secrets.json
+local.config.json
+*.local.json
+*.local.js
+*.keystore
+*.jks
+*.pem
+*.key
+
+# AutoJs6 / Android build & runtime artifacts
+*.apk
+*.aab
+*.apks
+build/
+dist/
+out/
+.autojs/
+.autojs6/
+
+# Runtime logs, UI dumps, captures & local user macros (may contain PII)
+logs/
+*.log
+dumps/
+captures/
+screenshots/
+macros/local/
+*.macro.local.json
+
+# Node.js / local test & lint tooling
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+coverage/
+.nyc_output/
+.eslintcache
+.cache/
+
+# Git worktrees & temporary files
+.worktrees/
+worktrees/
+tmp/
+temp/
+*.tmp
+*.bak
