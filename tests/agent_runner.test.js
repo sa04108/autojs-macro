@@ -1,0 +1,534 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const { createAutoJsAdapter } = require("../src/adapters/autojs_adapter");
+const { createCancellationToken } = require("../src/safety/guardrails");
+const {
+  MACRO_SCHEMA_VERSION,
+  buildAgentStepResponseSchema,
+  validateAction,
+  validateMacroDefinition
+} = require("../src/ai/schemas");
+const {
+  summarizeHistory,
+  buildAgentStepPrompt
+} = require("../src/ai/prompts");
+const { createConfirmDialog } = require("../src/ui/confirm_dialog");
+const {
+  resolveTemplateDeep,
+  createStuckDetector,
+  runAgentTask,
+  healStep
+} = require("../src/core/agent_runner");
+
+function makeScriptedGeminiClient(responses) {
+  let idx = 0;
+  const promptsSeen = [];
+  return {
+    promptsSeen,
+    generateJson: (req) => {
+      promptsSeen.push(req);
+      const data = responses[idx < responses.length ? idx : responses.length - 1];
+      idx += 1;
+      return { ok: true, data, status: 200, attempts: 1 };
+    }
+  };
+}
+
+test("schemas validate 13 DSL actions, reject non-whitelisted compute, and forbid nodeIndex in saved macros", () => {
+  assert.equal(
+    validateAction({ type: "tap", selector: { nodeIndex: 2 } }).valid,
+    true
+  );
+  assert.equal(
+    validateAction({ type: "compute", expressionType: "eval_js", saveAs: "x" }).valid,
+    false
+  );
+  assert.equal(
+    validateAction({ type: "compute", expressionType: "water_fill_equalize", saveAs: "plan" }).valid,
+    true
+  );
+
+  // Saved macro with volatile nodeIndex MUST be rejected
+  const badMacro = validateMacroDefinition({
+    schemaVersion: MACRO_SCHEMA_VERSION,
+    id: "m1",
+    name: "식권 정산",
+    steps: [{ type: "tap", selector: { nodeIndex: 1 } }]
+  });
+  assert.equal(badMacro.valid, false);
+
+  // Saved macro with stable selector passes
+  const goodMacro = validateMacroDefinition({
+    schemaVersion: MACRO_SCHEMA_VERSION,
+    id: "m1",
+    name: "식권 정산",
+    params: [{ name: "totalAmount", type: "number", required: true }],
+    steps: [{ type: "tap", selector: { id: "btn_start" }, onFailure: "ai_heal" }]
+  });
+  assert.equal(goodMacro.valid, true);
+});
+
+test("prompts apply sliding window history and inject vars summary and stuckFeedback", () => {
+  const history = [];
+  for (let i = 1; i <= 12; i += 1) {
+    history.push({ step: i, action: { type: "tap", selector: { text: `btn_${i}` } }, ok: true });
+  }
+  const summary = summarizeHistory(history, 4);
+  assert.ok(summary.includes("8 earlier steps omitted"));
+  assert.ok(summary.includes("Step 12:"));
+  assert.equal(summary.includes("Step 1:"), false);
+
+  const prompt = buildAgentStepPrompt({
+    goal: "정산 실행",
+    screenDump: { packageName: "com.example.meal", screenHash: "abcd1234", tree: [] },
+    history,
+    vars: { totalAmount: 10000 },
+    stuckFeedback: "Change strategy now"
+  });
+  assert.ok(prompt.userPrompt.includes("totalAmount"));
+  assert.ok(prompt.userPrompt.includes("Change strategy now"));
+});
+
+test("runAgentTask executes multi-step flow and records resolvedNodeSnapshot in trace", () => {
+  let screen = 1;
+  const adapter = createAutoJsAdapter({
+    now: () => 1000,
+    getWindows: () => {
+      if (screen === 1) {
+        return [
+          {
+            packageName: "com.example.meal",
+            children: [
+              {
+                packageName: "com.example.meal",
+                id: "com.example.meal:id/btn_go",
+                text: "정산 시작",
+                clickable: true,
+                bounds: [100, 500, 500, 600],
+                click: () => {
+                  screen = 2;
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      return [
+        {
+          packageName: "com.example.meal",
+          children: [
+            {
+              packageName: "com.example.meal",
+              text: "정산 완료 화면",
+              bounds: [100, 200, 600, 300]
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const gemini = makeScriptedGeminiClient([
+    { thought: "Tap start button", action: { type: "tap", selector: { nodeIndex: 1 } } },
+    { thought: "Done", action: { type: "finish", resultMessage: "완료되었습니다" } }
+  ]);
+
+  const res = runAgentTask({
+    goal: "정산 시작 눌러줘",
+    adapter,
+    geminiClient: gemini,
+    config: { maxSteps: 10, maxApiCalls: 10, piiMaskingEnabled: true }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.status, "finished");
+  assert.equal(res.trace.length, 2);
+  assert.equal(res.trace[0].resolvedNodeSnapshot.id, "com.example.meal:id/btn_go");
+  assert.equal(res.trace[0].resolvedNodeSnapshot.text, "정산 시작");
+});
+
+test("runAgentTask enforces maxSteps and maxApiCalls limits", () => {
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [{ packageName: "com.example.meal", text: "대기", clickable: true, click: () => true }]
+      }
+    ]
+  });
+
+  const loopingGemini = makeScriptedGeminiClient([
+    { thought: "loop", action: { type: "back", count: 1 } }
+  ]);
+
+  const budgetRes = runAgentTask({
+    goal: "loop",
+    adapter: createAutoJsAdapter({
+      getWindows: adapter.getWindows,
+      back: () => true
+    }),
+    geminiClient: loopingGemini,
+    config: { maxSteps: 10, maxApiCalls: 2 }
+  });
+  assert.equal(budgetRes.ok, false);
+  assert.equal(budgetRes.status, "budget_exceeded");
+  assert.equal(budgetRes.apiCalls, 2);
+});
+
+test("Stuck detector injects feedback on 3rd repeat and aborts on 2nd consecutive recovery failure", () => {
+  const detector = createStuckDetector({ threshold: 3, maxRecoveryFailures: 2 });
+  const act = { type: "tap", selector: { text: "안눌리는버튼" } };
+
+  assert.equal(detector.record("hash1", act).isStuck, false);
+  assert.equal(detector.record("hash1", act).isStuck, false);
+  const firstStuck = detector.record("hash1", act);
+  assert.equal(firstStuck.isStuck, true);
+  assert.equal(firstStuck.shouldAbort, false);
+  assert.ok(firstStuck.feedback.length > 0);
+
+  assert.equal(detector.record("hash1", act).isStuck, false);
+  assert.equal(detector.record("hash1", act).isStuck, false);
+  const secondStuck = detector.record("hash1", act);
+  assert.equal(secondStuck.isStuck, true);
+  assert.equal(secondStuck.shouldAbort, true);
+});
+
+test("runAgentTask stops before pay on sensitive tap and blocks blockedPackages", () => {
+  let payClicked = false;
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            text: "최종 결제하기",
+            clickable: true,
+            bounds: [100, 1800, 900, 1950],
+            click: () => {
+              payClicked = true;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const confirmDialog = createConfirmDialog({
+    uiPresenter: {
+      presentApproval: (req) => ({
+        approved: false,
+        stoppedBeforePay: Boolean(req.stopBeforePay),
+        reason: "stop_before_pay"
+      })
+    }
+  });
+
+  const gemini = makeScriptedGeminiClient([
+    { thought: "Tap pay", action: { type: "tap", selector: { text: "최종 결제하기" } } }
+  ]);
+
+  const stopRes = runAgentTask({
+    goal: "결제해줘",
+    adapter,
+    geminiClient: gemini,
+    confirmDialog,
+    config: { stopBeforePay: true }
+  });
+
+  assert.equal(stopRes.ok, false);
+  assert.equal(stopRes.status, "stopped_before_pay");
+  assert.equal(payClicked, false);
+
+  // Blocked package immediately halts before calling Gemini
+  const blockedAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.kakaobank.channel",
+        children: [{ packageName: "com.kakaobank.channel", text: "이체" }]
+      }
+    ]
+  });
+  const blockedGemini = makeScriptedGeminiClient([]);
+  const blockedRes = runAgentTask({
+    goal: "이체해줘",
+    adapter: blockedAdapter,
+    geminiClient: blockedGemini,
+    config: { blockedPackages: ["com.kakaobank.channel"] }
+  });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.status, "blocked");
+  assert.equal(blockedGemini.promptsSeen.length, 0);
+});
+
+test("runAgentTask E2E: ask_user -> scan_scroll_list -> compute(water_fill_equalize) -> apply_scroll_inputs -> finish", () => {
+  const inputValues = {};
+  let clock = 1000;
+
+  const adapter = createAutoJsAdapter({
+    now: () => clock,
+    sleep: (ms) => {
+      clock += ms;
+    },
+    getWindows: () => {
+      const sum = (Number(inputValues["김철수::개발팀"]) || 0) + (Number(inputValues["이영희::기획팀"]) || 0);
+      return [
+        {
+          packageName: "com.example.meal",
+          children: [
+            {
+              packageName: "com.example.meal",
+              id: "com.example.meal:id/rv_list",
+              scrollable: true,
+              bounds: [0, 200, 1080, 1200],
+              scrollForward: () => false,
+              scrollBackward: () => false,
+              children: [
+                {
+                  packageName: "com.example.meal",
+                  bounds: [0, 200, 1080, 400],
+                  children: [
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_name", text: "김철수" },
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_dept", text: "개발팀" },
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_balance", text: "15,000원" },
+                    {
+                      packageName: "com.example.meal",
+                      id: "com.example.meal:id/et_amount",
+                      editable: true,
+                      text: inputValues["김철수::개발팀"] || "",
+                      bounds: [600, 220, 1000, 360],
+                      performAction: () => true,
+                      setText: (v) => {
+                        inputValues["김철수::개발팀"] = v;
+                        return true;
+                      }
+                    }
+                  ]
+                },
+                {
+                  packageName: "com.example.meal",
+                  bounds: [0, 420, 1080, 620],
+                  children: [
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_name", text: "이영희" },
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_dept", text: "기획팀" },
+                    { packageName: "com.example.meal", id: "com.example.meal:id/tv_balance", text: "11,000원" },
+                    {
+                      packageName: "com.example.meal",
+                      id: "com.example.meal:id/et_amount",
+                      editable: true,
+                      text: inputValues["이영희::기획팀"] || "",
+                      bounds: [600, 440, 1000, 580],
+                      performAction: () => true,
+                      setText: (v) => {
+                        inputValues["이영희::기획팀"] = v;
+                        return true;
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              packageName: "com.example.meal",
+              id: "com.example.meal:id/tv_total",
+              text: `합계: ${sum}원`,
+              bounds: [0, 1300, 1080, 1400]
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const confirmDialog = createConfirmDialog({
+    uiPresenter: {
+      presentInput: () => ({
+        submitted: true,
+        values: { totalAmount: "10000" }
+      })
+    }
+  });
+
+  const itemRule = {
+    fields: { name: { id: "tv_name" }, dept: { id: "tv_dept" }, balance: { id: "tv_balance" } },
+    keyFields: ["name", "dept"],
+    valueField: "balance",
+    inputSelector: { id: "et_amount" }
+  };
+
+  const gemini = makeScriptedGeminiClient([
+    {
+      thought: "Ask total amount",
+      action: { type: "ask_user", promptMessage: "총 결제 금액?", fields: [{ name: "totalAmount" }] }
+    },
+    {
+      thought: "Scan balances",
+      action: {
+        type: "scan_scroll_list",
+        containerSelector: { id: "rv_list" },
+        itemRule,
+        saveAs: "scannedBalances"
+      }
+    },
+    {
+      thought: "Compute equalized payments",
+      action: {
+        type: "compute",
+        expressionType: "water_fill_equalize",
+        inputVars: { balances: "scannedBalances", totalAmount: "{{totalAmount}}" },
+        params: { unit: 100 },
+        saveAs: "paymentPlan"
+      }
+    },
+    {
+      thought: "Apply payments to scroll inputs",
+      action: {
+        type: "apply_scroll_inputs",
+        containerSelector: { id: "rv_list" },
+        itemRule,
+        dataVar: "paymentPlan",
+        totalSummarySelector: { id: "tv_total" },
+        expectedTotal: "{{totalAmount}}"
+      }
+    },
+    {
+      thought: "All inputs applied and verified",
+      action: { type: "finish", resultMessage: "식권 정산 입력 완료" }
+    }
+  ]);
+
+  const res = runAgentTask({
+    goal: "식권 잔액 균등 정산",
+    adapter,
+    geminiClient: gemini,
+    confirmDialog,
+    config: { maxSteps: 10, maxApiCalls: 10 },
+    settleOptions: { intervalMs: 10, timeoutMs: 100 }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.status, "finished");
+  // 15000 & 11000 draining 10000 -> 7000 & 3000 (both left with 8000!)
+  assert.equal(inputValues["김철수::개발팀"], "7000");
+  assert.equal(inputValues["이영희::기획팀"], "3000");
+});
+
+test("runAgentTask respects CancellationToken and healStep recovers from unexpected popup", () => {
+  const token = createCancellationToken();
+  token.cancel("stop_button");
+
+  assert.throws(
+    () =>
+      runAgentTask({
+        goal: "test cancel",
+        adapter: createAutoJsAdapter({ getWindows: () => [] }),
+        geminiClient: makeScriptedGeminiClient([]),
+        token
+      }),
+    (err) => err && err.isCancelledError === true
+  );
+
+  // healStep dismisses popup
+  let popupClosed = false;
+  const popupAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            text: "닫기",
+            clickable: true,
+            bounds: [400, 1000, 600, 1100],
+            click: () => {
+              popupClosed = true;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const healRes = healStep({
+    goal: "정산 진행",
+    failedStep: { type: "tap", selector: { id: "btn_next" } },
+    failureReason: "node_not_found",
+    adapter: popupAdapter,
+    geminiClient: makeScriptedGeminiClient([
+      { thought: "Dismiss ad popup", action: { type: "tap", selector: { text: "닫기" } } }
+    ])
+  });
+
+  assert.equal(healRes.ok, true);
+  assert.equal(popupClosed, true);
+  assert.deepEqual(resolveTemplateDeep({ a: "{{x}}", b: "total={{x}}" }, { x: 500 }), {
+    a: 500,
+    b: "total=500"
+  });
+});
+
+test("buildAgentStepResponseSchema includes complex action fields and normalizes *Json strings", () => {
+  const schema = buildAgentStepResponseSchema();
+  const actProps = schema.properties.action.properties;
+  assert.ok(actProps.containerSelector);
+  assert.ok(actProps.totalSummarySelector);
+  assert.ok(actProps.scrollToTop);
+  assert.ok(actProps.expectedTotal);
+  assert.ok(actProps.fields);
+  assert.equal(actProps.itemRuleJson.type, "STRING");
+  assert.equal(actProps.inputVarsJson.type, "STRING");
+  assert.equal(actProps.paramsJson.type, "STRING");
+
+  const action = {
+    type: "compute",
+    expressionType: "water_fill_equalize",
+    inputVarsJson: JSON.stringify({ balances: "scanned", totalAmount: 10000 }),
+    paramsJson: JSON.stringify({ unit: 100 }),
+    saveAs: "plan"
+  };
+  const validRes = validateAction(action);
+  assert.equal(validRes.valid, true);
+  assert.deepEqual(action.inputVars, { balances: "scanned", totalAmount: 10000 });
+  assert.deepEqual(action.params, { unit: 100 });
+
+  const badJsonRes = validateAction({
+    type: "scan_scroll_list",
+    saveAs: "rows",
+    itemRuleJson: "{not-valid-json"
+  });
+  assert.equal(badJsonRes.valid, false);
+});
+
+test("healStep blocks blockedPackages before calling Gemini API", () => {
+  const blockedAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "viva.republica.toss",
+        children: [{ packageName: "viva.republica.toss", text: "송금" }]
+      }
+    ]
+  });
+  const gemini = makeScriptedGeminiClient([
+    { thought: "should never run", action: { type: "back" } }
+  ]);
+
+  const res = healStep({
+    goal: "복구",
+    failedStep: { type: "tap", selector: { text: "확인" } },
+    adapter: blockedAdapter,
+    geminiClient: gemini,
+    config: { blockedPackages: ["viva.republica.toss"] }
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.blocked, true);
+  assert.equal(res.reason, "blocked_package");
+  assert.equal(gemini.promptsSeen.length, 0);
+});
+

@@ -14,6 +14,10 @@ const settingsModule = require("../config/settings");
 const loggerModule = require("../utils/logger");
 const guardrailsModule = require("../safety/guardrails");
 const uiDumperModule = require("../perception/ui_dumper");
+const visionCaptureModule = require("../perception/vision_capture");
+const geminiClientModule = require("../ai/gemini_client");
+const agentRunnerModule = require("../core/agent_runner");
+const confirmDialogModule = require("./confirm_dialog");
 const floatingPanelModule = require("./floating_panel");
 
 const SERVICE_SCRIPT_NAME = "src/ui/floating_service.js";
@@ -146,8 +150,8 @@ function createFloatingServiceController(adapter) {
       const startedAt = adapter.now();
       try {
         token.throwIfCancelled();
-        taskFn(token);
-        if (!token.isCancelled() && panel) {
+        const taskResult = taskFn(token);
+        if (!token.isCancelled() && panel && !(taskResult && taskResult.statusHandled)) {
           panel.setStatus("완료: " + taskName, "idle");
         }
       } catch (err) {
@@ -236,12 +240,77 @@ function createFloatingServiceController(adapter) {
       adapter.toast("명령어를 입력해 주세요.");
       return;
     }
-    runInWorker("명령 수신", function (token) {
+    if (!adapter.hasAccessibility()) {
+      adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
+      if (panel) {
+        panel.setStatus("접근성 필요", "warning");
+      }
+      return;
+    }
+    if (!settingsStore.hasApiKey()) {
+      adapter.toast("먼저 메인 설정에서 Gemini API 키를 저장해 주세요.");
+      if (panel) {
+        panel.setStatus("API 키 필요", "warning");
+      }
+      return;
+    }
+
+    runInWorker("AI 에이전트 실행", function (token) {
       token.throwIfCancelled();
-      logger.info("command_received", {
-        length: commandText.length
+      currentConfig = settingsStore.getConfig();
+
+      if (panel) {
+        panel.setMode("mini");
+      }
+      adapter.sleep(150);
+      token.throwIfCancelled();
+
+      const geminiClient = geminiClientModule.createGeminiClient({
+        adapter: adapter,
+        getApiKey: function () {
+          return settingsStore.getApiKey();
+        },
+        model: currentConfig.model,
+        thinkingBudget: currentConfig.thinkingBudget,
+        timeoutMs: currentConfig.httpTimeoutMs
       });
-      adapter.toast("Phase 1 진단 모드: AI 실행은 Phase 3에서 연동됩니다.");
+
+      const visionCapture = visionCaptureModule.createVisionCapture({
+        adapter: adapter,
+        overlayController: panel
+      });
+
+      const confirmDialog = confirmDialogModule.createConfirmDialog({
+        adapter: adapter
+      });
+
+      const result = agentRunnerModule.runAgentTask({
+        goal: commandText,
+        adapter: adapter,
+        geminiClient: geminiClient,
+        visionCapture: visionCapture,
+        confirmDialog: confirmDialog,
+        config: currentConfig,
+        logger: logger,
+        token: token
+      });
+
+      if (result.ok) {
+        adapter.toast(result.resultMessage || "작업이 완료되었습니다.");
+        return { statusHandled: false };
+      } else if (result.status === "stopped_before_pay") {
+        adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");
+        if (panel) {
+          panel.setStatus("결제 직전 정지", "warning");
+        }
+        return { statusHandled: true };
+      } else {
+        adapter.toast("작업 종료: " + (result.reason || result.status));
+        if (panel) {
+          panel.setStatus("종료: " + (result.status || "중단"), "warning");
+        }
+        return { statusHandled: true };
+      }
     });
   }
 
