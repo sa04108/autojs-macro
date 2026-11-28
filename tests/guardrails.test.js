@@ -1,0 +1,124 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  DEFAULT_SENSITIVE_KEYWORDS,
+  CancellationError,
+  createCancellationToken,
+  checkSensitiveTarget,
+  isBlockedPackage,
+  evaluateActionGuard
+} = require("../src/safety/guardrails");
+
+test("DEFAULT_SENSITIVE_KEYWORDS contains all 16 Korean and English keywords", () => {
+  assert.equal(DEFAULT_SENSITIVE_KEYWORDS.length, 16);
+  assert.ok(DEFAULT_SENSITIVE_KEYWORDS.includes("결제"));
+  assert.ok(DEFAULT_SENSITIVE_KEYWORDS.includes("송금"));
+  assert.ok(DEFAULT_SENSITIVE_KEYWORDS.includes("pay"));
+  assert.ok(DEFAULT_SENSITIVE_KEYWORDS.includes("approve"));
+});
+
+test("CancellationError exposes isCancelledError and code CANCELLED", () => {
+  const err = CancellationError("stop_clicked");
+  assert.ok(err instanceof Error);
+  assert.equal(err.name, "CancellationError");
+  assert.equal(err.isCancelledError, true);
+  assert.equal(err.code, "CANCELLED");
+  assert.equal(err.reason, "stop_clicked");
+});
+
+test("CancellationToken cancels callbacks, registered cancellables, and worker threads safely", () => {
+  const token = createCancellationToken();
+  assert.equal(token.isCancelled(), false);
+  assert.equal(token.getReason(), null);
+  token.throwIfCancelled();
+
+  const events = [];
+  token.onCancel((reason) => events.push(`cb:${reason}`));
+  token.registerCancellable({
+    cancel: () => events.push("http_call_cancelled")
+  });
+  token.registerThread({
+    interrupt: () => events.push("thread_interrupted")
+  });
+
+  const firstCancel = token.cancel("emergency_stop");
+  const secondCancel = token.cancel("duplicate");
+
+  assert.equal(firstCancel, true);
+  assert.equal(secondCancel, false);
+  assert.equal(token.isCancelled(), true);
+  assert.equal(token.getReason(), "emergency_stop");
+  assert.deepEqual(events, [
+    "http_call_cancelled",
+    "thread_interrupted",
+    "cb:emergency_stop"
+  ]);
+
+  assert.throws(
+    () => token.throwIfCancelled(),
+    (err) => err.isCancelledError === true && err.code === "CANCELLED"
+  );
+
+  // Late registration after cancel triggers immediately
+  let lateCalled = false;
+  token.onCancel(() => {
+    lateCalled = true;
+  });
+  assert.equal(lateCalled, true);
+});
+
+test("checkSensitiveTarget inspects text, desc, and id case-insensitively and supports custom keywords", () => {
+  const hitText = checkSensitiveTarget({ text: "최종 결제하기" });
+  assert.equal(hitText.isSensitive, true);
+  assert.equal(hitText.matchedKeyword, "결제");
+  assert.equal(hitText.matchedField, "text");
+
+  const hitId = checkSensitiveTarget({ id: "com.shop:id/BTN_PURCHASE_NOW" });
+  assert.equal(hitId.isSensitive, true);
+  assert.equal(hitId.matchedKeyword, "purchase");
+  assert.equal(hitId.matchedField, "id");
+
+  const hitCustom = checkSensitiveTarget({ desc: "회원탈퇴 진행" }, ["탈퇴"]);
+  assert.equal(hitCustom.isSensitive, true);
+  assert.equal(hitCustom.matchedKeyword, "탈퇴");
+
+  const safeHit = checkSensitiveTarget({ text: "다음", id: "btn_next" });
+  assert.equal(safeHit.isSensitive, false);
+});
+
+test("isBlockedPackage and evaluateActionGuard enforce block / stop_before_pay / require_confirm / allow", () => {
+  const blocked = ["com.kakaobank.channel", "viva.republica.toss"];
+  assert.equal(isBlockedPackage("com.kakaobank.channel", blocked), true);
+  assert.equal(isBlockedPackage("com.example.meal", blocked), false);
+
+  // Block on blocked package
+  const resBlock = evaluateActionGuard(
+    { type: "tap", selector: { text: "확인" } },
+    { currentPackage: "com.kakaobank.channel", blockedPackages: blocked }
+  );
+  assert.equal(resBlock.decision, "block");
+
+  // Stop-before-pay when stopBeforePay=true (default)
+  const resStopPay = evaluateActionGuard(
+    { type: "tap", selector: { text: "결제하기" } },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: true }
+  );
+  assert.equal(resStopPay.decision, "stop_before_pay");
+
+  // Require confirm when stopBeforePay=false
+  const resConfirm = evaluateActionGuard(
+    { type: "tap", selector: { text: "결제하기" } },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: false }
+  );
+  assert.equal(resConfirm.decision, "require_confirm");
+
+  // Allow safe tap
+  const resAllow = evaluateActionGuard(
+    { type: "tap", selector: { text: "목록 보기" } },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: true }
+  );
+  assert.equal(resAllow.decision, "allow");
+});
