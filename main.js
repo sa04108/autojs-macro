@@ -12,6 +12,7 @@
 
 const autojsAdapterModule = require("./src/adapters/autojs_adapter");
 const settingsModule = require("./src/config/settings");
+const macroRepoModule = require("./src/store/macro_repo");
 const floatingServiceModule = require("./src/ui/floating_service");
 
 const SERVICE_SCRIPT_NAME = floatingServiceModule.SERVICE_SCRIPT_NAME;
@@ -19,6 +20,7 @@ const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
 
 const adapter = autojsAdapterModule.createAutoJsAdapter();
 const settingsStore = settingsModule.createSettingsStore(adapter);
+const macroRepo = macroRepoModule.createMacroRepo(adapter);
 
 const MODEL_OPTIONS = ["gemini-2.5-flash", "gemini-2.5-pro"];
 
@@ -98,13 +100,26 @@ function renderMainUi() {
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="16">' +
+      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
       '      <vertical padding="12">' +
       '        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
       '        <button id="btnStartService" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
       '        <horizontal>' +
       '          <button id="btnRequestDump" text="현재 화면 분석 덤프" layout_weight="1" marginRight="6"/>' +
       '          <button id="btnStopService" text="서비스 중지" layout_weight="1"/>' +
+      "        </horizontal>" +
+      "      </vertical>" +
+      "    </card>" +
+      "" +
+      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="16">' +
+      '      <vertical padding="12">' +
+      '        <text text="5. 저장된 매크로 (고속 재생)" textSize="16sp" textStyle="bold" marginBottom="6"/>' +
+      '        <text id="tvMacroSummary" text="저장된 매크로가 없습니다." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
+      '        <spinner id="spSavedMacros" marginBottom="8"/>' +
+      '        <horizontal>' +
+      '          <button id="btnRunMacro" text="실행" layout_weight="1" marginRight="4" style="Widget.AppCompat.Button.Colored"/>' +
+      '          <button id="btnDeleteMacro" text="삭제" layout_weight="1" marginRight="4"/>' +
+      '          <button id="btnRefreshMacros" text="새로고침" layout_weight="1"/>' +
       "        </horizontal>" +
       "      </vertical>" +
       "    </card>" +
@@ -216,13 +231,84 @@ function renderMainUi() {
     adapter.toast("플로팅 서비스 중지를 요청했습니다.");
   });
 
+  let cachedMacros = [];
+
+  function refreshSavedMacros() {
+    cachedMacros = macroRepo.list();
+    if (cachedMacros.length === 0) {
+      ui.tvMacroSummary.setText("저장된 매크로가 없습니다. AI 실행 성공 시 자동 저장됩니다.");
+      if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
+        const emptyAdapter = new android.widget.ArrayAdapter(
+          activity,
+          android.R.layout.simple_spinner_dropdown_item,
+          ["(저장된 매크로 없음)"]
+        );
+        ui.spSavedMacros.setAdapter(emptyAdapter);
+      }
+      return;
+    }
+
+    ui.tvMacroSummary.setText(`총 ${cachedMacros.length}개의 저장된 매크로 (로컬 고속 재생 지원)`);
+    const labels = [];
+    for (let i = 0; i < cachedMacros.length; i += 1) {
+      const m = cachedMacros[i];
+      labels.push(`${m.name} (${m.steps.length}단계)`);
+    }
+    if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
+      const listAdapter = new android.widget.ArrayAdapter(
+        activity,
+        android.R.layout.simple_spinner_dropdown_item,
+        labels
+      );
+      ui.spSavedMacros.setAdapter(listAdapter);
+    }
+  }
+
+  function getSelectedMacro() {
+    if (cachedMacros.length === 0) {
+      return null;
+    }
+    const idx = Number(ui.spSavedMacros.getSelectedItemPosition()) || 0;
+    return cachedMacros[idx] || null;
+  }
+
+  ui.btnRunMacro.on("click", function () {
+    const selected = getSelectedMacro();
+    if (!selected) {
+      adapter.toast("실행할 저장된 매크로가 없습니다.");
+      return;
+    }
+    adapter.broadcastEmit(BROADCAST_EVENTS.RUN_MACRO, {
+      macroId: selected.id
+    });
+    adapter.toast(`매크로 실행 요청: ${selected.name}`);
+  });
+
+  ui.btnDeleteMacro.on("click", function () {
+    const selected = getSelectedMacro();
+    if (!selected) {
+      adapter.toast("삭제할 매크로가 없습니다.");
+      return;
+    }
+    macroRepo.remove(selected.id);
+    refreshSavedMacros();
+    adapter.toast(`매크로를 삭제했습니다: ${selected.name}`);
+  });
+
+  ui.btnRefreshMacros.on("click", function () {
+    refreshSavedMacros();
+    adapter.toast("저장된 매크로 목록을 갱신했습니다.");
+  });
+
   ui.emitter.on("resume", function () {
     refreshPermissionStatus();
+    refreshSavedMacros();
   });
 
   refreshPermissionStatus();
   refreshApiKeyStatus();
   loadConfigToUi();
+  refreshSavedMacros();
 }
 
 renderMainUi();

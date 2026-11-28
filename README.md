@@ -1,0 +1,98 @@
+# autojs-macro
+
+AI-powered Android UI automation & macro agent built on **AutoJs6** (Mozilla Rhino JS Engine) and **Google Gemini REST API**.
+
+별도의 네이티브 안드로이드 앱 빌드 없이, **AutoJs6** 앱 하나로 순수 JavaScript 코드에서 자연어 기반 AI 탐색, 내부 스크롤 수집·입력, 정수 정산 계산, 그리고 재사용 가능한 로컬 고속 매크로 재생까지 수행합니다.
+
+---
+
+## 핵심 기능 (5대 MVP 목표)
+
+1. **자연어 기반 AI 매크로 실행 (Agent Mode):** Gemini Structured JSON API(`gemini-2.5-flash` / `gemini-2.5-pro`)가 현재 앱 UI 트리를 분석해 13종 Action DSL로 탐색·실행합니다.
+2. **화면 인식 최적화 & 온디맨드 Vision 폴백:** 자기 패키지 오버레이와 시스템 UI를 제외한 경량 UI 트리 압축, PII 자동 마스킹, 그리고 OpenCV 플러그인 없이 Android `Bitmap` API만 사용하는 온디맨드 화면 캡처 폴백을 제공합니다.
+3. **상태 안정화 & 조기 종료 대기 (`waiter.js`):** 고정 `sleep()` 대신 구조 해시(FNV-1a) 2회 안정화, 로딩 인디케이터 차단, `expectedSelector` 출현+좌표 안정화 조기 종료를 지원합니다.
+4. **내부 스크롤 엔진 & 화이트리스트 정수 연산기:** `RecyclerView`/`ScrollView`의 중복·동명이인(복합키) 방지 스캔, 70%→30% overlap 스와이프 폴백, Stale Node 방지 재조회, 총합 검증과 함께 `eval()` 없이 동작하는 정수 $O(N \log N)$ Water-filling 균등 정산 알고리즘을 내장합니다.
+5. **매크로 컴파일 & 로컬 고속 재생 (Replay + Self-Healing):** 성공 트레이스에서 휘발성 `nodeIndex`를 완전 제거해 `schemaVersion: 1` 파라미터화 매크로로 저장하고, 반복 실행 시 API 호출 없이 고속 재생하며 예외 상황에서만 단발 `ai_heal`을 수행합니다.
+
+---
+
+## 설치 및 실행 가이드 (Android 9 ~ 16 + AutoJs6)
+
+### 1. 프로젝트 배포
+1. 안드로이드 기기에 [AutoJs6](https://github.com/SuperMonster003/AutoJs6) 6.x를 설치합니다.
+2. 본 저장소 폴더(`project.json`, `main.js`, `src/`)를 기기의 AutoJs6 스크립트 폴더로 복사합니다. (`project.json`의 `ignore` 목록에 따라 `tests/`, `docs/`, `logs/` 등은 패키징 시 자동 제외됩니다.)
+3. AutoJs6에서 프로젝트를 열고 `main.js`를 실행합니다.
+
+### 2. Android 13~16 필수 권한 설정
+`main.js` 설정 화면의 **1. 필수 권한 체크** 카드에서 아래 항목을 활성화합니다.
+* **접근성 서비스 (필수):** Android 13+ 사이드로드 APK 환경에서 접근성이 비활성화되어 있다면, 먼저 **`설정 > 앱 > AutoJs6 > 우측 상단 ⋮ > 제한된 설정 허용`** 을 활성화한 뒤 접근성 서비스를 켜세요.
+* **다른 앱 위에 표시 (필수):** 플로팅 미니바 및 민감 액션 승인 다이얼로그 표시에 필요합니다.
+* **배터리 최적화 제외 (권장):** 백그라운드 플로팅 서비스 엔진(`floating_service.js`)과 접근성 서비스의 강제 종료를 방지합니다.
+* **화면 캡처 (선택 / 온디맨드):** 앱 시작 시 강제 요청하지 않으며, UI 트리 텍스트가 비어 있는 화면에서만 요청합니다. 거부 시 세션 내 캐싱되어 반복 팝업 없이 UI 트리 전용 모드로 자동 폴백합니다.
+
+### 3. API 키 설정 및 사용
+1. `main.js`의 **2. Gemini API 키** 입력란에 키를 입력하고 저장합니다. (키는 기기 로컬 `autojs_macro_secrets` 저장소에만 격리 보관됩니다.)
+2. **4. 백그라운드 플로팅 서비스 > 플로팅 서비스 시작**을 눌러 독립 엔진을 시작합니다.
+3. 대상 앱 위에서 플로팅 미니바의 **`[덤프]`** 버튼으로 현재 화면 UI 트리를 진단하거나, **`[열기]`** 로 자연어 명령을 실행합니다.
+4. 성공적으로 완료된 작업은 자동으로 매크로로 컴파일·저장되며, 이후 `main.js`의 **5. 저장된 매크로 (고속 재생)** 카드에서 API 호출 없이 빠르게 재실행할 수 있습니다.
+
+---
+
+## 디렉토리 구조
+
+```text
+autojs-macro/
+├── project.json                    # AutoJs6 프로젝트 매니페스트
+├── main.js                         # 메인 설정 UI ("ui"; 엔진)
+├── docs/MVP_DESIGN.md              # 초기 MVP 상세 설계서
+├── src/
+│   ├── adapters/autojs_adapter.js  # AutoJs6 전역 API 래퍼 (DI / Mock 지원)
+│   ├── config/settings.js          # secrets / config 분리 로컬 저장소
+│   ├── utils/logger.js             # 키/PII 자동 마스킹 + 용량 순환 JSONL 로거
+│   ├── safety/guardrails.js        # CancellationToken, 민감 키워드, 차단 앱 목록
+│   ├── perception/
+│   │   ├── ui_dumper.js            # 자기 패키지/시스템 UI 제외, 경량 압축, PII 마스킹, FNV-1a 해시
+│   │   └── vision_capture.js       # 온디맨드 무-OpenCV Bitmap 캡처, 오버레이 숨김/복원
+│   ├── primitives/
+│   │   ├── waiter.js               # 화면 안정화, expectedSelector 조기 종료, 사전/사후 조건
+│   │   ├── actions.js              # 클릭 폴백, 다단계 입력(setText->PASTE), 클립보드 원복
+│   │   ├── scroll_engine.js        # 복합키 스크롤 수집, overlap 스와이프, 입력 후 합계 검증
+│   │   └── compute_sandbox.js      # 화이트리스트 정수 연산기 (Water-filling 포함, eval 금지)
+│   ├── ai/
+│   │   ├── schemas.js              # 13종 Action DSL & Macro JSON(schemaVersion: 1) 검증기
+│   │   ├── prompts.js              # 슬라이딩 히스토리, 최신 1스텝 트리, 힐링/컴파일 프롬프트
+│   │   └── gemini_client.js        # x-goog-api-key 헤더, thinkingConfig, 백오프 재시도, Call.cancel()
+│   ├── core/
+│   │   ├── agent_runner.js         # Observe-Settle-Think-Act 루프, Stuck 감지기, healStep
+│   │   ├── macro_compiler.js       # 성공 트레이스 -> nodeIndex 없는 파라미터화 매크로 변환
+│   │   └── macro_player.js         # 로컬 고속 재생기 (retry / ai_heal / abort + 안전 최우선)
+│   ├── store/macro_repo.js         # 로컬 매크로 JSON CRUD (경로 순회 차단)
+│   └── ui/
+│       ├── floating_service.js     # 독립 백그라운드 엔진 (싱글톤, broadcast, 안전 취소)
+│       ├── floating_panel.js       # 비포커스 미니바 + 상시 빨간 [■ 정지] 버튼 + 덤프 뷰어
+│       └── confirm_dialog.js       # 명시적 민감 액션 승인 및 사용자 입력 다이얼로그
+└── tests/                          # PC(Node.js) 단위 테스트 스위트
+```
+
+---
+
+## 보안 및 안전장치 원칙
+
+* **비밀 정보 격리:** Gemini API 키는 `storages.create("autojs_macro_secrets")`에만 저장되며, HTTP 요청 시 URL 쿼리(`?key=`)가 아닌 **`x-goog-api-key` 헤더**로만 전송합니다.
+* **동적 코드 실행 금지:** Rhino 엔진 보안을 위해 `eval()` / `new Function()`을 일절 사용하지 않으며, 연산은 화이트리스트(`water_fill_equalize`, `equal_split`, `sum`, `diff`)만 허용합니다.
+* **PII 및 로그 마스킹:** 화면 전송 및 로컬 JSONL 트레이스 기록 시 API 키, Bearer 토큰, 주민등록번호, 카드번호, 전화번호, 계좌번호를 자동 마스킹합니다.
+* **안전 최우선 실행:** 금융·인증서 차단 패키지(`blockedPackages`), 한·영 16개 민감 키워드 감지, **`Stop-before-pay` 기본 모드**(결제/송금 직전 정지), 자동 승인 타이머 금지, 그리고 플로팅 서비스를 살려두는 안전 워커 취소(`CancellationToken` + `worker.interrupt()`)를 적용했습니다.
+
+---
+
+## PC 단위 테스트 실행 (Node.js)
+
+Node.js 18+ 환경에서 별도 외부 패키지 설치 없이 내장 테스트 러너로 전체 단위 테스트를 실행할 수 있습니다.
+
+```bash
+node --test tests/*.test.js
+```
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

@@ -17,6 +17,9 @@ const uiDumperModule = require("../perception/ui_dumper");
 const visionCaptureModule = require("../perception/vision_capture");
 const geminiClientModule = require("../ai/gemini_client");
 const agentRunnerModule = require("../core/agent_runner");
+const macroCompilerModule = require("../core/macro_compiler");
+const macroPlayerModule = require("../core/macro_player");
+const macroRepoModule = require("../store/macro_repo");
 const confirmDialogModule = require("./confirm_dialog");
 const floatingPanelModule = require("./floating_panel");
 
@@ -28,6 +31,7 @@ const BROADCAST_EVENTS = {
   STOP_SERVICE: "autojs_macro:service:stop",
   STOP_TASK: "autojs_macro:task:stop",
   DUMP_SCREEN: "autojs_macro:task:dump",
+  RUN_MACRO: "autojs_macro:task:run_macro",
   RELOAD_CONFIG: "autojs_macro:config:reload",
   PING: "autojs_macro:service:ping",
   PONG: "autojs_macro:service:pong"
@@ -108,6 +112,7 @@ function isAnotherServiceRunning(adapter) {
 
 function createFloatingServiceController(adapter) {
   const settingsStore = settingsModule.createSettingsStore(adapter);
+  const macroRepo = macroRepoModule.createMacroRepo(adapter);
   let currentConfig = settingsStore.getConfig();
   const logger = loggerModule.createLogger(adapter, {
     logDir: currentConfig.logDir || "logs",
@@ -296,6 +301,24 @@ function createFloatingServiceController(adapter) {
       });
 
       if (result.ok) {
+        if (Array.isArray(result.trace) && result.trace.length > 0) {
+          try {
+            const compiled = macroCompilerModule.compileTraceToMacro({
+              trace: result.trace,
+              name: commandText.slice(0, 40),
+              now: adapter.now()
+            });
+            macroRepo.save(compiled);
+            logger.info("macro_auto_compiled", {
+              macroId: compiled.id,
+              steps: compiled.steps.length
+            });
+          } catch (compileErr) {
+            logger.warn("macro_auto_compile_skipped", {
+              reason: (compileErr && compileErr.message) || String(compileErr)
+            });
+          }
+        }
         adapter.toast(result.resultMessage || "작업이 완료되었습니다.");
         return { statusHandled: false };
       } else if (result.status === "stopped_before_pay") {
@@ -308,6 +331,84 @@ function createFloatingServiceController(adapter) {
         adapter.toast("작업 종료: " + (result.reason || result.status));
         if (panel) {
           panel.setStatus("종료: " + (result.status || "중단"), "warning");
+        }
+        return { statusHandled: true };
+      }
+    });
+  }
+
+  function runSavedMacro(macroId, paramValues) {
+    if (!macroId) {
+      adapter.toast("실행할 매크로 ID가 없습니다.");
+      return;
+    }
+    if (!adapter.hasAccessibility()) {
+      adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
+      if (panel) {
+        panel.setStatus("접근성 필요", "warning");
+      }
+      return;
+    }
+
+    runInWorker("매크로 고속 재생", function (token) {
+      token.throwIfCancelled();
+      currentConfig = settingsStore.getConfig();
+
+      const macro = macroRepo.get(String(macroId));
+      if (!macro) {
+        adapter.toast("저장된 매크로를 찾을 수 없습니다.");
+        if (panel) {
+          panel.setStatus("매크로 없음", "warning");
+        }
+        return { statusHandled: true };
+      }
+
+      if (panel) {
+        panel.setMode("mini");
+      }
+      adapter.sleep(150);
+      token.throwIfCancelled();
+
+      const geminiClient = settingsStore.hasApiKey()
+        ? geminiClientModule.createGeminiClient({
+            adapter: adapter,
+            getApiKey: function () {
+              return settingsStore.getApiKey();
+            },
+            model: currentConfig.model,
+            thinkingBudget: currentConfig.thinkingBudget,
+            timeoutMs: currentConfig.httpTimeoutMs
+          })
+        : null;
+
+      const confirmDialog = confirmDialogModule.createConfirmDialog({
+        adapter: adapter
+      });
+
+      const playRes = macroPlayerModule.playMacro({
+        macro: macro,
+        paramValues: paramValues || {},
+        adapter: adapter,
+        geminiClient: geminiClient,
+        confirmDialog: confirmDialog,
+        config: currentConfig,
+        logger: logger,
+        token: token
+      });
+
+      if (playRes.ok) {
+        adapter.toast(playRes.resultMessage || "매크로 실행 완료");
+        return { statusHandled: false };
+      } else if (playRes.status === "stopped_before_pay") {
+        adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");
+        if (panel) {
+          panel.setStatus("결제 직전 정지", "warning");
+        }
+        return { statusHandled: true };
+      } else {
+        adapter.toast("매크로 종료: " + (playRes.reason || playRes.status));
+        if (panel) {
+          panel.setStatus("종료: " + (playRes.status || "실패"), "warning");
         }
         return { statusHandled: true };
       }
@@ -370,6 +471,11 @@ function createFloatingServiceController(adapter) {
       runScreenDump();
     });
 
+    adapter.broadcastOn(BROADCAST_EVENTS.RUN_MACRO, function (payload) {
+      const data = payload || {};
+      runSavedMacro(data.macroId, data.paramValues);
+    });
+
     adapter.broadcastOn(BROADCAST_EVENTS.RELOAD_CONFIG, function () {
       currentConfig = settingsStore.getConfig();
       logger.info("config_reloaded", {
@@ -396,6 +502,7 @@ function createFloatingServiceController(adapter) {
     stopCurrentTask: stopCurrentTask,
     runInWorker: runInWorker,
     runScreenDump: runScreenDump,
+    runSavedMacro: runSavedMacro,
     shutdownService: shutdownService
   };
 }
