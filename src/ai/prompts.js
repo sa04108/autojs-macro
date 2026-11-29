@@ -126,6 +126,77 @@ function serializeScreenDump(screenDump) {
   });
 }
 
+function compactSnapshotDesc(snap) {
+  if (!snap || typeof snap !== "object") {
+    return "";
+  }
+  const parts = [];
+  if (snap.id) {
+    parts.push(`id="${snap.id}"`);
+  }
+  if (snap.text) {
+    parts.push(`text="${snap.text}"`);
+  }
+  if (snap.desc) {
+    parts.push(`desc="${snap.desc}"`);
+  }
+  if (parts.length === 0 && snap.className) {
+    parts.push(`class="${snap.className}"`);
+  }
+  return parts.join(" ");
+}
+
+function summarizeDemonstration(demo, options) {
+  if (!demo || typeof demo !== "object" || !Array.isArray(demo.steps) || demo.steps.length === 0) {
+    return "";
+  }
+  const opts = options || {};
+  const maxSteps = typeof opts.maxSteps === "number" && opts.maxSteps > 0 ? Math.floor(opts.maxSteps) : 20;
+  const lines = [];
+
+  lines.push(`Title: ${demo.title || demo.id || "Recorded Demo"}`);
+  if (demo.targetPackage) {
+    lines.push(`TargetPackage: ${demo.targetPackage}`);
+  }
+  if (demo.userNote) {
+    lines.push(`IntentNote: ${demo.userNote}`);
+  }
+  lines.push("Steps:");
+
+  const count = demo.steps.length > maxSteps ? maxSteps : demo.steps.length;
+  for (let i = 0; i < count; i += 1) {
+    const s = demo.steps[i];
+    if (!s) {
+      continue;
+    }
+    const seq = s.seq !== undefined ? s.seq : i + 1;
+    const pieces = [`${seq}. ${s.eventType || "unknown"}`];
+    const targetText = compactSnapshotDesc(s.targetSnapshot);
+    if (targetText) {
+      pieces.push(targetText);
+    }
+    if (s.value !== undefined && s.value !== null && s.value !== "") {
+      pieces.push(`value="${String(s.value)}"`);
+    }
+    if (s.direction) {
+      pieces.push(`dir=${s.direction}`);
+    }
+    if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
+      pieces.push(`screen=[${s.screenAnchors.slice(0, 3).join(", ")}]`);
+    }
+    if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
+      pieces.push(`-> next=[${s.nextScreenAnchors.slice(0, 3).join(", ")}]`);
+    }
+    lines.push(pieces.join(" "));
+  }
+
+  if (demo.steps.length > count) {
+    lines.push(`(${demo.steps.length - count} more steps omitted)`);
+  }
+
+  return lines.join("\n");
+}
+
 function buildAgentStepPrompt(params) {
   const opts = params || {};
   const goal = String(opts.goal || "");
@@ -134,8 +205,9 @@ function buildAgentStepPrompt(params) {
   const historyText = summarizeHistory(opts.history, opts.maxHistoryWindow || 8);
   const varsText = summarizeVars(opts.vars);
   const screenText = serializeScreenDump(opts.screenDump);
+  const demoText = opts.demonstration ? summarizeDemonstration(opts.demonstration) : "";
 
-  const systemInstruction = [
+  const rules = [
     "You are an Android UI automation agent running on AutoJs6.",
     "Return ONLY valid JSON matching the requested schema: { thought, action, needVision? }.",
     "Rules:",
@@ -145,15 +217,30 @@ function buildAgentStepPrompt(params) {
     "4. Before any irreversible payment/transfer/delete action, use confirm_user with a clear summaryMessage.",
     "5. If required information (amount, target person, etc.) is missing or multiple UI choices are ambiguous, DO NOT guess — emit action.type = 'ask_user' with promptMessage, fields (include options array for multiple-choice selections), and askPurpose ('clarify_once' for one-time disambiguation during recording, or 'runtime_param' for values that change on every replay).",
     "6. If the goal is achieved, emit action.type = 'finish' with resultMessage."
-  ].join("\n");
+  ];
+
+  if (demoText) {
+    rules.push(
+      "7. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors, but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree."
+    );
+  }
+
+  const systemInstruction = rules.join("\n");
 
   const sections = [
     `[Goal]\n${goal}`,
-    `[Progress]\nStep ${stepNumber} of ${maxSteps}`,
+    `[Progress]\nStep ${stepNumber} of ${maxSteps}`
+  ];
+
+  if (demoText) {
+    sections.push(`[Reference Demonstration]\n${demoText}`);
+  }
+
+  sections.push(
     `[Recent History]\n${historyText}`,
     `[Session Variables]\n${varsText}`,
     `[Current Screen UI Tree]\n${screenText}`
-  ];
+  );
 
   if (opts.stuckFeedback) {
     sections.push(`[IMPORTANT FEEDBACK - STUCK DETECTED]\n${opts.stuckFeedback}`);
@@ -162,6 +249,31 @@ function buildAgentStepPrompt(params) {
   return {
     systemInstruction: systemInstruction,
     userPrompt: sections.join("\n\n")
+  };
+}
+
+function buildDemoSummaryPrompt(params) {
+  const opts = params || {};
+  const demo = opts.demonstration || opts.demo || null;
+  const demoText = summarizeDemonstration(demo, { maxSteps: 25 });
+
+  const systemInstruction = [
+    "You are an assistant that infers a user's automation intent from a recorded Android UI demonstration.",
+    "Return ONLY valid JSON matching { title, userNote }.",
+    "Rules:",
+    "1. Write concise natural Korean.",
+    "2. title: short name under 25 characters (e.g., '정산 금액 입력 시범').",
+    "3. userNote: one clear sentence summarizing what the user did and which values/options may change on future runs.",
+    "4. Never include sensitive personal data or passwords."
+  ].join("\n");
+
+  const userPrompt = [
+    `[Recorded Demonstration]\n${demoText || "(empty)"}`
+  ].join("\n\n");
+
+  return {
+    systemInstruction: systemInstruction,
+    userPrompt: userPrompt
   };
 }
 
@@ -213,7 +325,9 @@ function buildMacroCompilePrompt(params) {
 module.exports = {
   summarizeHistory: summarizeHistory,
   summarizeVars: summarizeVars,
+  summarizeDemonstration: summarizeDemonstration,
   buildAgentStepPrompt: buildAgentStepPrompt,
+  buildDemoSummaryPrompt: buildDemoSummaryPrompt,
   buildHealStepPrompt: buildHealStepPrompt,
   buildMacroCompilePrompt: buildMacroCompilePrompt
 };

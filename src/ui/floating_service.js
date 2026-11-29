@@ -42,10 +42,14 @@ const guardrailsModule = requireProjectModule("../safety/guardrails", "./src/saf
 const uiDumperModule = requireProjectModule("../perception/ui_dumper", "./src/perception/ui_dumper");
 const visionCaptureModule = requireProjectModule("../perception/vision_capture", "./src/perception/vision_capture");
 const geminiClientModule = requireProjectModule("../ai/gemini_client", "./src/ai/gemini_client");
+const promptsModule = requireProjectModule("../ai/prompts", "./src/ai/prompts");
+const schemasModule = requireProjectModule("../ai/schemas", "./src/ai/schemas");
 const agentRunnerModule = requireProjectModule("../core/agent_runner", "./src/core/agent_runner");
 const macroCompilerModule = requireProjectModule("../core/macro_compiler", "./src/core/macro_compiler");
 const macroPlayerModule = requireProjectModule("../core/macro_player", "./src/core/macro_player");
 const macroRepoModule = requireProjectModule("../store/macro_repo", "./src/store/macro_repo");
+const demoRepoModule = requireProjectModule("../store/demo_repo", "./src/store/demo_repo");
+const demoRecorderModule = requireProjectModule("../recorder/demo_recorder", "./src/recorder/demo_recorder");
 const confirmDialogModule = requireProjectModule("./confirm_dialog", "./src/ui/confirm_dialog");
 const floatingDragModule = requireProjectModule("./floating_drag", "./src/ui/floating_drag");
 const floatingPanelModule = requireProjectModule("./floating_panel", "./src/ui/floating_panel");
@@ -62,6 +66,8 @@ const BROADCAST_EVENTS = {
   STOP_TASK: "autojs_macro:task:stop",
   DUMP_SCREEN: "autojs_macro:task:dump",
   RUN_MACRO: "autojs_macro:task:run_macro",
+  START_DEMO_RECORD: "autojs_macro:demo:start",
+  STOP_DEMO_RECORD: "autojs_macro:demo:stop",
   RELOAD_CONFIG: "autojs_macro:config:reload",
   PING: "autojs_macro:service:ping",
   PONG: "autojs_macro:service:pong"
@@ -178,9 +184,11 @@ function resolveServiceScriptPath(adapter) {
   return SERVICE_SCRIPT_NAME;
 }
 
-function createFloatingServiceController(adapter) {
+function createFloatingServiceController(adapter, deps) {
+  const injected = deps || {};
   const settingsStore = settingsModule.createSettingsStore(adapter);
   const macroRepo = macroRepoModule.createMacroRepo(adapter);
+  const demoRepo = demoRepoModule.createDemoRepo(adapter);
   let currentConfig = settingsStore.getConfig();
   const logger = loggerModule.createLogger(adapter, {
     logDir: currentConfig.logDir || "logs",
@@ -190,6 +198,16 @@ function createFloatingServiceController(adapter) {
   let activeToken = null;
   let activeWorker = null;
   let panel = null;
+
+  const demoRecorder = demoRecorderModule.createDemoRecorder({
+    adapter: adapter,
+    maskPii: currentConfig.piiMaskingEnabled,
+    onStepRecorded: function (_step, totalCount) {
+      if (panel && typeof panel.setRecordingState === "function") {
+        panel.setRecordingState(true, totalCount);
+      }
+    }
+  });
 
   function detectTargetPackage() {
     const selfPkg =
@@ -565,6 +583,7 @@ function createFloatingServiceController(adapter) {
         geminiClient: geminiClient,
         visionCapture: visionCapture,
         confirmDialog: confirmDialog,
+        demoRepo: demoRepo,
         config: currentConfig,
         logger: logger,
         token: token,
@@ -798,7 +817,219 @@ function createFloatingServiceController(adapter) {
     });
   }
 
+  function buildLocalDemoFallbackSummary(demo) {
+    const pkg = (demo && demo.targetPackage) || "";
+    const stepCount = demo && Array.isArray(demo.steps) ? demo.steps.length : 0;
+    const title = (demo && demo.title) || (pkg ? `${pkg} 시범` : "시범 녹화");
+    const note = pkg
+      ? `${pkg}에서 ${stepCount}단계 조작을 수행하는 시범`
+      : `${stepCount}단계 UI 조작을 수행하는 시범`;
+    return { title: title, userNote: note };
+  }
+
+  function inferDemoSummaryWithAi(demo, token) {
+    const fallback = buildLocalDemoFallbackSummary(demo);
+    const hasKey = typeof settingsStore.hasApiKey === "function" && settingsStore.hasApiKey();
+    if (!hasKey && typeof injected.createGeminiClient !== "function") {
+      return fallback;
+    }
+
+    try {
+      const client =
+        typeof injected.createGeminiClient === "function"
+          ? injected.createGeminiClient(currentConfig)
+          : geminiClientModule.createGeminiClient({
+              adapter: adapter,
+              getApiKey: function () {
+                return settingsStore.getApiKey();
+              },
+              model: currentConfig.model,
+              thinkingLevel: currentConfig.thinkingLevel,
+              thinkingBudget: currentConfig.thinkingBudget,
+              timeoutMs: Math.min(currentConfig.httpTimeoutMs || 45000, 15000)
+            });
+
+      const promptObj = promptsModule.buildDemoSummaryPrompt({ demonstration: demo });
+      const res = client.generateJson({
+        systemInstruction: promptObj.systemInstruction,
+        userPrompt: promptObj.userPrompt,
+        responseSchema: schemasModule.buildDemoSummaryResponseSchema(),
+        model: currentConfig.model,
+        thinkingLevel: currentConfig.thinkingLevel,
+        thinkingBudget: currentConfig.thinkingBudget,
+        token: token
+      });
+      const data = res && res.data;
+      if (data && typeof data === "object") {
+        return {
+          title:
+            typeof data.title === "string" && data.title.trim()
+              ? data.title.trim().slice(0, 40)
+              : fallback.title,
+          userNote:
+            typeof data.userNote === "string" && data.userNote.trim()
+              ? data.userNote.trim().slice(0, 200)
+              : fallback.userNote
+        };
+      }
+    } catch (err) {
+      if (err && err.isCancelledError) {
+        throw err;
+      }
+      logger.warn("demo_ai_summary_fallback", {
+        reason: (err && err.message) || String(err)
+      });
+    }
+    return fallback;
+  }
+
+  function startDemoRecording() {
+    if (demoRecorder.isRecording()) {
+      adapter.toast("이미 시범을 녹화 중입니다.");
+      return { ok: false, reason: "already_recording" };
+    }
+    if (!adapter.hasAccessibility()) {
+      adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
+      refreshPanelContext();
+      return { ok: false, reason: "no_accessibility" };
+    }
+
+    stopCurrentTask("superseded_by_demo_recording");
+
+    if (panel && typeof panel.setMode === "function") {
+      panel.setMode("dock");
+    }
+
+    const startRes = demoRecorder.start();
+    if (startRes.ok) {
+      if (panel && typeof panel.setRecordingState === "function") {
+        panel.setRecordingState(true, 0);
+      }
+      logger.info("demo_recording_started", { initialPackage: startRes.initialPackage || "" });
+      adapter.toast("시범 녹화를 시작했습니다. 대상 앱에서 평소처럼 조작한 뒤 종료해 주세요.");
+    }
+    return startRes;
+  }
+
+  function stopDemoRecording(stopOpts) {
+    if (!demoRecorder.isRecording()) {
+      return { ok: false, reason: "not_recording" };
+    }
+
+    const recRes = demoRecorder.stop();
+    if (panel && typeof panel.setRecordingState === "function") {
+      panel.setRecordingState(false, 0);
+    }
+
+    if (!recRes.ok || recRes.stepCount === 0) {
+      adapter.toast("기록된 동작이 없어 시범을 저장하지 않았습니다.");
+      if (panel && typeof panel.setStatus === "function") {
+        panel.setStatus("대기 중", "idle");
+      }
+      return { ok: false, reason: "empty_demo", stepCount: 0 };
+    }
+
+    const sOpts = stopOpts || {};
+    runInWorker("시범 분석 및 저장", function (token) {
+      token.throwIfCancelled();
+      currentConfig = settingsStore.getConfig();
+
+      const demo = recRes.demonstration;
+      const suggested = inferDemoSummaryWithAi(demo, token);
+      demo.title = suggested.title;
+      demo.userNote = suggested.userNote;
+
+      if (sOpts.skipPrompt !== true) {
+        const confirmDialog =
+          typeof injected.createConfirmDialog === "function"
+            ? injected.createConfirmDialog(adapter)
+            : confirmDialogModule.createConfirmDialog({ adapter: adapter });
+
+        if (confirmDialog && typeof confirmDialog.requestUserInput === "function") {
+          const inputRes = confirmDialog.requestUserInput({
+            promptMessage: "AI가 추측한 시범 내용입니다. 그대로 저장하거나 수정하세요.",
+            fields: [
+              { name: "title", label: "시범 제목", default: suggested.title },
+              { name: "userNote", label: "한 줄 의도 메모", default: suggested.userNote }
+            ],
+            token: token
+          });
+          if (inputRes && inputRes.submitted && inputRes.values) {
+            if (typeof inputRes.values.title === "string" && inputRes.values.title.trim()) {
+              demo.title = inputRes.values.title.trim().slice(0, 40);
+            }
+            if (typeof inputRes.values.userNote === "string") {
+              demo.userNote = inputRes.values.userNote.trim().slice(0, 200);
+            }
+          }
+        }
+      }
+
+      const savedDemo = demoRepo.save(demo);
+      logger.info("demo_saved", {
+        demoId: savedDemo.id,
+        steps: demo.steps.length,
+        targetPackage: demo.targetPackage
+      });
+
+      let compiledMacroId = "";
+      try {
+        const trace = demoRecorderModule.demoToCompilerTrace(demo);
+        if (trace.length > 0) {
+          const compiled = macroCompilerModule.compileTraceToMacro({
+            trace: trace,
+            name: demo.title,
+            targetPackage: demo.targetPackage,
+            now: adapter.now()
+          });
+          macroRepo.save(compiled);
+          compiledMacroId = compiled.id;
+          logger.info("demo_auto_compiled_macro", {
+            demoId: savedDemo.id,
+            macroId: compiled.id,
+            steps: compiled.steps.length
+          });
+          if (panel && typeof panel.setMacros === "function") {
+            panel.setMacros(macroRepo.list());
+          }
+        }
+      } catch (compileErr) {
+        logger.warn("demo_auto_compile_skipped", {
+          demoId: savedDemo.id,
+          reason: (compileErr && compileErr.message) || String(compileErr)
+        });
+      }
+
+      const msg = compiledMacroId
+        ? `시범 저장 및 매크로 자동 컴파일 완료: "${demo.title}"`
+        : `시범 저장 완료: "${demo.title}"`;
+      adapter.toast(msg);
+      if (panel && typeof panel.showResult === "function") {
+        panel.showResult({
+          type: "success",
+          title: "시범 학습 저장 완료",
+          subtitle: `${demo.title} (${demo.steps.length}단계)` + (compiledMacroId ? " · 0-토큰 매크로 생성됨" : ""),
+          autoDismissMs: 3500
+        });
+        return { statusHandled: true };
+      }
+      return { statusHandled: false };
+    });
+
+    return { ok: true, stepCount: recRes.stepCount };
+  }
+
+  function toggleDemoRecording() {
+    if (demoRecorder.isRecording()) {
+      return stopDemoRecording();
+    }
+    return startDemoRecording();
+  }
+
   function shutdownService() {
+    if (demoRecorder.isRecording()) {
+      demoRecorder.stop();
+    }
     stopCurrentTask("service_shutdown");
     if (panel) {
       panel.destroy();
@@ -825,6 +1056,10 @@ function createFloatingServiceController(adapter) {
       initialDockEdge: currentConfig.floatingDockEdge,
       initialDockYRatio: currentConfig.floatingDockYRatio,
       onStop: function () {
+        if (demoRecorder.isRecording()) {
+          stopDemoRecording();
+          return true;
+        }
         return stopCurrentTask("floating_stop_button");
       },
       onDump: function () {
@@ -832,6 +1067,9 @@ function createFloatingServiceController(adapter) {
       },
       onCommand: function (cmdText) {
         handleCommand(cmdText);
+      },
+      onToggleRecord: function () {
+        toggleDemoRecording();
       },
       onRunMacro: function (macroId) {
         runSavedMacro(macroId);
@@ -912,6 +1150,14 @@ function createFloatingServiceController(adapter) {
       runSavedMacro(data.macroId, data.paramValues);
     });
 
+    adapter.broadcastOn(BROADCAST_EVENTS.START_DEMO_RECORD, function () {
+      startDemoRecording();
+    });
+
+    adapter.broadcastOn(BROADCAST_EVENTS.STOP_DEMO_RECORD, function (payload) {
+      stopDemoRecording(payload || {});
+    });
+
     adapter.broadcastOn(BROADCAST_EVENTS.RELOAD_CONFIG, function () {
       refreshPanelContext();
       logger.info("config_reloaded", {
@@ -941,6 +1187,15 @@ function createFloatingServiceController(adapter) {
     runScreenDump: runScreenDump,
     handleCommand: handleCommand,
     runSavedMacro: runSavedMacro,
+    startDemoRecording: startDemoRecording,
+    stopDemoRecording: stopDemoRecording,
+    toggleDemoRecording: toggleDemoRecording,
+    getDemoRepo: function () {
+      return demoRepo;
+    },
+    getDemoRecorder: function () {
+      return demoRecorder;
+    },
     refreshPanelContext: refreshPanelContext,
     shutdownService: shutdownService
   };
