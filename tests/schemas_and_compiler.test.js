@@ -253,3 +253,109 @@ test("compileTraceToMacro omits one-time clarify_once ask_user steps but retains
   const validation = validateMacroDefinition(compiled);
   assert.equal(validation.valid, true, validation.errors.join("; "));
 });
+
+test("compileTraceToMacro sanitizes extraneous Gemini fields, supports bounds fallback, and skips unstable wait_for/assert", () => {
+  const trace = [
+    {
+      step: 1,
+      packageName: "com.example.app",
+      ok: true,
+      action: {
+        type: "launch_app",
+        packageName: "com.example.app",
+        selector: null,
+        timeoutMs: 0
+      }
+    },
+    {
+      step: 2,
+      packageName: "com.example.app",
+      ok: true,
+      action: {
+        type: "tap",
+        selector: { nodeIndex: 5 },
+        containerSelector: { nodeIndex: 2 },
+        totalSummarySelector: {}
+      },
+      resolvedNodeSnapshot: {
+        id: "",
+        text: "",
+        desc: "",
+        className: "",
+        bounds: [10, 20, 110, 80]
+      }
+    },
+    {
+      step: 3,
+      packageName: "com.example.app",
+      ok: true,
+      action: {
+        type: "assert",
+        selector: {},
+        exists: false
+      },
+      resolvedNodeSnapshot: null
+    },
+    {
+      step: 4,
+      packageName: "com.example.app",
+      ok: true,
+      action: {
+        type: "finish",
+        selector: {},
+        timeoutMs: 0,
+        resultMessage: "완료"
+      }
+    }
+  ];
+
+  const compiled = compileTraceToMacro({
+    name: "정규화 테스트",
+    trace,
+    now: 1700000010000
+  });
+
+  assert.equal(compiled.steps.length, 3);
+  assert.equal(compiled.steps[0].type, "launch_app");
+  assert.equal(compiled.steps[0].selector, undefined);
+  assert.equal(compiled.steps[0].timeoutMs, 8000);
+  assert.equal(compiled.steps[1].type, "tap");
+  assert.deepEqual(compiled.steps[1].selector, { bounds: [10, 20, 110, 80] });
+  assert.equal(compiled.steps[1].containerSelector, undefined);
+  assert.equal(compiled.steps[1].totalSummarySelector, undefined);
+  assert.equal(compiled.steps[2].type, "finish");
+  assert.equal(compiled.steps[2].selector, undefined);
+  assert.equal(validateMacroDefinition(compiled).valid, true);
+});
+
+test("macro_repo falls back to storage mirror when file write fails or throws", () => {
+  const adapter = createAutoJsAdapter({
+    ensureDir: () => false,
+    writeFile: () => {
+      throw new Error("EACCES: permission denied");
+    },
+    exists: () => false,
+    listFiles: () => []
+  });
+
+  const repo = createMacroRepo(adapter, { macroDir: "macros" });
+  const macro = {
+    schemaVersion: 1,
+    id: "fallback_macro_1",
+    name: "폴백 매크로",
+    targetPackage: "com.example.app",
+    createdAt: "2026-11-29T10:00:00.000Z",
+    params: [],
+    steps: [{ type: "tap", selector: { text: "확인" }, onFailure: "ai_heal" }]
+  };
+
+  const saved = repo.save(macro);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.persistedToFile, false);
+  assert.equal(saved.persistedToStorage, true);
+  assert.equal(repo.exists("fallback_macro_1"), true);
+  assert.deepEqual(repo.get("fallback_macro_1"), macro);
+  assert.equal(repo.list().length, 1);
+  assert.equal(repo.remove("fallback_macro_1"), true);
+  assert.equal(repo.list().length, 0);
+});

@@ -29,35 +29,48 @@ function readEventProp(obj, methodName, propName) {
   }
   if (methodName && typeof obj[methodName] === "function") {
     try {
-      return obj[methodName]();
+      const val = obj[methodName]();
+      if (val !== undefined && val !== null) {
+        return val;
+      }
     } catch (err) {
-      return undefined;
+      // Fall through to property lookups below
     }
   }
-  if (propName && obj[propName] !== undefined) {
+  if (propName && obj[propName] !== undefined && obj[propName] !== null && typeof obj[propName] !== "function") {
     return obj[propName];
   }
-  if (methodName && obj[methodName] !== undefined) {
+  if (methodName && obj[methodName] !== undefined && obj[methodName] !== null && typeof obj[methodName] !== "function") {
     return obj[methodName];
   }
   return undefined;
 }
 
 function normalizeEventType(rawType) {
+  let numType = null;
   if (typeof rawType === "number") {
-    if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_CLICKED) {
+    numType = rawType;
+  } else if (rawType !== null && rawType !== undefined && typeof rawType !== "boolean") {
+    const rawStr = String(rawType).trim();
+    if (/^\d+$/.test(rawStr)) {
+      numType = Number(rawStr);
+    }
+  }
+
+  if (numType !== null) {
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_CLICKED) {
       return "VIEW_CLICKED";
     }
-    if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
       return "VIEW_LONG_CLICKED";
     }
-    if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_TEXT_CHANGED) {
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_TEXT_CHANGED) {
       return "VIEW_TEXT_CHANGED";
     }
-    if (rawType === ACCESSIBILITY_EVENT_TYPES.WINDOW_STATE_CHANGED) {
+    if (numType === ACCESSIBILITY_EVENT_TYPES.WINDOW_STATE_CHANGED) {
       return "WINDOW_STATE_CHANGED";
     }
-    if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_SCROLLED) {
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_SCROLLED) {
       return "VIEW_SCROLLED";
     }
     return "OTHER";

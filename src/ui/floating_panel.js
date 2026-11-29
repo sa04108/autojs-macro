@@ -159,6 +159,8 @@ function createFloatingPanel(deps) {
     typeof options.onOpenSettings === "function" ? options.onOpenSettings : function () {};
   const onPanelOpen =
     typeof options.onPanelOpen === "function" ? options.onPanelOpen : function () {};
+  const onMacroTabOpen =
+    typeof options.onMacroTabOpen === "function" ? options.onMacroTabOpen : function () {};
   const onDockPositionChange =
     typeof options.onDockPositionChange === "function"
       ? options.onDockPositionChange
@@ -1413,6 +1415,235 @@ function createFloatingPanel(deps) {
     return parts.join(" ");
   }
 
+  function buildDemoCardView(demo, index) {
+    const demoId = String((demo && demo.id) || index);
+    const demoSteps = demo && Array.isArray(demo.steps) ? demo.steps : [];
+
+    const dCard = new android.widget.LinearLayout(context);
+    dCard.setOrientation(android.widget.LinearLayout.VERTICAL);
+    applyBackgroundDrawable(dCard, COLORS.elevated, 10, 1, COLORS.blueDot);
+    dCard.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
+    const dCardLp = new android.widget.LinearLayout.LayoutParams(
+      android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+    );
+    dCardLp.setMargins(0, 0, 0, dpToPx(6));
+    dCard.setLayoutParams(dCardLp);
+
+    const dTopRow = new android.widget.LinearLayout(context);
+    dTopRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+    dTopRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+    const dInfoCol = new android.widget.LinearLayout(context);
+    dInfoCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+    const dInfoLp = new android.widget.LinearLayout.LayoutParams(
+      0,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+      1
+    );
+    dInfoLp.setMargins(0, 0, dpToPx(6), 0);
+    dInfoCol.setLayoutParams(dInfoLp);
+
+    const dTitleTv = new android.widget.TextView(context);
+    dTitleTv.setText(String((demo && demo.title) || demoId));
+    dTitleTv.setTextSize(12);
+    dTitleTv.setTypeface(null, android.graphics.Typeface.BOLD);
+    dTitleTv.setSingleLine(true);
+    if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+      dTitleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+    setTextColorSafe(dTitleTv, COLORS.textPrimary);
+
+    const dMetaTv = new android.widget.TextView(context);
+    const dPkgLabel = demo && demo.targetPackage ? `${demo.targetPackage} · ` : "";
+    dMetaTv.setText(`${dPkgLabel}${demoSteps.length}단계 기록됨`);
+    dMetaTv.setTextSize(10);
+    dMetaTv.setSingleLine(true);
+    if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+      dMetaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+    setTextColorSafe(dMetaTv, COLORS.textSecondary);
+
+    dInfoCol.addView(dTitleTv);
+    dInfoCol.addView(dMetaTv);
+
+    if (demo && demo.userNote) {
+      const dNoteTv = new android.widget.TextView(context);
+      dNoteTv.setText(`메모: ${demo.userNote}`);
+      dNoteTv.setTextSize(10);
+      dNoteTv.setMaxLines(3);
+      setTextColorSafe(dNoteTv, COLORS.textPrimary);
+      dNoteTv.setPadding(0, dpToPx(2), 0, 0);
+      dInfoCol.addView(dNoteTv);
+    }
+
+    const dStepsBox = new android.widget.TextView(context);
+    const dStepLines = [];
+    for (let ds = 0; ds < demoSteps.length; ds += 1) {
+      dStepLines.push(formatDemoStepSummary(demoSteps[ds], ds));
+    }
+    dStepsBox.setText(dStepLines.join("\n"));
+    dStepsBox.setTextSize(10);
+    setTextColorSafe(dStepsBox, COLORS.textSecondary);
+    dStepsBox.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(2));
+    dStepsBox.setVisibility(
+      expandedDemoIds[demoId] ? android.view.View.VISIBLE : android.view.View.GONE
+    );
+
+    const btnDemoSteps = new android.widget.TextView(context);
+    btnDemoSteps.setText(expandedDemoIds[demoId] ? "접기" : "기록보기");
+    btnDemoSteps.setTextSize(10);
+    btnDemoSteps.setSingleLine(true);
+    btnDemoSteps.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnDemoSteps, COLORS.textPrimary);
+    applyBackgroundDrawable(btnDemoSteps, COLORS.elevatedStrong, 8);
+    const dStepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
+    dStepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
+    btnDemoSteps.setLayoutParams(dStepsBtnLp);
+    btnDemoSteps.setOnClickListener(function () {
+      expandedDemoIds[demoId] = !expandedDemoIds[demoId];
+      renderMacroList();
+    });
+
+    const btnDemoDel = new android.widget.TextView(context);
+    btnDemoDel.setText("삭제");
+    btnDemoDel.setTextSize(10);
+    btnDemoDel.setSingleLine(true);
+    btnDemoDel.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnDemoDel, COLORS.dangerText);
+    applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft, 8);
+    btnDemoDel.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
+    btnDemoDel.setOnClickListener(function () {
+      onDeleteDemo(demoId);
+    });
+
+    dTopRow.addView(dInfoCol);
+    dTopRow.addView(btnDemoSteps);
+    dTopRow.addView(btnDemoDel);
+    dCard.addView(dTopRow);
+    dCard.addView(dStepsBox);
+    return dCard;
+  }
+
+  function buildMacroCardView(macro, index) {
+    const macroId = String((macro && macro.id) || index);
+    const steps = macro && Array.isArray(macro.steps) ? macro.steps : [];
+
+    const card = new android.widget.LinearLayout(context);
+    card.setOrientation(android.widget.LinearLayout.VERTICAL);
+    applyBackgroundDrawable(card, COLORS.elevated, 10, 1, COLORS.border);
+    card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
+    const cardLp = new android.widget.LinearLayout.LayoutParams(
+      android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+    );
+    cardLp.setMargins(0, 0, 0, dpToPx(6));
+    card.setLayoutParams(cardLp);
+
+    const topRow = new android.widget.LinearLayout(context);
+    topRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+    topRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+    const infoCol = new android.widget.LinearLayout(context);
+    infoCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+    const infoLp = new android.widget.LinearLayout.LayoutParams(
+      0,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+      1
+    );
+    infoLp.setMargins(0, 0, dpToPx(6), 0);
+    infoCol.setLayoutParams(infoLp);
+
+    const nameTv = new android.widget.TextView(context);
+    nameTv.setText(String((macro && macro.name) || macroId));
+    nameTv.setTextSize(12);
+    nameTv.setTypeface(null, android.graphics.Typeface.BOLD);
+    nameTv.setSingleLine(true);
+    if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+      nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+    setTextColorSafe(nameTv, COLORS.textPrimary);
+
+    const metaTv = new android.widget.TextView(context);
+    const targetPkgLabel = macro && macro.targetPackage ? `${macro.targetPackage} · ` : "";
+    metaTv.setText(`${targetPkgLabel}${steps.length}단계 · 토큰 0 고속 재생`);
+    metaTv.setTextSize(10);
+    metaTv.setSingleLine(true);
+    if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+      metaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+    setTextColorSafe(metaTv, COLORS.textSecondary);
+
+    infoCol.addView(nameTv);
+    infoCol.addView(metaTv);
+
+    const stepsBox = new android.widget.TextView(context);
+    const stepLines = [];
+    for (let s = 0; s < steps.length; s += 1) {
+      stepLines.push(floatingDrag.formatMacroStepLabel(steps[s], s));
+    }
+    stepsBox.setText(stepLines.length > 0 ? stepLines.join("\n") : "단계 정보 없음");
+    stepsBox.setTextSize(10);
+    setTextColorSafe(stepsBox, COLORS.textMuted);
+    stepsBox.setPadding(0, dpToPx(6), 0, 0);
+    stepsBox.setVisibility(
+      expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
+    );
+
+    const btnSteps = new android.widget.TextView(context);
+    btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
+    btnSteps.setTextSize(10);
+    btnSteps.setSingleLine(true);
+    btnSteps.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnSteps, COLORS.textPrimary);
+    applyBackgroundDrawable(btnSteps, COLORS.elevatedStrong, 8);
+    const stepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30));
+    stepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
+    btnSteps.setLayoutParams(stepsBtnLp);
+    btnSteps.setOnClickListener(function () {
+      expandedMacroIds[macroId] = !expandedMacroIds[macroId];
+      stepsBox.setVisibility(
+        expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
+      );
+      btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
+    });
+
+    const btnPlay = new android.widget.TextView(context);
+    btnPlay.setText("▶ 재생");
+    btnPlay.setTextSize(10);
+    btnPlay.setTypeface(null, android.graphics.Typeface.BOLD);
+    btnPlay.setSingleLine(true);
+    btnPlay.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnPlay, "#FFFFFF");
+    applyBackgroundDrawable(btnPlay, COLORS.primary, 8);
+    const playBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
+    playBtnLp.setMargins(0, 0, dpToPx(4), 0);
+    btnPlay.setLayoutParams(playBtnLp);
+    btnPlay.setOnClickListener(function () {
+      onRunMacro(macroId);
+    });
+
+    const btnDelete = new android.widget.TextView(context);
+    btnDelete.setText("삭제");
+    btnDelete.setTextSize(10);
+    btnDelete.setSingleLine(true);
+    btnDelete.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnDelete, COLORS.dangerText);
+    applyBackgroundDrawable(btnDelete, COLORS.dangerSoft, 8);
+    btnDelete.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
+    btnDelete.setOnClickListener(function () {
+      onDeleteMacro(macroId);
+    });
+
+    topRow.addView(infoCol);
+    topRow.addView(btnSteps);
+    topRow.addView(btnPlay);
+    topRow.addView(btnDelete);
+    card.addView(topRow);
+    card.addView(stepsBox);
+    return card;
+  }
+
   function renderMacroList() {
     if (!floatWin) {
       return;
@@ -1459,114 +1690,14 @@ function createFloatingPanel(deps) {
           container.addView(demoHeader);
 
           for (let d = 0; d < demosList.length; d += 1) {
-            const demo = demosList[d];
-            const demoId = String(demo.id || d);
-            const demoSteps = Array.isArray(demo.steps) ? demo.steps : [];
-
-            const dCard = new android.widget.LinearLayout(context);
-            dCard.setOrientation(android.widget.LinearLayout.VERTICAL);
-            applyBackgroundDrawable(dCard, COLORS.elevated, 10, 1, COLORS.blueDot);
-            dCard.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
-            const dCardLp = new android.widget.LinearLayout.LayoutParams(
-              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-              android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            dCardLp.setMargins(0, 0, 0, dpToPx(6));
-            dCard.setLayoutParams(dCardLp);
-
-            const dTopRow = new android.widget.LinearLayout(context);
-            dTopRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            dTopRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-
-            const dInfoCol = new android.widget.LinearLayout(context);
-            dInfoCol.setOrientation(android.widget.LinearLayout.VERTICAL);
-            const dInfoLp = new android.widget.LinearLayout.LayoutParams(
-              0,
-              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-              1
-            );
-            dInfoLp.setMargins(0, 0, dpToPx(6), 0);
-            dInfoCol.setLayoutParams(dInfoLp);
-
-            const dTitleTv = new android.widget.TextView(context);
-            dTitleTv.setText(String(demo.title || demoId));
-            dTitleTv.setTextSize(12);
-            dTitleTv.setTypeface(null, android.graphics.Typeface.BOLD);
-            dTitleTv.setSingleLine(true);
-            if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
-              dTitleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            try {
+              container.addView(buildDemoCardView(demosList[d], d));
+            } catch (demoCardErr) {
+              appendLog(
+                "[UI 오류] 녹화 카드 표시 실패: " +
+                  ((demoCardErr && demoCardErr.message) || String(demoCardErr))
+              );
             }
-            setTextColorSafe(dTitleTv, COLORS.textPrimary);
-
-            const dMetaTv = new android.widget.TextView(context);
-            const dPkgLabel = demo.targetPackage ? `${demo.targetPackage} · ` : "";
-            dMetaTv.setText(`${dPkgLabel}${demoSteps.length}단계 기록됨`);
-            dMetaTv.setTextSize(10);
-            dMetaTv.setSingleLine(true);
-            if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
-              dMetaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            }
-            setTextColorSafe(dMetaTv, COLORS.textSecondary);
-
-            dInfoCol.addView(dTitleTv);
-            dInfoCol.addView(dMetaTv);
-
-            if (demo.userNote) {
-              const dNoteTv = new android.widget.TextView(context);
-              dNoteTv.setText(`메모: ${demo.userNote}`);
-              dNoteTv.setTextSize(10);
-              dNoteTv.setMaxLines(3);
-              setTextColorSafe(dNoteTv, COLORS.textPrimary);
-              dNoteTv.setPadding(0, dpToPx(2), 0, 0);
-              dInfoCol.addView(dNoteTv);
-            }
-
-            const dStepsBox = new android.widget.TextView(context);
-            const dStepLines = [];
-            for (let ds = 0; ds < demoSteps.length; ds += 1) {
-              dStepLines.push(formatDemoStepSummary(demoSteps[ds], ds));
-            }
-            dStepsBox.setText(dStepLines.join("\n"));
-            dStepsBox.setTextSize(10);
-            setTextColorSafe(dStepsBox, COLORS.textSecondary);
-            dStepsBox.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(2));
-            dStepsBox.setVisibility(
-              expandedDemoIds[demoId] ? android.view.View.VISIBLE : android.view.View.GONE
-            );
-
-            const btnDemoSteps = new android.widget.TextView(context);
-            btnDemoSteps.setText(expandedDemoIds[demoId] ? "접기" : "기록보기");
-            btnDemoSteps.setTextSize(10);
-            btnDemoSteps.setSingleLine(true);
-            btnDemoSteps.setGravity(android.view.Gravity.CENTER);
-            setTextColorSafe(btnDemoSteps, COLORS.textPrimary);
-            applyBackgroundDrawable(btnDemoSteps, COLORS.elevatedStrong, 8);
-            const dStepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
-            dStepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
-            btnDemoSteps.setLayoutParams(dStepsBtnLp);
-            btnDemoSteps.setOnClickListener(function () {
-              expandedDemoIds[demoId] = !expandedDemoIds[demoId];
-              renderMacroList();
-            });
-
-            const btnDemoDel = new android.widget.TextView(context);
-            btnDemoDel.setText("삭제");
-            btnDemoDel.setTextSize(10);
-            btnDemoDel.setSingleLine(true);
-            btnDemoDel.setGravity(android.view.Gravity.CENTER);
-            setTextColorSafe(btnDemoDel, COLORS.dangerText);
-            applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft, 8);
-            btnDemoDel.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
-            btnDemoDel.setOnClickListener(function () {
-              onDeleteDemo(demoId);
-            });
-
-            dTopRow.addView(dInfoCol);
-            dTopRow.addView(btnDemoSteps);
-            dTopRow.addView(btnDemoDel);
-            dCard.addView(dTopRow);
-            dCard.addView(dStepsBox);
-            container.addView(dCard);
           }
 
           if (macrosList.length > 0) {
@@ -1581,126 +1712,17 @@ function createFloatingPanel(deps) {
         }
 
         for (let i = 0; i < macrosList.length; i += 1) {
-          const macro = macrosList[i];
-          const macroId = String(macro.id || i);
-          const steps = Array.isArray(macro.steps) ? macro.steps : [];
-
-          const card = new android.widget.LinearLayout(context);
-          card.setOrientation(android.widget.LinearLayout.VERTICAL);
-          applyBackgroundDrawable(card, COLORS.elevated, 10, 1, COLORS.border);
-          card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
-          const cardLp = new android.widget.LinearLayout.LayoutParams(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-          );
-          cardLp.setMargins(0, 0, 0, dpToPx(6));
-          card.setLayoutParams(cardLp);
-
-          const topRow = new android.widget.LinearLayout(context);
-          topRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-          topRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-
-          const infoCol = new android.widget.LinearLayout(context);
-          infoCol.setOrientation(android.widget.LinearLayout.VERTICAL);
-          const infoLp = new android.widget.LinearLayout.LayoutParams(
-            0,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            1
-          );
-          infoLp.setMargins(0, 0, dpToPx(6), 0);
-          infoCol.setLayoutParams(infoLp);
-
-          const nameTv = new android.widget.TextView(context);
-          nameTv.setText(String(macro.name || macroId));
-          nameTv.setTextSize(12);
-          nameTv.setTypeface(null, android.graphics.Typeface.BOLD);
-          nameTv.setSingleLine(true);
-          if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
-            nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-          }
-          setTextColorSafe(nameTv, COLORS.textPrimary);
-
-          const metaTv = new android.widget.TextView(context);
-          const targetPkgLabel = macro.targetPackage ? `${macro.targetPackage} · ` : "";
-          metaTv.setText(`${targetPkgLabel}${steps.length}단계 · 토큰 0 고속 재생`);
-          metaTv.setTextSize(10);
-          metaTv.setSingleLine(true);
-          if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
-            metaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-          }
-          setTextColorSafe(metaTv, COLORS.textSecondary);
-
-          infoCol.addView(nameTv);
-          infoCol.addView(metaTv);
-
-          const stepsBox = new android.widget.TextView(context);
-          const stepLines = [];
-          for (let s = 0; s < steps.length; s += 1) {
-            stepLines.push(floatingDrag.formatMacroStepLabel(steps[s], s));
-          }
-          stepsBox.setText(stepLines.length > 0 ? stepLines.join("\n") : "단계 정보 없음");
-          stepsBox.setTextSize(10);
-          setTextColorSafe(stepsBox, COLORS.textMuted);
-          stepsBox.setPadding(0, dpToPx(6), 0, 0);
-          stepsBox.setVisibility(
-            expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
-          );
-
-          const btnSteps = new android.widget.TextView(context);
-          btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
-          btnSteps.setTextSize(10);
-          btnSteps.setSingleLine(true);
-          btnSteps.setGravity(android.view.Gravity.CENTER);
-          setTextColorSafe(btnSteps, COLORS.textPrimary);
-          applyBackgroundDrawable(btnSteps, COLORS.elevatedStrong, 8);
-          const stepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30));
-          stepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
-          btnSteps.setLayoutParams(stepsBtnLp);
-          btnSteps.setOnClickListener(function () {
-            expandedMacroIds[macroId] = !expandedMacroIds[macroId];
-            stepsBox.setVisibility(
-              expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
+          try {
+            container.addView(buildMacroCardView(macrosList[i], i));
+          } catch (macroCardErr) {
+            appendLog(
+              "[UI 오류] 매크로 카드 표시 실패: " +
+                ((macroCardErr && macroCardErr.message) || String(macroCardErr))
             );
-            btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
-          });
-
-          const btnPlay = new android.widget.TextView(context);
-          btnPlay.setText("▶ 재생");
-          btnPlay.setTextSize(10);
-          btnPlay.setTypeface(null, android.graphics.Typeface.BOLD);
-          btnPlay.setSingleLine(true);
-          btnPlay.setGravity(android.view.Gravity.CENTER);
-          setTextColorSafe(btnPlay, "#FFFFFF");
-          applyBackgroundDrawable(btnPlay, COLORS.primary, 8);
-          const playBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
-          playBtnLp.setMargins(0, 0, dpToPx(4), 0);
-          btnPlay.setLayoutParams(playBtnLp);
-          btnPlay.setOnClickListener(function () {
-            onRunMacro(macroId);
-          });
-
-          const btnDelete = new android.widget.TextView(context);
-          btnDelete.setText("삭제");
-          btnDelete.setTextSize(10);
-          btnDelete.setSingleLine(true);
-          btnDelete.setGravity(android.view.Gravity.CENTER);
-          setTextColorSafe(btnDelete, COLORS.dangerText);
-          applyBackgroundDrawable(btnDelete, COLORS.dangerSoft, 8);
-          btnDelete.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
-          btnDelete.setOnClickListener(function () {
-            onDeleteMacro(macroId);
-          });
-
-          topRow.addView(infoCol);
-          topRow.addView(btnSteps);
-          topRow.addView(btnPlay);
-          topRow.addView(btnDelete);
-          card.addView(topRow);
-          card.addView(stepsBox);
-          container.addView(card);
+          }
         }
       } catch (err) {
-        // Ignore dynamic macro list render error
+        appendLog("[UI 오류] 매크로 목록 표시 실패: " + ((err && err.message) || String(err)));
       }
     });
   }
@@ -1795,6 +1817,8 @@ function createFloatingPanel(deps) {
 
         if (currentTab === "analysis") {
           renderAnalysisView();
+        } else if (currentTab === "macro") {
+          renderMacroList();
         }
       } catch (err) {
         // Ignore tab render error
@@ -1966,6 +1990,9 @@ function createFloatingPanel(deps) {
       iconColor = COLORS.dangerText;
       iconBg = COLORS.dangerSoft;
       actionLabel = "기록";
+    }
+    if (currentResult.actionLabel) {
+      actionLabel = String(currentResult.actionLabel);
     }
 
     runUi(function () {
@@ -2246,6 +2273,7 @@ function createFloatingPanel(deps) {
     if (created.tabMacro && typeof created.tabMacro.on === "function") {
       created.tabMacro.on("click", function () {
         setTab("macro");
+        onMacroTabOpen();
       });
     }
     if (created.tabAnalysis && typeof created.tabAnalysis.on === "function") {
@@ -2391,6 +2419,13 @@ function createFloatingPanel(deps) {
         clearResultTimer();
         if (currentResult && currentResult.type === "stopped_before_pay") {
           setMode("dock");
+          return;
+        }
+        if (currentResult && currentResult.actionTab === "macro") {
+          setTab("macro");
+          setMode("panel");
+          onPanelOpen();
+          onMacroTabOpen();
           return;
         }
         analysisSubView = "log";
@@ -2595,6 +2630,8 @@ function createFloatingPanel(deps) {
       type: data.type || "success",
       title: String(data.title || "작업 완료"),
       subtitle: String(data.subtitle || ""),
+      actionTab: data.actionTab ? String(data.actionTab) : "",
+      actionLabel: data.actionLabel ? String(data.actionLabel) : "",
       autoDismissMs:
         typeof data.autoDismissMs === "number" && data.autoDismissMs >= 0
           ? data.autoDismissMs

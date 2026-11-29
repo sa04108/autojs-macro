@@ -405,11 +405,16 @@ function createAutoJsAdapter(overrides) {
         for (let i = 0; i < eventNames.length; i += 1) {
           const name = eventNames[i];
           const handler = makeDispatchHandler(name);
-          try {
-            const handle = auto.registerEvent(name, handler);
-            registered.push({ name: name, handle: handle, listener: handler });
-          } catch (err) {
-            // Continue registering remaining supported event types
+          const candidates = [name, name.toLowerCase()];
+          for (let c = 0; c < candidates.length; c += 1) {
+            const candidateName = candidates[c];
+            try {
+              const handle = auto.registerEvent(candidateName, handler);
+              registered.push({ name: candidateName, handle: handle, listener: handler });
+              break;
+            } catch (err) {
+              // Try lowercase fallback or continue registering remaining event types
+            }
           }
         }
         if (registered.length > 0) {
@@ -642,7 +647,39 @@ function createAutoJsAdapter(overrides) {
         return "";
       }
       if (typeof files !== "undefined" && files && typeof files.read === "function") {
-        return String(files.read(resolved));
+        try {
+          return String(files.read(resolved));
+        } catch (err) {
+          // Fall through to Java FileInputStream UTF-8 fallback
+        }
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File && java.io.FileInputStream) {
+        let reader = null;
+        try {
+          const f = new java.io.File(resolved);
+          if (!f.exists() || !f.isFile()) {
+            return "";
+          }
+          reader = new java.io.BufferedReader(
+            new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8")
+          );
+          const lines = [];
+          let line;
+          while ((line = reader.readLine()) !== null) {
+            lines.push(String(line));
+          }
+          return lines.join("\n");
+        } catch (err2) {
+          return "";
+        } finally {
+          if (reader) {
+            try {
+              reader.close();
+            } catch (closeErr) {
+              // Ignore reader close error
+            }
+          }
+        }
       }
       return "";
     },
@@ -652,6 +689,7 @@ function createAutoJsAdapter(overrides) {
       if (!resolved) {
         return false;
       }
+      const text = String(content);
       if (typeof java !== "undefined" && java && java.io && java.io.File) {
         try {
           const parent = new java.io.File(resolved).getParentFile();
@@ -671,8 +709,36 @@ function createAutoJsAdapter(overrides) {
           }
         }
         if (typeof files.write === "function") {
-          files.write(resolved, String(content));
+          try {
+            files.write(resolved, text);
+            return true;
+          } catch (err3) {
+            // Fall through to Java FileOutputStream UTF-8 fallback
+          }
+        }
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File && java.io.FileOutputStream) {
+        let writer = null;
+        try {
+          const outFile = new java.io.File(resolved);
+          const outParent = outFile.getParentFile();
+          if (outParent && !outParent.exists()) {
+            outParent.mkdirs();
+          }
+          writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(outFile, false), "UTF-8");
+          writer.write(text);
+          writer.flush();
           return true;
+        } catch (err4) {
+          return false;
+        } finally {
+          if (writer) {
+            try {
+              writer.close();
+            } catch (closeErr) {
+              // Ignore writer close error
+            }
+          }
         }
       }
       return false;
