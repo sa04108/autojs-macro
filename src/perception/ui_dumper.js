@@ -60,30 +60,27 @@ function isSystemUiPackage(packageName) {
   return normalized.indexOf("systemui") !== -1;
 }
 
-function readProp(rawNode, propName, altPropName) {
+function readProp(rawNode, propNames) {
   if (!rawNode || typeof rawNode !== "object") {
     return undefined;
   }
-  if (typeof rawNode[propName] === "function") {
+  const names = Array.isArray(propNames) ? propNames : Array.prototype.slice.call(arguments, 1);
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    if (!name) {
+      continue;
+    }
     try {
-      return rawNode[propName]();
-    } catch (err) {
-      return undefined;
-    }
-  }
-  if (rawNode[propName] !== undefined) {
-    return rawNode[propName];
-  }
-  if (altPropName) {
-    if (typeof rawNode[altPropName] === "function") {
-      try {
-        return rawNode[altPropName]();
-      } catch (err2) {
-        return undefined;
+      if (typeof rawNode[name] === "function") {
+        const val = rawNode[name]();
+        if (val !== undefined && val !== null) {
+          return val;
+        }
+      } else if (rawNode[name] !== undefined && rawNode[name] !== null) {
+        return rawNode[name];
       }
-    }
-    if (rawNode[altPropName] !== undefined) {
-      return rawNode[altPropName];
+    } catch (err) {
+      // Try next candidate property/method
     }
   }
   return undefined;
@@ -112,6 +109,26 @@ function normalizeBounds(rawBounds) {
   return [0, 0, 0, 0];
 }
 
+function readBounds(rawNode) {
+  const direct = readProp(rawNode, ["bounds"]);
+  if (direct !== undefined && direct !== null) {
+    return normalizeBounds(direct);
+  }
+  if (rawNode && typeof rawNode.getBoundsInScreen === "function") {
+    try {
+      const rect =
+        typeof android !== "undefined" && android.graphics && android.graphics.Rect
+          ? new android.graphics.Rect()
+          : { left: 0, top: 0, right: 0, bottom: 0 };
+      rawNode.getBoundsInScreen(rect);
+      return normalizeBounds(rect);
+    } catch (err) {
+      return [0, 0, 0, 0];
+    }
+  }
+  return [0, 0, 0, 0];
+}
+
 function normalizeRawNode(rawNode, depth) {
   if (!rawNode || typeof rawNode !== "object") {
     return null;
@@ -122,14 +139,13 @@ function normalizeRawNode(rawNode, depth) {
     return null;
   }
 
-  const rawText = readProp(rawNode, "text");
-  const rawDesc = readProp(rawNode, "desc", "contentDescription");
-  const rawId = readProp(rawNode, "id", "resourceId");
-  const rawClassName = readProp(rawNode, "className");
-  const rawPackageName = readProp(rawNode, "packageName");
-  const rawBounds = readProp(rawNode, "bounds");
-  const rawVisible = readProp(rawNode, "visibleToUser");
-  const rawEnabled = readProp(rawNode, "enabled");
+  const rawText = readProp(rawNode, ["text", "getText"]);
+  const rawDesc = readProp(rawNode, ["desc", "contentDescription", "getContentDescription"]);
+  const rawId = readProp(rawNode, ["id", "resourceId", "getViewIdResourceName"]);
+  const rawClassName = readProp(rawNode, ["className", "getClassName"]);
+  const rawPackageName = readProp(rawNode, ["packageName", "getPackageName"]);
+  const rawVisible = readProp(rawNode, ["visibleToUser", "isVisibleToUser"]);
+  const rawEnabled = readProp(rawNode, ["enabled", "isEnabled"]);
 
   const node = {
     text: rawText !== undefined && rawText !== null ? String(rawText) : "",
@@ -137,14 +153,14 @@ function normalizeRawNode(rawNode, depth) {
     id: rawId !== undefined && rawId !== null ? String(rawId) : "",
     className: rawClassName !== undefined && rawClassName !== null ? String(rawClassName) : "",
     packageName: rawPackageName !== undefined && rawPackageName !== null ? String(rawPackageName) : "",
-    clickable: Boolean(readProp(rawNode, "clickable")),
-    editable: Boolean(readProp(rawNode, "editable")),
-    scrollable: Boolean(readProp(rawNode, "scrollable")),
-    checkable: Boolean(readProp(rawNode, "checkable")),
-    checked: Boolean(readProp(rawNode, "checked")),
+    clickable: Boolean(readProp(rawNode, ["clickable", "isClickable"])),
+    editable: Boolean(readProp(rawNode, ["editable", "isEditable"])),
+    scrollable: Boolean(readProp(rawNode, ["scrollable", "isScrollable"])),
+    checkable: Boolean(readProp(rawNode, ["checkable", "isCheckable"])),
+    checked: Boolean(readProp(rawNode, ["checked", "isChecked"])),
     enabled: rawEnabled === undefined ? true : Boolean(rawEnabled),
     visibleToUser: rawVisible === undefined ? true : Boolean(rawVisible),
-    bounds: normalizeBounds(rawBounds),
+    bounds: readBounds(rawNode),
     children: [],
     _raw: rawNode
   };
@@ -166,6 +182,25 @@ function normalizeRawNode(rawNode, depth) {
       const normalizedChild = normalizeRawNode(childRaw, currentDepth + 1);
       if (normalizedChild) {
         node.children.push(normalizedChild);
+      }
+    }
+  } else if (typeof rawNode.getChildCount === "function" && typeof rawNode.getChild === "function") {
+    let nativeCount = 0;
+    try {
+      nativeCount = Number(rawNode.getChildCount()) || 0;
+    } catch (err3) {
+      nativeCount = 0;
+    }
+    for (let k = 0; k < nativeCount; k += 1) {
+      let nativeChild = null;
+      try {
+        nativeChild = rawNode.getChild(k);
+      } catch (err4) {
+        nativeChild = null;
+      }
+      const normalizedNativeChild = normalizeRawNode(nativeChild, currentDepth + 1);
+      if (normalizedNativeChild) {
+        node.children.push(normalizedNativeChild);
       }
     }
   } else if (Array.isArray(rawNode.children)) {
@@ -528,12 +563,30 @@ function dumpCurrentScreen(adapter, options) {
     }
   }
 
-  const compressed = compressTree(rawRoots, {
+  let compressed = compressTree(rawRoots, {
     selfPackage: selfPackage,
     maskPii: opts.maskPii !== undefined ? opts.maskPii : true,
     maxNodes: opts.maxNodes,
     includeInvisible: opts.includeInvisible
   });
+
+  if (compressed.nodes.length === 0 && typeof adapter.getRootNode === "function") {
+    const fallbackRoot = adapter.getRootNode();
+    if (fallbackRoot) {
+      const fallbackCompressed = compressTree([fallbackRoot], {
+        selfPackage: selfPackage,
+        maskPii: opts.maskPii !== undefined ? opts.maskPii : true,
+        maxNodes: opts.maxNodes,
+        includeInvisible: opts.includeInvisible
+      });
+      if (
+        fallbackCompressed.nodes.length > 0 ||
+        (!compressed.packageName && fallbackCompressed.packageName)
+      ) {
+        compressed = fallbackCompressed;
+      }
+    }
+  }
 
   if (!compressed.packageName && typeof adapter.getCurrentPackage === "function") {
     const currentPkg = adapter.getCurrentPackage();

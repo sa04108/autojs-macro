@@ -269,3 +269,104 @@ test("compressTree assigns nodeIndex in pre-order and truncates early at maxNode
   assert.equal(result.tree[0].children.length, 2);
 });
 
+test("dumpCurrentScreen traverses native Android AccessibilityNodeInfo (getChildCount/getChild/getBoundsInScreen/getViewIdResourceName)", () => {
+  function makeNativeA11yNode(opts) {
+    const children = opts.children || [];
+    return {
+      getText: () => (opts.text !== undefined ? opts.text : null),
+      getContentDescription: () => (opts.desc !== undefined ? opts.desc : null),
+      getViewIdResourceName: () => (opts.id !== undefined ? opts.id : null),
+      getClassName: () => opts.className || "android.view.View",
+      getPackageName: () => opts.packageName || "com.example.meal",
+      isClickable: () => Boolean(opts.clickable),
+      isEditable: () => Boolean(opts.editable),
+      isScrollable: () => Boolean(opts.scrollable),
+      isCheckable: () => Boolean(opts.checkable),
+      isChecked: () => Boolean(opts.checked),
+      isEnabled: () => (opts.enabled !== undefined ? opts.enabled : true),
+      isVisibleToUser: () => (opts.visibleToUser !== undefined ? opts.visibleToUser : true),
+      getBoundsInScreen: (rect) => {
+        const b = opts.bounds || [0, 0, 1080, 100];
+        rect.left = b[0];
+        rect.top = b[1];
+        rect.right = b[2];
+        rect.bottom = b[3];
+      },
+      getChildCount: () => children.length,
+      getChild: (idx) => children[idx] || null
+    };
+  }
+
+  const nativeRoot = makeNativeA11yNode({
+    className: "android.widget.FrameLayout",
+    bounds: [0, 0, 1080, 2400],
+    children: [
+      makeNativeA11yNode({
+        className: "android.widget.TextView",
+        id: "com.example.meal:id/tv_header",
+        text: "식권 정산",
+        bounds: [40, 100, 400, 180]
+      }),
+      makeNativeA11yNode({
+        className: "android.widget.EditText",
+        id: "com.example.meal:id/et_amount",
+        desc: "금액 입력",
+        editable: true,
+        clickable: true,
+        bounds: [500, 300, 960, 400]
+      })
+    ]
+  });
+
+  const adapter = createAutoJsAdapter({
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getWindows: () => [{ getRoot: () => nativeRoot }]
+  });
+
+  const dump = dumpCurrentScreen(adapter);
+  assert.equal(dump.packageName, "com.example.meal");
+  assert.equal(dump.nodes.length, 2);
+  assert.equal(dump.nodes[0].id, "com.example.meal:id/tv_header");
+  assert.equal(dump.nodes[0].text, "식권 정산");
+  assert.deepEqual(dump.nodes[0].bounds, [40, 100, 400, 180]);
+  assert.equal(dump.nodes[1].editable, true);
+  assert.equal(dump.nodes[1].clickable, true);
+  assert.equal(dump.nodes[1].desc, "금액 입력");
+});
+
+test("dumpCurrentScreen falls back to adapter.getRootNode() when getWindows() only yields excluded or empty windows", () => {
+  const selfWindow = {
+    getRoot: () => ({
+      getPackageName: () => "io.github.sa04108.autojsmacro",
+      getClassName: () => "android.widget.FrameLayout",
+      getChildCount: () => 0,
+      getChild: () => null
+    })
+  };
+  const activeFallbackRoot = {
+    packageName: () => "com.example.meal",
+    className: () => "android.widget.FrameLayout",
+    childCount: () => 1,
+    child: () => ({
+      packageName: () => "com.example.meal",
+      className: () => "android.widget.Button",
+      text: () => "결제하기",
+      clickable: () => true,
+      bounds: () => [100, 1800, 980, 1950],
+      childCount: () => 0,
+      child: () => null
+    })
+  };
+
+  const adapter = createAutoJsAdapter({
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getWindows: () => [selfWindow],
+    getRootNode: () => activeFallbackRoot
+  });
+
+  const dump = dumpCurrentScreen(adapter);
+  assert.equal(dump.packageName, "com.example.meal");
+  assert.equal(dump.nodes.length, 1);
+  assert.equal(dump.nodes[0].text, "결제하기");
+});
+

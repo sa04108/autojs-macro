@@ -109,8 +109,17 @@ function createAutoJsAdapter(overrides) {
     // --- Accessibility / UI Tree ---
     getWindows: function () {
       if (typeof auto !== "undefined" && auto) {
+        if (auto.windowRoots) {
+          const roots = javaListToArray(auto.windowRoots);
+          if (roots.length > 0) {
+            return roots;
+          }
+        }
         if (auto.windows) {
-          return javaListToArray(auto.windows);
+          const wins = javaListToArray(auto.windows);
+          if (wins.length > 0) {
+            return wins;
+          }
         }
         if (auto.service && typeof auto.service.getWindows === "function") {
           return javaListToArray(auto.service.getWindows());
@@ -126,6 +135,13 @@ function createAutoJsAdapter(overrides) {
         }
         if (auto.root) {
           return auto.root;
+        }
+        if (auto.service && typeof auto.service.getRootInActiveWindow === "function") {
+          try {
+            return auto.service.getRootInActiveWindow();
+          } catch (err) {
+            return null;
+          }
         }
       }
       return null;

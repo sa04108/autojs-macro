@@ -396,3 +396,44 @@ test("inputText ACTION_PASTE fallback succeeds even if adapter.getClip throws", 
   assert.equal(res.verified, true);
 });
 
+test("tap walks getParent() and uses isClickable() + performAction(ACTION_CLICK) on native AccessibilityNodeInfo", () => {
+  let parentClicked = false;
+  const nativeParent = {
+    isClickable: () => true,
+    getParent: () => null,
+    performAction: (actionId) => {
+      if (actionId === ACCESSIBILITY_ACTIONS.ACTION_CLICK) {
+        parentClicked = true;
+        return true;
+      }
+      return false;
+    }
+  };
+  const nativeChild = {
+    getPackageName: () => "com.example.meal",
+    getClassName: () => "android.widget.TextView",
+    getText: () => "항목 선택",
+    isClickable: () => false,
+    isVisibleToUser: () => true,
+    isEnabled: () => true,
+    getBoundsInScreen: (r) => {
+      r.left = 20;
+      r.top = 200;
+      r.right = 500;
+      r.bottom = 280;
+    },
+    getParent: () => nativeParent,
+    getChildCount: () => 0,
+    getChild: () => null
+  };
+
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [{ getRoot: () => nativeChild }]
+  });
+
+  const res = tap(adapter, { text: "항목 선택" });
+  assert.equal(res.ok, true);
+  assert.equal(res.method, "parent_click");
+  assert.equal(parentClicked, true);
+});
+

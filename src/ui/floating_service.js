@@ -209,7 +209,7 @@ function createFloatingServiceController(adapter) {
         }
         let root = null;
         try {
-          root = typeof w.getRoot === "function" ? w.getRoot() : w.root || null;
+          root = typeof w.getRoot === "function" ? w.getRoot() : w.root || w;
         } catch (err) {
           root = null;
         }
@@ -218,10 +218,13 @@ function createFloatingServiceController(adapter) {
         }
         let pkg = "";
         try {
-          pkg =
-            typeof root.packageName === "function"
-              ? String(root.packageName() || "")
-              : String(root.packageName || "");
+          if (typeof root.packageName === "function") {
+            pkg = String(root.packageName() || "");
+          } else if (typeof root.getPackageName === "function") {
+            pkg = String(root.getPackageName() || "");
+          } else if (root.packageName) {
+            pkg = String(root.packageName);
+          }
         } catch (err2) {
           pkg = "";
         }
@@ -426,14 +429,23 @@ function createFloatingServiceController(adapter) {
           dotState: "running"
         });
       }
-      adapter.sleep(150);
+      adapter.sleep(220);
       token.throwIfCancelled();
 
       const startedAt = adapter.now();
-      const dump = uiDumperModule.dumpCurrentScreen(adapter, {
+      let dump = uiDumperModule.dumpCurrentScreen(adapter, {
         maskPii: currentConfig.piiMaskingEnabled
       });
       token.throwIfCancelled();
+
+      if (dump.nodes.length === 0) {
+        adapter.sleep(200);
+        token.throwIfCancelled();
+        dump = uiDumperModule.dumpCurrentScreen(adapter, {
+          maskPii: currentConfig.piiMaskingEnabled
+        });
+        token.throwIfCancelled();
+      }
 
       logger.traceStep({
         action: "dump_current_screen",
