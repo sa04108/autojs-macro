@@ -348,9 +348,11 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
   assert.equal(demo.steps[4].eventType, "screen_transition");
   assert.deepEqual(demo.steps[4].nextScreenAnchors, ["결제 수단 선택"]);
 
-  // Bridge to macro_compiler: skips masked password and screen_transition, compiles cleanly
+  // Bridge to macro_compiler: auto-inserts launch_app, skips masked password and screen_transition, compiles cleanly
   const trace = demoRecorderModule.demoToCompilerTrace(demo);
-  assert.equal(trace.length, 3); // tap, phone input, swipe
+  assert.equal(trace.length, 4); // launch_app + tap, phone input, swipe
+  assert.equal(trace[0].action.type, "launch_app");
+  assert.equal(trace[0].action.packageName, "com.example.shop");
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
     name: demo.title,
@@ -358,7 +360,7 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
     now: 1732800005000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
-  assert.equal(compiled.steps.length, 3);
+  assert.equal(compiled.steps.length, 4);
   assert.ok(recordedCounts.length >= 5);
 });
 
@@ -564,10 +566,11 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   assert.equal(stopRes.ok, true);
   assert.equal(stopRes.stepCount, 2);
 
-  // AI-inferred defaults were prefilled in the user input dialog
+  // AI-inferred defaults and multiline note field were passed to the form dialog
   assert.ok(Array.isArray(receivedDialogFields));
   assert.equal(receivedDialogFields[0].default, "새 메모 작성 및 저장");
   assert.equal(receivedDialogFields[1].default, "메모 내용을 입력하고 저장 버튼을 누르는 시범");
+  assert.equal(receivedDialogFields[1].multiline, true);
 
   // Saved in demo_repo with user's edited note
   const savedDemos = controller.getDemoRepo().list();
@@ -575,12 +578,13 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   assert.equal(savedDemos[0].title, "새 메모 작성 및 저장");
   assert.equal(savedDemos[0].userNote, "메모 내용을 입력하고 저장 버튼을 누르는 시범 (날짜별 수정)");
 
-  // Auto-compiled into 0-token macro in macro_repo
+  // Auto-compiled into 0-token macro in macro_repo (launch_app + input + tap)
   const macroRepo = macroRepoModule.createMacroRepo(env.adapter);
   const savedMacros = macroRepo.list();
   assert.equal(savedMacros.length, 1);
   assert.equal(savedMacros[0].name, "새 메모 작성 및 저장");
-  assert.equal(savedMacros[0].steps.length, 2);
+  assert.equal(savedMacros[0].steps.length, 3);
+  assert.equal(savedMacros[0].steps[0].type, "launch_app");
 
   // Verify shutdown safely stops any active recording
   controller.startDemoRecording();
@@ -589,7 +593,7 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   assert.equal(env.hasAccessibilityListener(), false);
 });
 
-test("autojs_adapter registers individual AutoJs6 accessibility event names and demo_recorder honors eventNameHint", function () {
+test("autojs_adapter registers individual AutoJs6 accessibility event names (including VIEW_LONG_CLICKED) and demo_recorder honors eventNameHint", function () {
   const registered = {};
   const removed = [];
   const prevAuto = global.auto;
@@ -628,26 +632,19 @@ test("autojs_adapter registers individual AutoJs6 accessibility event names and 
     assert.equal(startRes.ok, true);
     assert.equal(startRes.listenerAttached, true);
     assert.ok(typeof registered.VIEW_CLICKED === "function");
+    assert.ok(typeof registered.VIEW_LONG_CLICKED === "function");
     assert.ok(typeof registered.VIEW_TEXT_CHANGED === "function");
     assert.ok(typeof registered.VIEW_SCROLLED === "function");
     assert.ok(typeof registered.WINDOW_STATE_CHANGED === "function");
 
-    // Simulate AutoJs6 AccessibilityEvent without numeric eventType property (relies on eventNameHint)
-    registered.VIEW_CLICKED({
+    // Simulate long click on a node that only has bounds (no id/text/desc)
+    registered.VIEW_LONG_CLICKED({
       getPackageName: function () {
         return "com.example.real";
       },
       getSource: function () {
         return {
-          getViewIdResourceName: function () {
-            return "com.example.real:id/btn_ok";
-          },
-          getText: function () {
-            return "확인";
-          },
-          getClassName: function () {
-            return "android.widget.Button";
-          },
+          bounds: [100, 200, 300, 300],
           isClickable: function () {
             return true;
           }
@@ -658,10 +655,42 @@ test("autojs_adapter registers individual AutoJs6 accessibility event names and 
     assert.equal(recorder.getStepCount(), 1);
     const stopRes = recorder.stop();
     assert.equal(stopRes.ok, true);
-    assert.equal(stopRes.demonstration.steps[0].eventType, "tap");
-    assert.equal(stopRes.demonstration.steps[0].targetSnapshot.text, "확인");
+    assert.equal(stopRes.demonstration.steps[0].eventType, "long_tap");
+
+    const trace = demoRecorderModule.demoToCompilerTrace(stopRes.demonstration);
+    assert.equal(trace.length, 2); // launch_app + long_tap with bounds fallback
+    assert.equal(trace[1].action.type, "tap");
+    assert.equal(trace[1].action.longClick, true);
+    assert.deepEqual(trace[1].action.selector.bounds, [100, 200, 300, 300]);
+
+    const compiled = macroCompiler.compileTraceToMacro({
+      trace: trace,
+      name: "롱클릭 테스트",
+      targetPackage: "com.example.real",
+      now: 1732800015000
+    });
+    assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
+
+    // Execute compiled bounds-fallback longClick action without finding any node
+    const longClickedCoords = [];
+    const replayAdapter = autojsAdapter.createAutoJsAdapter({
+      getWindows: function () {
+        return [{ packageName: "com.example.real", children: [] }];
+      },
+      longClickCoord: function (x, y) {
+        longClickedCoords.push([x, y]);
+        return true;
+      }
+    });
+    const execRes = agentRunner.executeDslAction(compiled.steps[1], {
+      adapter: replayAdapter,
+      currentDump: { packageName: "com.example.real", nodes: [], rawNodeMap: {} }
+    });
+    assert.equal(execRes.ok, true);
+    assert.deepEqual(longClickedCoords, [[200, 250]]);
+
     assert.ok(removed.indexOf("VIEW_CLICKED") !== -1);
-    assert.ok(removed.indexOf("WINDOW_STATE_CHANGED") !== -1);
+    assert.ok(removed.indexOf("VIEW_LONG_CLICKED") !== -1);
   } finally {
     if (prevAuto === undefined) {
       delete global.auto;
@@ -669,4 +698,45 @@ test("autojs_adapter registers individual AutoJs6 accessibility event names and 
       global.auto = prevAuto;
     }
   }
+});
+
+test("floating_service preserves pre-saved direct recording even if user dismisses memo dialog", function () {
+  const screenTree = {
+    packageName: "com.example.calc",
+    children: [{ id: "btn_1", text: "1", clickable: true, bounds: [0, 0, 100, 100] }]
+  };
+  const env = createMemoryFileAdapter({
+    getWindows: function () {
+      return [screenTree];
+    },
+    getCurrentPackage: function () {
+      return "com.example.calc";
+    }
+  });
+
+  let dialogCalls = 0;
+  const controller = floatingService.createFloatingServiceController(env.adapter, {
+    createConfirmDialog: function () {
+      return {
+        requestUserInput: function () {
+          dialogCalls += 1;
+          return { submitted: false, cancelled: true, values: {}, reason: "user_cancelled_input" };
+        }
+      };
+    }
+  });
+
+  controller.start();
+  controller.startDemoRecording();
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.calc",
+    timestamp: 3000,
+    source: { id: "btn_1", text: "1", clickable: true, bounds: [0, 0, 100, 100] }
+  });
+  controller.stopDemoRecording();
+
+  assert.equal(dialogCalls, 1);
+  assert.equal(controller.getDemoRepo().list().length, 1);
+  assert.equal(macroRepoModule.createMacroRepo(env.adapter).list().length, 1);
 });

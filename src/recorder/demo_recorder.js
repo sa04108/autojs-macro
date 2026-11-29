@@ -15,6 +15,7 @@ const demoSchema = require("./demo_schema");
 
 const ACCESSIBILITY_EVENT_TYPES = {
   VIEW_CLICKED: 1,
+  VIEW_LONG_CLICKED: 2,
   VIEW_TEXT_CHANGED: 16,
   WINDOW_STATE_CHANGED: 32,
   VIEW_SCROLLED: 4096
@@ -47,6 +48,9 @@ function normalizeEventType(rawType) {
     if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_CLICKED) {
       return "VIEW_CLICKED";
     }
+    if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
+      return "VIEW_LONG_CLICKED";
+    }
     if (rawType === ACCESSIBILITY_EVENT_TYPES.VIEW_TEXT_CHANGED) {
       return "VIEW_TEXT_CHANGED";
     }
@@ -62,6 +66,9 @@ function normalizeEventType(rawType) {
   const str = String(rawType || "").trim().toUpperCase();
   if (str === "TYPE_VIEW_CLICKED" || str === "VIEW_CLICKED" || str === "CLICK" || str === "TAP") {
     return "VIEW_CLICKED";
+  }
+  if (str === "TYPE_VIEW_LONG_CLICKED" || str === "VIEW_LONG_CLICKED" || str === "LONG_CLICK" || str === "LONG_TAP") {
+    return "VIEW_LONG_CLICKED";
   }
   if (str === "TYPE_VIEW_TEXT_CHANGED" || str === "VIEW_TEXT_CHANGED" || str === "TEXT_CHANGED" || str === "INPUT") {
     return "VIEW_TEXT_CHANGED";
@@ -337,6 +344,12 @@ function buildSelectorFromSnapshot(snapshot) {
       sel.editable = true;
     }
   }
+  if (Array.isArray(snapshot.bounds) && snapshot.bounds.length >= 4) {
+    // Keep bounds as coordinate fallback when id/text/desc are missing or UI changes slightly
+    if (Object.keys(sel).length === 0 || (sel.className && !sel.id && !sel.text && !sel.desc)) {
+      sel.bounds = snapshot.bounds.slice(0, 4);
+    }
+  }
   return Object.keys(sel).length > 0 ? sel : null;
 }
 
@@ -344,11 +357,32 @@ function buildSelectorFromSnapshot(snapshot) {
  * Converts a recorded Demonstration into a trace array compatible with
  * macro_compiler.compileTraceToMacro().
  */
-function demoToCompilerTrace(demo) {
+function demoToCompilerTrace(demo, options) {
   if (!demo || !Array.isArray(demo.steps)) {
     return [];
   }
+  const opts = options || {};
+  const autoLaunchApp = opts.autoLaunchApp !== false;
   const trace = [];
+
+  if (
+    autoLaunchApp &&
+    typeof demo.targetPackage === "string" &&
+    demo.targetPackage.trim() &&
+    (!demo.steps[0] || demo.steps[0].eventType !== "launch_app")
+  ) {
+    trace.push({
+      step: 1,
+      packageName: demo.targetPackage.trim(),
+      screenHash: (demo.steps[0] && demo.steps[0].screenHash) || "",
+      ok: true,
+      action: {
+        type: "launch_app",
+        packageName: demo.targetPackage.trim()
+      }
+    });
+  }
+
   for (let i = 0; i < demo.steps.length; i += 1) {
     const s = demo.steps[i];
     if (!s || !s.eventType) {
@@ -366,20 +400,24 @@ function demoToCompilerTrace(demo) {
           packageName: s.packageName
         }
       });
-    } else if (s.eventType === "tap") {
+    } else if (s.eventType === "tap" || s.eventType === "long_tap") {
       const sel = buildSelectorFromSnapshot(s.targetSnapshot);
       if (!sel) {
         continue;
+      }
+      const tapAction = {
+        type: "tap",
+        selector: sel
+      };
+      if (s.eventType === "long_tap") {
+        tapAction.longClick = true;
       }
       trace.push({
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
         ok: true,
-        action: {
-          type: "tap",
-          selector: sel
-        },
+        action: tapAction,
         resolvedNodeSnapshot: s.targetSnapshot || null
       });
     } else if (s.eventType === "input") {
@@ -546,12 +584,12 @@ function createDemoRecorder(options) {
     const screenAnchors = dump ? extractScreenAnchors(dump, { maskPii: maskPii }) : lastScreenAnchors.slice();
     const source = readEventProp(rawEvent, "getSource", "source");
 
-    if (kind === "VIEW_CLICKED") {
+    if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
       const snap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       const step = {
         seq: 0,
         timestamp: ts,
-        eventType: "tap",
+        eventType: kind === "VIEW_LONG_CLICKED" ? "long_tap" : "tap",
         packageName: pkg,
         screenHash: screenHash,
         screenAnchors: screenAnchors,
@@ -775,8 +813,8 @@ function createDemoRecorder(options) {
       (packagesSeen.length > 0 ? packagesSeen[0] : lastPackage) ||
       "";
     const defaultTitle = targetPackage
-      ? `${targetPackage} 시범 (${new Date(finishedAt).toISOString().slice(11, 19)})`
-      : `시범 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`;
+      ? `${targetPackage} 직접 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`
+      : `직접 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`;
 
     const demo = {
       demoSchemaVersion: demoSchema.DEMO_SCHEMA_VERSION,

@@ -72,7 +72,8 @@ function hasStableIdentity(sel) {
       (typeof sel.textContains === "string" && sel.textContains.trim()) ||
       (typeof sel.desc === "string" && sel.desc.trim()) ||
       (typeof sel.descContains === "string" && sel.descContains.trim()) ||
-      (typeof sel.className === "string" && sel.className.trim())
+      (typeof sel.className === "string" && sel.className.trim()) ||
+      (Array.isArray(sel.bounds) && sel.bounds.length >= 4)
   );
 }
 

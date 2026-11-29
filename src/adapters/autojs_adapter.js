@@ -154,6 +154,7 @@ function createAutoJsAdapter(overrides) {
 
       const eventNames = [
         "VIEW_CLICKED",
+        "VIEW_LONG_CLICKED",
         "VIEW_TEXT_CHANGED",
         "VIEW_SCROLLED",
         "WINDOW_STATE_CHANGED"
@@ -273,6 +274,22 @@ function createAutoJsAdapter(overrides) {
     clickCoord: function (x, y) {
       if (typeof click === "function") {
         return Boolean(click(Math.round(x), Math.round(y)));
+      }
+      return false;
+    },
+
+    longClickCoord: function (x, y, durationMs) {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      const dur = typeof durationMs === "number" && durationMs > 0 ? Math.round(durationMs) : 650;
+      if (typeof press === "function") {
+        return Boolean(press(rx, ry, dur));
+      }
+      if (typeof longClick === "function") {
+        return Boolean(longClick(rx, ry));
+      }
+      if (typeof click === "function") {
+        return Boolean(click(rx, ry));
       }
       return false;
     },

@@ -307,6 +307,7 @@ function executeDslAction(rawAction, runtime) {
     const tapRes = actions.tap(adapter, action.selector, {
       dump: currentDump,
       guardContext: guardContext,
+      longClick: Boolean(action.longClick),
       token: token,
       waitForSettle: rt.settleOptions || false
     });
@@ -351,6 +352,7 @@ function executeDslAction(rawAction, runtime) {
       // User explicitly approved this single sensitive tap
       const approvedTap = actions.tap(adapter, action.selector, {
         dump: currentDump,
+        longClick: Boolean(action.longClick),
         token: token,
         waitForSettle: rt.settleOptions || false
       });
