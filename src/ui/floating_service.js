@@ -9,26 +9,55 @@
  * - Safe Cancel: never shuts down all threads; only cancels token & interrupts worker
  */
 
-const autojsAdapterModule = require("../adapters/autojs_adapter");
-const settingsModule = require("../config/settings");
-const loggerModule = require("../utils/logger");
-const guardrailsModule = require("../safety/guardrails");
-const uiDumperModule = require("../perception/ui_dumper");
-const visionCaptureModule = require("../perception/vision_capture");
-const geminiClientModule = require("../ai/gemini_client");
-const agentRunnerModule = require("../core/agent_runner");
-const macroCompilerModule = require("../core/macro_compiler");
-const macroPlayerModule = require("../core/macro_player");
-const macroRepoModule = require("../store/macro_repo");
-const confirmDialogModule = require("./confirm_dialog");
-const floatingPanelModule = require("./floating_panel");
+function requireProjectModule(relFromUi, relFromRoot) {
+  try {
+    return require(relFromUi);
+  } catch (primaryErr) {
+    try {
+      return require(relFromRoot);
+    } catch (secondaryErr) {
+      if (typeof files !== "undefined" && files && typeof files.path === "function") {
+        const candidates = [relFromRoot, relFromRoot + ".js", relFromUi, relFromUi + ".js"];
+        for (let i = 0; i < candidates.length; i += 1) {
+          const resolved = files.path(candidates[i]);
+          if (typeof java !== "undefined" && java && java.io && java.io.File) {
+            const f = new java.io.File(resolved);
+            if (f.exists()) {
+              return require(String(f.getCanonicalPath()));
+            }
+          } else if (typeof files.exists === "function" && files.exists(resolved)) {
+            return require(resolved);
+          }
+        }
+      }
+      throw primaryErr;
+    }
+  }
+}
 
-const SERVICE_SCRIPT_NAME = "src/ui/floating_service.js";
+const autojsAdapterModule = requireProjectModule("../adapters/autojs_adapter", "./src/adapters/autojs_adapter");
+const settingsModule = requireProjectModule("../config/settings", "./src/config/settings");
+const loggerModule = requireProjectModule("../utils/logger", "./src/utils/logger");
+const guardrailsModule = requireProjectModule("../safety/guardrails", "./src/safety/guardrails");
+const uiDumperModule = requireProjectModule("../perception/ui_dumper", "./src/perception/ui_dumper");
+const visionCaptureModule = requireProjectModule("../perception/vision_capture", "./src/perception/vision_capture");
+const geminiClientModule = requireProjectModule("../ai/gemini_client", "./src/ai/gemini_client");
+const agentRunnerModule = requireProjectModule("../core/agent_runner", "./src/core/agent_runner");
+const macroCompilerModule = requireProjectModule("../core/macro_compiler", "./src/core/macro_compiler");
+const macroPlayerModule = requireProjectModule("../core/macro_player", "./src/core/macro_player");
+const macroRepoModule = requireProjectModule("../store/macro_repo", "./src/store/macro_repo");
+const confirmDialogModule = requireProjectModule("./confirm_dialog", "./src/ui/confirm_dialog");
+const floatingPanelModule = requireProjectModule("./floating_panel", "./src/ui/floating_panel");
+
+const SERVICE_SCRIPT_NAME = "floating_service.js";
+const LEGACY_SERVICE_SCRIPT_NAME = "src/ui/floating_service.js";
 
 const BROADCAST_EVENTS = {
   SHOW: "autojs_macro:service:show",
   HIDE: "autojs_macro:service:hide",
   STOP_SERVICE: "autojs_macro:service:stop",
+  SERVICE_STARTED: "autojs_macro:service:started",
+  SERVICE_STOPPED: "autojs_macro:service:stopped",
   STOP_TASK: "autojs_macro:task:stop",
   DUMP_SCREEN: "autojs_macro:task:dump",
   RUN_MACRO: "autojs_macro:task:run_macro",
@@ -89,6 +118,16 @@ function isSameEngine(eng, myEng, myId) {
   return myId !== null && engId !== null && engId === myId;
 }
 
+function isServiceEngineSource(source) {
+  const normalized = String(source || "").replace(/\\/g, "/");
+  return /(?:^|\/)floating_service\.js$/.test(normalized);
+}
+
+function isDirectSubmoduleEngineSource(source) {
+  const normalized = String(source || "").replace(/\\/g, "/");
+  return /(?:^|\/)src\/ui\/floating_service\.js$/.test(normalized);
+}
+
 function isAnotherServiceRunning(adapter) {
   const myEng = adapter.myEngine();
   const myId = getEngineId(myEng);
@@ -103,11 +142,39 @@ function isAnotherServiceRunning(adapter) {
       continue;
     }
     const source = getEngineSourcePath(eng);
-    if (source.indexOf("floating_service.js") !== -1) {
+    if (isServiceEngineSource(source)) {
       return true;
     }
   }
   return false;
+}
+
+function isFloatingServiceRunning(adapter) {
+  if (!adapter || typeof adapter.getRunningEngines !== "function") {
+    return false;
+  }
+  const allEngines = adapter.getRunningEngines();
+  for (let i = 0; i < allEngines.length; i += 1) {
+    const source = getEngineSourcePath(allEngines[i]);
+    if (isServiceEngineSource(source)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveServiceScriptPath(adapter) {
+  if (
+    adapter &&
+    typeof adapter.isAutoJsRuntime === "function" &&
+    adapter.isAutoJsRuntime() &&
+    typeof adapter.exists === "function" &&
+    !adapter.exists(SERVICE_SCRIPT_NAME) &&
+    adapter.exists(LEGACY_SERVICE_SCRIPT_NAME)
+  ) {
+    return LEGACY_SERVICE_SCRIPT_NAME;
+  }
+  return SERVICE_SCRIPT_NAME;
 }
 
 function createFloatingServiceController(adapter) {
@@ -423,6 +490,7 @@ function createFloatingServiceController(adapter) {
       panel.destroy();
     }
     logger.info("floating_service_stopped");
+    adapter.broadcastEmit(BROADCAST_EVENTS.SERVICE_STOPPED, { stoppedAt: adapter.now() });
     const myEng = adapter.myEngine();
     if (myEng && typeof myEng.forceStop === "function") {
       myEng.forceStop();
@@ -496,6 +564,7 @@ function createFloatingServiceController(adapter) {
     });
 
     logger.info("floating_service_started");
+    adapter.broadcastEmit(BROADCAST_EVENTS.SERVICE_STARTED, { startedAt: adapter.now() });
     return true;
   }
 
@@ -515,7 +584,7 @@ function shouldAutoStartAsStandaloneEngine() {
   }
   const adapter = autojsAdapterModule.createAutoJsAdapter();
   const source = getEngineSourcePath(adapter.myEngine());
-  return source.indexOf("floating_service.js") !== -1;
+  return isDirectSubmoduleEngineSource(source);
 }
 
 if (shouldAutoStartAsStandaloneEngine()) {
@@ -526,7 +595,12 @@ if (shouldAutoStartAsStandaloneEngine()) {
 
 module.exports = {
   SERVICE_SCRIPT_NAME: SERVICE_SCRIPT_NAME,
+  LEGACY_SERVICE_SCRIPT_NAME: LEGACY_SERVICE_SCRIPT_NAME,
   BROADCAST_EVENTS: BROADCAST_EVENTS,
+  isServiceEngineSource: isServiceEngineSource,
+  isDirectSubmoduleEngineSource: isDirectSubmoduleEngineSource,
   isAnotherServiceRunning: isAnotherServiceRunning,
+  isFloatingServiceRunning: isFloatingServiceRunning,
+  resolveServiceScriptPath: resolveServiceScriptPath,
   createFloatingServiceController: createFloatingServiceController
 };

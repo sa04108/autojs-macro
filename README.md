@@ -20,7 +20,7 @@ AI-powered Android UI automation & macro agent built on **AutoJs6** (Mozilla Rhi
 
 ### 1. 프로젝트 배포
 1. 안드로이드 기기에 [AutoJs6](https://github.com/SuperMonster003/AutoJs6) 6.x를 설치합니다.
-2. 본 저장소 폴더(`project.json`, `main.js`, `src/`)를 기기의 AutoJs6 스크립트 폴더로 복사합니다. (`project.json`의 `ignore` 목록에 따라 `tests/`, `docs/`, `logs/` 등은 패키징 시 자동 제외됩니다.)
+2. 본 저장소 폴더(`project.json`, `main.js`, `floating_service.js`, `src/`)를 기기의 AutoJs6 스크립트 폴더로 복사합니다. (`project.json`의 `ignore` 목록에 따라 `tests/`, `docs/`, `logs/` 등은 패키징 시 자동 제외됩니다.)
 3. AutoJs6에서 프로젝트를 열고 `main.js`를 실행합니다.
 
 ### 2. Android 13~16 필수 권한 설정
@@ -44,6 +44,7 @@ AI-powered Android UI automation & macro agent built on **AutoJs6** (Mozilla Rhi
 autojs-macro/
 ├── project.json                    # AutoJs6 프로젝트 매니페스트
 ├── main.js                         # 메인 설정 UI ("ui"; 엔진)
+├── floating_service.js             # 플로팅 서비스 루트 진입점 (src/ui/floating_service.js 실행)
 ├── docs/MVP_DESIGN.md              # 초기 MVP 상세 설계서
 ├── src/
 │   ├── adapters/autojs_adapter.js  # AutoJs6 전역 API 래퍼 (DI / Mock 지원)

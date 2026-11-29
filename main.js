@@ -6,7 +6,7 @@
  * - Checks & guides Accessibility (+ Android 13+ Restricted Settings),
  *   Overlay, and Battery Optimization permissions.
  * - Stores Gemini API key strictly in autojs_macro_secrets storage.
- * - Launches/stops src/ui/floating_service.js in an isolated background engine.
+ * - Launches/stops floating_service.js in an isolated background engine.
  * - Never executes blocking calls (sleep/waitFor/http/accessibility) on UI thread.
  */
 
@@ -16,10 +16,11 @@ const geminiClientModule = require("./src/ai/gemini_client");
 const macroRepoModule = require("./src/store/macro_repo");
 const floatingServiceModule = require("./src/ui/floating_service");
 
-const SERVICE_SCRIPT_NAME = floatingServiceModule.SERVICE_SCRIPT_NAME;
 const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
 const DEFAULT_MODEL_OPTIONS = settingsModule.DEFAULT_MODEL_OPTIONS;
 const THINKING_LEVEL_OPTIONS = settingsModule.DEFAULT_THINKING_LEVELS;
+const SERVICE_STOP_BG_COLOR = "#6B7280";
+const SERVICE_STOP_TEXT_COLOR = "#FFFFFF";
 
 const adapter = autojsAdapterModule.createAutoJsAdapter();
 const settingsStore = settingsModule.createSettingsStore(adapter);
@@ -110,11 +111,8 @@ function renderMainUi() {
       '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
       '      <vertical padding="12">' +
       '        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
-      '        <button id="btnStartService" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
-      '        <horizontal>' +
-      '          <button id="btnRequestDump" text="현재 화면 분석 덤프" layout_weight="1" marginRight="6"/>' +
-      '          <button id="btnStopService" text="서비스 중지" layout_weight="1"/>' +
-      "        </horizontal>" +
+      '        <button id="btnToggleService" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
+      '        <button id="btnRequestDump" text="현재 화면 분석 덤프"/>' +
       "      </vertical>" +
       "    </card>" +
       "" +
@@ -133,6 +131,96 @@ function renderMainUi() {
       "  </vertical>" +
       "</scroll>"
   );
+
+  let isServiceRunning = false;
+  let serviceStateCheckTimer = null;
+  let defaultServiceBtnTint = null;
+  let defaultServiceBtnTextColors = null;
+
+  try {
+    if (typeof ui.btnToggleService.getBackgroundTintList === "function") {
+      defaultServiceBtnTint = ui.btnToggleService.getBackgroundTintList();
+    }
+    if (typeof ui.btnToggleService.getTextColors === "function") {
+      defaultServiceBtnTextColors = ui.btnToggleService.getTextColors();
+    }
+  } catch (err) {
+    // Ignore tint/color capture fallback
+  }
+
+  function updateServiceToggleButton(running) {
+    isServiceRunning = Boolean(running);
+    ui.btnToggleService.setText(isServiceRunning ? "서비스 중지" : "플로팅 서비스 시작");
+
+    try {
+      if (isServiceRunning) {
+        if (
+          typeof android !== "undefined" &&
+          android.content &&
+          android.content.res &&
+          android.content.res.ColorStateList &&
+          android.graphics &&
+          android.graphics.Color &&
+          typeof ui.btnToggleService.setBackgroundTintList === "function"
+        ) {
+          ui.btnToggleService.setBackgroundTintList(
+            android.content.res.ColorStateList.valueOf(
+              android.graphics.Color.parseColor(SERVICE_STOP_BG_COLOR)
+            )
+          );
+        } else if (typeof ui.btnToggleService.attr === "function") {
+          ui.btnToggleService.attr("backgroundTint", SERVICE_STOP_BG_COLOR);
+        }
+        if (
+          typeof android !== "undefined" &&
+          android.graphics &&
+          android.graphics.Color &&
+          typeof ui.btnToggleService.setTextColor === "function"
+        ) {
+          ui.btnToggleService.setTextColor(
+            android.graphics.Color.parseColor(SERVICE_STOP_TEXT_COLOR)
+          );
+        }
+      } else {
+        if (typeof ui.btnToggleService.setBackgroundTintList === "function") {
+          ui.btnToggleService.setBackgroundTintList(defaultServiceBtnTint);
+        }
+        if (
+          defaultServiceBtnTextColors &&
+          typeof ui.btnToggleService.setTextColor === "function"
+        ) {
+          ui.btnToggleService.setTextColor(defaultServiceBtnTextColors);
+        }
+      }
+    } catch (err) {
+      // Keep button text updated even if tint customization fails on a device skin
+    }
+  }
+
+  function clearServiceCheckTimer() {
+    if (serviceStateCheckTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(serviceStateCheckTimer);
+      serviceStateCheckTimer = null;
+    }
+  }
+
+  function refreshServiceState() {
+    const running = floatingServiceModule.isFloatingServiceRunning(adapter);
+    updateServiceToggleButton(running);
+  }
+
+  function scheduleServiceStateSync(delayMs) {
+    clearServiceCheckTimer();
+    if (typeof setTimeout !== "function") {
+      return;
+    }
+    serviceStateCheckTimer = setTimeout(function () {
+      serviceStateCheckTimer = null;
+      adapter.runOnUi(function () {
+        refreshServiceState();
+      });
+    }, delayMs || 500);
+  }
 
   function refreshPermissionStatus() {
     const hasAccess = adapter.hasAccessibility();
@@ -334,23 +422,42 @@ function renderMainUi() {
     adapter.toast(`설정을 저장했습니다. (${selectedModel})`);
   });
 
-  ui.btnStartService.on("click", function () {
+  ui.btnToggleService.on("click", function () {
+    const currentlyRunning = floatingServiceModule.isFloatingServiceRunning(adapter);
+    if (currentlyRunning || isServiceRunning) {
+      if (currentlyRunning) {
+        adapter.broadcastEmit(BROADCAST_EVENTS.STOP_SERVICE, { source: "main_ui" });
+        adapter.toast("플로팅 서비스 중지를 요청했습니다.");
+        updateServiceToggleButton(false);
+        scheduleServiceStateSync(500);
+      } else {
+        updateServiceToggleButton(false);
+        adapter.toast("플로팅 서비스가 이미 중지되어 있습니다.");
+      }
+      return;
+    }
+
     if (!adapter.hasOverlayPermission()) {
       adapter.toast("먼저 '다른 앱 위에 표시' 권한을 허용해 주세요.");
       return;
     }
-    adapter.execScriptFile(SERVICE_SCRIPT_NAME);
+
+    const targetScript = floatingServiceModule.resolveServiceScriptPath(adapter);
+    const execution = adapter.execScriptFile(targetScript);
+    if (!execution) {
+      adapter.toast("플로팅 서비스를 시작할 수 없습니다.");
+      refreshServiceState();
+      return;
+    }
+
+    updateServiceToggleButton(true);
     adapter.toast("플로팅 서비스를 시작합니다.");
+    scheduleServiceStateSync(600);
   });
 
   ui.btnRequestDump.on("click", function () {
     adapter.broadcastEmit(BROADCAST_EVENTS.DUMP_SCREEN, { source: "main_ui" });
     adapter.toast("현재 화면 분석 덤프를 요청했습니다.");
-  });
-
-  ui.btnStopService.on("click", function () {
-    adapter.broadcastEmit(BROADCAST_EVENTS.STOP_SERVICE, { source: "main_ui" });
-    adapter.toast("플로팅 서비스 중지를 요청했습니다.");
   });
 
   let cachedMacros = [];
@@ -422,14 +529,52 @@ function renderMainUi() {
     adapter.toast("저장된 매크로 목록을 갱신했습니다.");
   });
 
-  ui.emitter.on("resume", function () {
-    refreshPermissionStatus();
-    refreshSavedMacros();
-  });
+  function onServiceStarted() {
+    clearServiceCheckTimer();
+    adapter.runOnUi(function () {
+      updateServiceToggleButton(true);
+    });
+  }
+
+  function onServiceStopped() {
+    clearServiceCheckTimer();
+    adapter.runOnUi(function () {
+      updateServiceToggleButton(false);
+    });
+  }
+
+  adapter.broadcastOn(BROADCAST_EVENTS.SERVICE_STARTED, onServiceStarted);
+  adapter.broadcastOn(BROADCAST_EVENTS.SERVICE_STOPPED, onServiceStopped);
+
+  let serviceListenersCleanedUp = false;
+
+  function cleanupServiceListeners() {
+    if (serviceListenersCleanedUp) {
+      return;
+    }
+    serviceListenersCleanedUp = true;
+    clearServiceCheckTimer();
+    adapter.broadcastOff(BROADCAST_EVENTS.SERVICE_STARTED, onServiceStarted);
+    adapter.broadcastOff(BROADCAST_EVENTS.SERVICE_STOPPED, onServiceStopped);
+  }
+
+  if (ui.emitter && typeof ui.emitter.on === "function") {
+    ui.emitter.on("resume", function () {
+      refreshPermissionStatus();
+      refreshServiceState();
+      refreshSavedMacros();
+    });
+    ui.emitter.on("destroy", cleanupServiceListeners);
+  }
+
+  if (typeof events !== "undefined" && events && typeof events.on === "function") {
+    events.on("exit", cleanupServiceListeners);
+  }
 
   refreshPermissionStatus();
   refreshApiKeyStatus();
   loadConfigToUi();
+  refreshServiceState();
   refreshSavedMacros();
 }
 

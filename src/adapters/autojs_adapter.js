@@ -323,7 +323,58 @@ function createAutoJsAdapter(overrides) {
 
     execScriptFile: function (scriptPath, config) {
       if (typeof engines !== "undefined" && engines && typeof engines.execScriptFile === "function") {
-        return engines.execScriptFile(scriptPath, config || {});
+        let cwd = "";
+        try {
+          if (typeof engines.myEngine === "function") {
+            const eng = engines.myEngine();
+            if (eng && typeof eng.cwd === "function") {
+              cwd = String(eng.cwd() || "");
+            }
+          }
+        } catch (err) {
+          cwd = "";
+        }
+        if (!cwd && typeof files !== "undefined" && files && typeof files.cwd === "function") {
+          try {
+            cwd = String(files.cwd() || "");
+          } catch (err2) {
+            cwd = "";
+          }
+        }
+
+        let resolvedScriptPath = String(scriptPath || "");
+        if (
+          resolvedScriptPath &&
+          resolvedScriptPath.charAt(0) !== "/" &&
+          typeof files !== "undefined" &&
+          files
+        ) {
+          let candidate = "";
+          if (cwd && typeof files.join === "function") {
+            candidate = String(files.join(cwd, resolvedScriptPath) || "");
+          } else if (typeof files.path === "function") {
+            candidate = String(files.path(resolvedScriptPath) || "");
+          }
+          if (candidate) {
+            if (typeof files.exists !== "function" || files.exists(candidate)) {
+              resolvedScriptPath = candidate;
+            }
+          }
+        }
+
+        const execConfig = {};
+        if (config && typeof config === "object") {
+          const configKeys = Object.keys(config);
+          for (let i = 0; i < configKeys.length; i += 1) {
+            const key = configKeys[i];
+            execConfig[key] = config[key];
+          }
+        }
+        if (!execConfig.path && cwd) {
+          execConfig.path = cwd;
+        }
+
+        return engines.execScriptFile(resolvedScriptPath, execConfig);
       }
       return null;
     },
@@ -375,6 +426,20 @@ function createAutoJsAdapter(overrides) {
       ) {
         events.broadcast.on(eventName, handler);
         return true;
+      }
+      return false;
+    },
+
+    broadcastOff: function (eventName, handler) {
+      if (typeof events !== "undefined" && events && events.broadcast) {
+        if (typeof events.broadcast.removeListener === "function") {
+          events.broadcast.removeListener(eventName, handler);
+          return true;
+        }
+        if (typeof events.broadcast.off === "function") {
+          events.broadcast.off(eventName, handler);
+          return true;
+        }
       }
       return false;
     },
