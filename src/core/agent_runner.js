@@ -711,7 +711,8 @@ function runAgentTask(params) {
       packageName: llmScreenDump.packageName || "",
       nodeCount: Array.isArray(llmScreenDump.nodes) ? llmScreenDump.nodes.length : 0,
       hasLoadingIndicator: Boolean(llmScreenDump.hasLoadingIndicator),
-      activeDemoId: activeDemo && activeDemo.id ? activeDemo.id : ""
+      activeDemoId: activeDemo && activeDemo.id ? activeDemo.id : "",
+      activeDemoTitle: activeDemo && activeDemo.title ? activeDemo.title : ""
     });
 
     // 2. API call budget guard

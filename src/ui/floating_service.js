@@ -202,9 +202,15 @@ function createFloatingServiceController(adapter, deps) {
   const demoRecorder = demoRecorderModule.createDemoRecorder({
     adapter: adapter,
     maskPii: currentConfig.piiMaskingEnabled,
-    onStepRecorded: function (_step, totalCount) {
+    onStepRecorded: function (step, totalCount) {
       if (panel && typeof panel.setRecordingState === "function") {
         panel.setRecordingState(true, totalCount);
+      }
+      if (panel && typeof panel.appendLog === "function" && step) {
+        const snap = step.targetSnapshot || {};
+        const label = snap.text || snap.desc || snap.id || snap.className || step.packageName || "";
+        const valInfo = step.value ? ` 값="${step.value}"` : "";
+        panel.appendLog(`[녹화 ${totalCount}단계] ${step.eventType}${label ? ` "${label}"` : ""}${valInfo}`);
       }
     }
   });
@@ -271,6 +277,9 @@ function createFloatingServiceController(adapter, deps) {
     }
     if (typeof panel.setMacros === "function") {
       panel.setMacros(macroRepo.list());
+    }
+    if (typeof panel.setDemos === "function") {
+      panel.setDemos(demoRepo.list());
     }
     if (typeof panel.setRecentPrompts === "function") {
       panel.setRecentPrompts(currentConfig.recentPrompts || []);
@@ -577,6 +586,7 @@ function createFloatingServiceController(adapter, deps) {
         adapter: adapter
       });
 
+      let lastLoggedDemoId = "";
       const result = agentRunnerModule.runAgentTask({
         goal: trimmed,
         adapter: adapter,
@@ -590,6 +600,19 @@ function createFloatingServiceController(adapter, deps) {
         onProgress: function (evt) {
           if (!panel || token.isCancelled() || activeToken !== token) {
             return;
+          }
+          if (
+            evt &&
+            evt.phase === "observe" &&
+            evt.activeDemoId &&
+            evt.activeDemoId !== lastLoggedDemoId
+          ) {
+            lastLoggedDemoId = evt.activeDemoId;
+            if (typeof panel.appendLog === "function") {
+              panel.appendLog(
+                `[시범 참고] "${evt.activeDemoTitle || evt.activeDemoId}" 학습 내용을 바탕으로 실행합니다.`
+              );
+            }
           }
           if (typeof panel.updateProgress === "function") {
             panel.updateProgress(evt);
@@ -905,8 +928,15 @@ function createFloatingServiceController(adapter, deps) {
       if (panel && typeof panel.setRecordingState === "function") {
         panel.setRecordingState(true, 0);
       }
-      logger.info("demo_recording_started", { initialPackage: startRes.initialPackage || "" });
-      adapter.toast("시범 녹화를 시작했습니다. 대상 앱에서 평소처럼 조작한 뒤 종료해 주세요.");
+      logger.info("demo_recording_started", {
+        initialPackage: startRes.initialPackage || "",
+        listenerAttached: Boolean(startRes.listenerAttached)
+      });
+      if (startRes.listenerAttached === false) {
+        adapter.toast("접근성 이벤트 리스너 연결에 실패했습니다. AutoJs6 접근성 서비스를 다시 켜주세요.");
+      } else {
+        adapter.toast("시범 녹화를 시작했습니다. 대상 앱에서 조작하면 ● 숫자가 올라갑니다.");
+      }
     }
     return startRes;
   }
@@ -972,6 +1002,16 @@ function createFloatingServiceController(adapter, deps) {
         targetPackage: demo.targetPackage
       });
 
+      if (panel && typeof panel.setDemos === "function") {
+        panel.setDemos(demoRepo.list());
+      }
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[학습 저장] "${demo.title}" (${demo.steps.length}단계)`);
+        if (demo.userNote) {
+          panel.appendLog(`[학습 메모] ${demo.userNote}`);
+        }
+      }
+
       let compiledMacroId = "";
       try {
         const trace = demoRecorderModule.demoToCompilerTrace(demo);
@@ -1001,15 +1041,18 @@ function createFloatingServiceController(adapter, deps) {
       }
 
       const msg = compiledMacroId
-        ? `시범 저장 및 매크로 자동 컴파일 완료: "${demo.title}"`
-        : `시범 저장 완료: "${demo.title}"`;
+        ? `시범 학습 및 매크로 저장 완료: "${demo.title}" ([매크로] 탭에서 확인)`
+        : `시범 학습 저장 완료: "${demo.title}" ([매크로] 탭에서 확인)`;
       adapter.toast(msg);
       if (panel && typeof panel.showResult === "function") {
         panel.showResult({
           type: "success",
           title: "시범 학습 저장 완료",
-          subtitle: `${demo.title} (${demo.steps.length}단계)` + (compiledMacroId ? " · 0-토큰 매크로 생성됨" : ""),
-          autoDismissMs: 3500
+          subtitle:
+            `${demo.title} (${demo.steps.length}단계)` +
+            (demo.userNote ? `\n메모: ${demo.userNote}` : "") +
+            "\n[매크로] 탭에서 학습 내용을 확인할 수 있습니다.",
+          autoDismissMs: 4000
         });
         return { statusHandled: true };
       }
@@ -1071,6 +1114,16 @@ function createFloatingServiceController(adapter, deps) {
       onToggleRecord: function () {
         toggleDemoRecording();
       },
+      onDeleteDemo: function (demoId) {
+        if (!demoId) {
+          return;
+        }
+        const removed = demoRepo.remove(String(demoId));
+        if (panel && typeof panel.setDemos === "function") {
+          panel.setDemos(demoRepo.list());
+        }
+        adapter.toast(removed ? "학습된 시범을 삭제했습니다." : "시범을 찾을 수 없습니다.");
+      },
       onRunMacro: function (macroId) {
         runSavedMacro(macroId);
       },
@@ -1088,7 +1141,10 @@ function createFloatingServiceController(adapter, deps) {
         if (panel && typeof panel.setMacros === "function") {
           panel.setMacros(macroRepo.list());
         }
-        adapter.toast("매크로 목록을 새로고침했습니다.");
+        if (panel && typeof panel.setDemos === "function") {
+          panel.setDemos(demoRepo.list());
+        }
+        adapter.toast("매크로 및 학습된 시범 목록을 새로고침했습니다.");
       },
       onCloseService: function () {
         shutdownService();

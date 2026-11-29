@@ -151,39 +151,60 @@ function createAutoJsAdapter(overrides) {
       if (typeof onEvent !== "function") {
         return null;
       }
-      const wrapped = function (rawEvent) {
-        try {
-          onEvent(rawEvent);
-        } catch (err) {
-          // Isolate listener errors from AutoJs6 accessibility callback thread
-        }
-      };
+
+      const eventNames = [
+        "VIEW_CLICKED",
+        "VIEW_TEXT_CHANGED",
+        "VIEW_SCROLLED",
+        "WINDOW_STATE_CHANGED"
+      ];
+
+      function makeDispatchHandler(eventName) {
+        return function (rawEvent) {
+          try {
+            onEvent(rawEvent, eventName);
+          } catch (err) {
+            // Isolate listener errors from AutoJs6 accessibility callback thread
+          }
+        };
+      }
 
       if (typeof auto !== "undefined" && auto && typeof auto.registerEvent === "function") {
-        try {
-          const handle = auto.registerEvent("accessibility_event", wrapped);
+        const registered = [];
+        for (let i = 0; i < eventNames.length; i += 1) {
+          const name = eventNames[i];
+          const handler = makeDispatchHandler(name);
+          try {
+            const handle = auto.registerEvent(name, handler);
+            registered.push({ name: name, handle: handle, listener: handler });
+          } catch (err) {
+            // Continue registering remaining supported event types
+          }
+        }
+        if (registered.length > 0) {
           return {
             type: "auto_register",
-            handle: handle,
-            listener: wrapped
+            entries: registered
           };
-        } catch (err) {
-          // Fall through to events.observeAccessibility
         }
       }
 
-      if (typeof events !== "undefined" && events) {
+      if (typeof events !== "undefined" && events && typeof events.on === "function") {
         try {
           if (typeof events.observeAccessibility === "function") {
             events.observeAccessibility();
           }
-          if (typeof events.on === "function") {
-            events.on("accessibility_event", wrapped);
-            return {
-              type: "events_on",
-              listener: wrapped
-            };
+          const entries = [];
+          for (let j = 0; j < eventNames.length; j += 1) {
+            const evtName = eventNames[j];
+            const listener = makeDispatchHandler(evtName);
+            events.on(evtName, listener);
+            entries.push({ name: evtName, listener: listener });
           }
+          return {
+            type: "events_on",
+            entries: entries
+          };
         } catch (err2) {
           return null;
         }
@@ -205,32 +226,45 @@ function createAutoJsAdapter(overrides) {
         }
       }
       if (subscription.type === "auto_register") {
-        try {
-          if (typeof auto !== "undefined" && auto && typeof auto.unregisterEvent === "function") {
-            auto.unregisterEvent(subscription.handle || subscription.listener);
-            return true;
+        let removedAny = false;
+        const entries = Array.isArray(subscription.entries) ? subscription.entries : [];
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          try {
+            if (typeof auto !== "undefined" && auto && typeof auto.removeEvent === "function") {
+              auto.removeEvent(entry.name);
+              removedAny = true;
+            } else if (typeof auto !== "undefined" && auto && typeof auto.unregisterEvent === "function") {
+              auto.unregisterEvent(entry.handle || entry.listener);
+              removedAny = true;
+            } else if (entry.handle && typeof entry.handle.unregister === "function") {
+              entry.handle.unregister();
+              removedAny = true;
+            }
+          } catch (err2) {
+            // Ignore individual unregister error
           }
-          if (subscription.handle && typeof subscription.handle.unregister === "function") {
-            subscription.handle.unregister();
-            return true;
-          }
-        } catch (err2) {
-          return false;
         }
+        return removedAny;
       }
       if (subscription.type === "events_on" && typeof events !== "undefined" && events) {
-        try {
-          if (typeof events.removeListener === "function") {
-            events.removeListener("accessibility_event", subscription.listener);
-            return true;
+        let removedAny2 = false;
+        const entries2 = Array.isArray(subscription.entries) ? subscription.entries : [];
+        for (let j = 0; j < entries2.length; j += 1) {
+          const entry2 = entries2[j];
+          try {
+            if (typeof events.removeListener === "function") {
+              events.removeListener(entry2.name, entry2.listener);
+              removedAny2 = true;
+            } else if (typeof events.off === "function") {
+              events.off(entry2.name, entry2.listener);
+              removedAny2 = true;
+            }
+          } catch (err3) {
+            // Ignore individual listener removal error
           }
-          if (typeof events.off === "function") {
-            events.off("accessibility_event", subscription.listener);
-            return true;
-          }
-        } catch (err3) {
-          return false;
         }
+        return removedAny2;
       }
       return false;
     },

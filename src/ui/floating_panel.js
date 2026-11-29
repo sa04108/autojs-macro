@@ -166,6 +166,8 @@ function createFloatingPanel(deps) {
   const onCopyText = typeof options.onCopyText === "function" ? options.onCopyText : function () {};
   const onToggleRecord =
     typeof options.onToggleRecord === "function" ? options.onToggleRecord : function () {};
+  const onDeleteDemo =
+    typeof options.onDeleteDemo === "function" ? options.onDeleteDemo : function () {};
   const decisionAutoLogThresholdMs =
     typeof options.decisionAutoLogThresholdMs === "number" &&
     isFinite(options.decisionAutoLogThresholdMs) &&
@@ -205,6 +207,8 @@ function createFloatingPanel(deps) {
   let executionLogs = [];
   let macrosList = [];
   let expandedMacroIds = {};
+  let demosList = [];
+  let expandedDemoIds = {};
   let recentPrompts = [];
   let contextInfo = {
     targetPackage: "",
@@ -1385,6 +1389,30 @@ function createFloatingPanel(deps) {
     });
   }
 
+  function formatDemoStepSummary(step, index) {
+    if (!step || typeof step !== "object") {
+      return `${index + 1}. (알 수 없음)`;
+    }
+    const seq = step.seq !== undefined ? step.seq : index + 1;
+    const type = step.eventType || "unknown";
+    const snap = step.targetSnapshot || {};
+    const target = snap.text || snap.desc || snap.id || snap.className || "";
+    const parts = [`${seq}. ${type}`];
+    if (target) {
+      parts.push(`"${target}"`);
+    }
+    if (step.value !== undefined && step.value !== null && step.value !== "") {
+      parts.push(`값="${step.value}"`);
+    }
+    if (step.direction) {
+      parts.push(`(${step.direction})`);
+    }
+    if (type === "screen_transition" && Array.isArray(step.nextScreenAnchors) && step.nextScreenAnchors.length > 0) {
+      parts.push(`-> [${step.nextScreenAnchors.slice(0, 2).join(", ")}]`);
+    }
+    return parts.join(" ");
+  }
+
   function renderMacroList() {
     if (!floatWin) {
       return;
@@ -1392,7 +1420,8 @@ function createFloatingPanel(deps) {
     runUi(function () {
       try {
         if (floatWin.tabMacro) {
-          floatWin.tabMacro.setText(`매크로 (${macrosList.length})`);
+          const totalItems = macrosList.length + demosList.length;
+          floatWin.tabMacro.setText(`매크로 (${totalItems})`);
         }
         const container = floatWin.macroListBox;
         if (
@@ -1407,10 +1436,10 @@ function createFloatingPanel(deps) {
         }
         container.removeAllViews();
 
-        if (macrosList.length === 0) {
+        if (macrosList.length === 0 && demosList.length === 0) {
           const emptyTv = new android.widget.TextView(context);
           emptyTv.setText(
-            "저장된 매크로가 없습니다.\n[AI 명령] 탭에서 작업을 완료하면 재사용 가능한 매크로로 자동 저장됩니다."
+            "저장된 매크로나 학습된 시범이 없습니다.\n[AI 명령] 탭에서 시범 녹화하거나 작업을 완료하면 이곳에 표시됩니다."
           );
           emptyTv.setTextSize(11);
           setTextColorSafe(emptyTv, COLORS.textSecondary);
@@ -1418,6 +1447,137 @@ function createFloatingPanel(deps) {
           emptyTv.setGravity(android.view.Gravity.CENTER);
           container.addView(emptyTv);
           return;
+        }
+
+        if (demosList.length > 0) {
+          const demoHeader = new android.widget.TextView(context);
+          demoHeader.setText(`● 학습된 시범 (AI 자동 참고 · ${demosList.length}건)`);
+          demoHeader.setTextSize(10);
+          demoHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+          setTextColorSafe(demoHeader, COLORS.textSecondary);
+          demoHeader.setPadding(dpToPx(2), dpToPx(2), dpToPx(2), dpToPx(6));
+          container.addView(demoHeader);
+
+          for (let d = 0; d < demosList.length; d += 1) {
+            const demo = demosList[d];
+            const demoId = String(demo.id || d);
+            const demoSteps = Array.isArray(demo.steps) ? demo.steps : [];
+
+            const dCard = new android.widget.LinearLayout(context);
+            dCard.setOrientation(android.widget.LinearLayout.VERTICAL);
+            applyBackgroundDrawable(dCard, COLORS.elevated, 10, 1, COLORS.blueDot);
+            dCard.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
+            const dCardLp = new android.widget.LinearLayout.LayoutParams(
+              android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+              android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            dCardLp.setMargins(0, 0, 0, dpToPx(6));
+            dCard.setLayoutParams(dCardLp);
+
+            const dTopRow = new android.widget.LinearLayout(context);
+            dTopRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            dTopRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+            const dInfoCol = new android.widget.LinearLayout(context);
+            dInfoCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+            const dInfoLp = new android.widget.LinearLayout.LayoutParams(
+              0,
+              android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+              1
+            );
+            dInfoLp.setMargins(0, 0, dpToPx(6), 0);
+            dInfoCol.setLayoutParams(dInfoLp);
+
+            const dTitleTv = new android.widget.TextView(context);
+            dTitleTv.setText(String(demo.title || demoId));
+            dTitleTv.setTextSize(12);
+            dTitleTv.setTypeface(null, android.graphics.Typeface.BOLD);
+            dTitleTv.setSingleLine(true);
+            if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+              dTitleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
+            setTextColorSafe(dTitleTv, COLORS.textPrimary);
+
+            const dMetaTv = new android.widget.TextView(context);
+            const dPkgLabel = demo.targetPackage ? `${demo.targetPackage} · ` : "";
+            dMetaTv.setText(`${dPkgLabel}${demoSteps.length}단계 학습됨`);
+            dMetaTv.setTextSize(10);
+            dMetaTv.setSingleLine(true);
+            if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+              dMetaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
+            setTextColorSafe(dMetaTv, COLORS.textSecondary);
+
+            dInfoCol.addView(dTitleTv);
+            dInfoCol.addView(dMetaTv);
+
+            if (demo.userNote) {
+              const dNoteTv = new android.widget.TextView(context);
+              dNoteTv.setText(`메모: ${demo.userNote}`);
+              dNoteTv.setTextSize(10);
+              dNoteTv.setMaxLines(2);
+              setTextColorSafe(dNoteTv, COLORS.textPrimary);
+              dNoteTv.setPadding(0, dpToPx(2), 0, 0);
+              dInfoCol.addView(dNoteTv);
+            }
+
+            const dStepsBox = new android.widget.TextView(context);
+            const dStepLines = [];
+            for (let ds = 0; ds < demoSteps.length; ds += 1) {
+              dStepLines.push(formatDemoStepSummary(demoSteps[ds], ds));
+            }
+            dStepsBox.setText(dStepLines.join("\n"));
+            dStepsBox.setTextSize(10);
+            setTextColorSafe(dStepsBox, COLORS.textSecondary);
+            dStepsBox.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(2));
+            dStepsBox.setVisibility(
+              expandedDemoIds[demoId] ? android.view.View.VISIBLE : android.view.View.GONE
+            );
+
+            const btnDemoSteps = new android.widget.TextView(context);
+            btnDemoSteps.setText(expandedDemoIds[demoId] ? "접기" : "학습내용");
+            btnDemoSteps.setTextSize(10);
+            btnDemoSteps.setSingleLine(true);
+            btnDemoSteps.setGravity(android.view.Gravity.CENTER);
+            setTextColorSafe(btnDemoSteps, COLORS.textPrimary);
+            applyBackgroundDrawable(btnDemoSteps, COLORS.elevatedStrong, 8);
+            const dStepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
+            dStepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
+            btnDemoSteps.setLayoutParams(dStepsBtnLp);
+            btnDemoSteps.setOnClickListener(function () {
+              expandedDemoIds[demoId] = !expandedDemoIds[demoId];
+              renderMacroList();
+            });
+
+            const btnDemoDel = new android.widget.TextView(context);
+            btnDemoDel.setText("삭제");
+            btnDemoDel.setTextSize(10);
+            btnDemoDel.setSingleLine(true);
+            btnDemoDel.setGravity(android.view.Gravity.CENTER);
+            setTextColorSafe(btnDemoDel, COLORS.dangerText);
+            applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft, 8);
+            btnDemoDel.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
+            btnDemoDel.setOnClickListener(function () {
+              onDeleteDemo(demoId);
+            });
+
+            dTopRow.addView(dInfoCol);
+            dTopRow.addView(btnDemoSteps);
+            dTopRow.addView(btnDemoDel);
+            dCard.addView(dTopRow);
+            dCard.addView(dStepsBox);
+            container.addView(dCard);
+          }
+
+          if (macrosList.length > 0) {
+            const macroHeader = new android.widget.TextView(context);
+            macroHeader.setText(`▶ 저장된 매크로 (토큰 0 고속 재생 · ${macrosList.length}건)`);
+            macroHeader.setTextSize(10);
+            macroHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+            setTextColorSafe(macroHeader, COLORS.textSecondary);
+            macroHeader.setPadding(dpToPx(2), dpToPx(6), dpToPx(2), dpToPx(6));
+            container.addView(macroHeader);
+          }
         }
 
         for (let i = 0; i < macrosList.length; i += 1) {
@@ -2480,6 +2640,11 @@ function createFloatingPanel(deps) {
     renderMacroList();
   }
 
+  function setDemos(demos) {
+    demosList = Array.isArray(demos) ? demos.slice() : [];
+    renderMacroList();
+  }
+
   function setRecentPrompts(list) {
     recentPrompts = Array.isArray(list) ? list.slice(0, 5) : [];
     renderPromptChips();
@@ -2573,6 +2738,9 @@ function createFloatingPanel(deps) {
     }
     runUi(function () {
       try {
+        if (floatWin && floatWin.dockLabel && typeof floatWin.dockLabel.setText === "function") {
+          floatWin.dockLabel.setText(isRecordingDemo ? `●${recordingStepCount}` : "AI");
+        }
         if (floatWin && floatWin.btnRecordDemo) {
           if (typeof floatWin.btnRecordDemo.setText === "function") {
             floatWin.btnRecordDemo.setText(
@@ -2609,6 +2777,7 @@ function createFloatingPanel(deps) {
     showResult: showResult,
     setContextInfo: setContextInfo,
     setMacros: setMacros,
+    setDemos: setDemos,
     setRecentPrompts: setRecentPrompts,
     appendLog: appendLog,
     getLogs: function () {
@@ -2640,6 +2809,7 @@ function createFloatingPanel(deps) {
         lastDumpText: lastDumpText,
         logCount: executionLogs.length,
         macroCount: macrosList.length,
+        demoCount: demosList.length,
         stopPending: stopPending,
         result: currentResult
       };
