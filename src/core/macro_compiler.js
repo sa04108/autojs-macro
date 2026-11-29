@@ -284,6 +284,15 @@ function compileTraceToMacro(options) {
     let step = deepClone(entry.action);
     schemas.normalizeActionJsonFields(step);
 
+    // One-time recording disambiguation (clarify_once) should not re-prompt on replay
+    if (
+      opts.omitClarifyOnce !== false &&
+      step.type === "ask_user" &&
+      step.askPurpose === "clarify_once"
+    ) {
+      continue;
+    }
+
     // Normalize primary selector from resolvedNodeSnapshot
     if (step.selector !== undefined) {
       step.selector = normalizeSelectorFromSnapshot(step.selector, entry.resolvedNodeSnapshot);

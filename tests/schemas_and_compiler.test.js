@@ -197,3 +197,59 @@ test("macro_repo supports CRUD, rejects path traversal IDs, and skips corrupted 
   assert.equal(repo.exists("meal_fast_1"), false);
   assert.equal(repo.get("meal_fast_1"), null);
 });
+
+test("compileTraceToMacro omits one-time clarify_once ask_user steps but retains runtime_param ask_user steps", () => {
+  const trace = [
+    {
+      step: 1,
+      packageName: "com.example.meal",
+      ok: true,
+      action: {
+        type: "ask_user",
+        promptMessage: "동명이인이 있습니다. 어느 김철수인가요?",
+        askPurpose: "clarify_once",
+        fields: [{ name: "targetPerson", label: "대상 선택", options: ["김철수(개발)", "김철수(디자인)"] }]
+      }
+    },
+    {
+      step: 2,
+      packageName: "com.example.meal",
+      ok: true,
+      action: {
+        type: "ask_user",
+        promptMessage: "이번 결제 총액을 입력하세요.",
+        askPurpose: "runtime_param",
+        fields: [{ name: "totalAmount", label: "총 금액", type: "number" }]
+      }
+    },
+    {
+      step: 3,
+      packageName: "com.example.meal",
+      ok: true,
+      action: { type: "tap", selector: { nodeIndex: 2 } },
+      resolvedNodeSnapshot: { id: "row_dev_kim", text: "김철수(개발)", desc: "", className: "TextView" }
+    },
+    {
+      step: 4,
+      packageName: "com.example.meal",
+      ok: true,
+      action: { type: "finish", resultMessage: "완료" }
+    }
+  ];
+
+  const compiled = compileTraceToMacro({
+    name: "동명이인 정산",
+    trace
+  });
+
+  // clarify_once step omitted, runtime_param step kept
+  assert.equal(compiled.steps.length, 3);
+  assert.equal(compiled.steps[0].type, "ask_user");
+  assert.equal(compiled.steps[0].askPurpose, "runtime_param");
+  assert.equal(compiled.steps[1].type, "tap");
+  assert.deepEqual(compiled.steps[1].selector, { id: "row_dev_kim" });
+  assert.equal(compiled.steps[2].type, "finish");
+
+  const validation = validateMacroDefinition(compiled);
+  assert.equal(validation.valid, true, validation.errors.join("; "));
+});
