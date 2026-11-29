@@ -127,12 +127,125 @@ function scoreDemoRelevance(demo, goalTokens) {
   return score;
 }
 
+const STORAGE_INDEX_KEY = "__ids__";
+const STORAGE_ITEM_PREFIX = "item:";
+
 function createDemoRepo(adapter, options) {
   if (!adapter) {
     throw new Error("createDemoRepo requires an adapter");
   }
   const opts = options || {};
   const demoDir = opts.demoDir || DEFAULT_DEMO_DIR;
+  const storageName = opts.storageName || `autojs_demo_store:${String(demoDir)}`;
+  let storage = null;
+  if (typeof adapter.createStorage === "function") {
+    try {
+      storage = adapter.createStorage(storageName);
+    } catch (err) {
+      storage = null;
+    }
+  }
+
+  function readStorageIds() {
+    if (!storage || typeof storage.get !== "function") {
+      return [];
+    }
+    try {
+      const raw = storage.get(STORAGE_INDEX_KEY, "[]");
+      const parsed = typeof raw === "string" ? JSON.parse(raw || "[]") : Array.isArray(raw) ? raw : [];
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const clean = [];
+      const seen = {};
+      for (let i = 0; i < parsed.length; i += 1) {
+        const idStr = String(parsed[i] || "").trim();
+        if (idStr && !seen[idStr]) {
+          seen[idStr] = true;
+          clean.push(idStr);
+        }
+      }
+      return clean;
+    } catch (err) {
+      return [];
+    }
+  }
+
+  function writeStorageIds(ids) {
+    if (!storage || typeof storage.put !== "function") {
+      return false;
+    }
+    try {
+      storage.put(STORAGE_INDEX_KEY, JSON.stringify(ids));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function saveToStorage(safeId, jsonStr) {
+    if (!storage || typeof storage.put !== "function") {
+      return false;
+    }
+    try {
+      storage.put(STORAGE_ITEM_PREFIX + safeId, String(jsonStr));
+      const ids = readStorageIds();
+      if (ids.indexOf(safeId) === -1) {
+        ids.push(safeId);
+        writeStorageIds(ids);
+      }
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function readFromStorage(safeId) {
+    if (!storage || typeof storage.get !== "function") {
+      return null;
+    }
+    try {
+      const raw = storage.get(STORAGE_ITEM_PREFIX + safeId, "");
+      if (raw === undefined || raw === null || raw === "") {
+        return null;
+      }
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const validation = demoSchema.validateDemonstration(parsed);
+      return validation.valid ? parsed : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function removeFromStorage(safeId) {
+    if (!storage) {
+      return false;
+    }
+    let existed = false;
+    try {
+      if (typeof storage.contains === "function") {
+        existed = Boolean(storage.contains(STORAGE_ITEM_PREFIX + safeId));
+      } else if (typeof storage.get === "function") {
+        existed = Boolean(storage.get(STORAGE_ITEM_PREFIX + safeId, ""));
+      }
+      if (typeof storage.remove === "function") {
+        storage.remove(STORAGE_ITEM_PREFIX + safeId);
+      }
+      const ids = readStorageIds();
+      const next = [];
+      for (let i = 0; i < ids.length; i += 1) {
+        if (ids[i] !== safeId) {
+          next.push(ids[i]);
+        } else {
+          existed = true;
+        }
+      }
+      writeStorageIds(next);
+      return existed;
+    } catch (err) {
+      return false;
+    }
+  }
 
   function getDemoFilePath(id) {
     const safeId = sanitizeDemoId(id);
@@ -150,64 +263,112 @@ function createDemoRepo(adapter, options) {
 
     const safeId = sanitizeDemoId(demo.id);
     const filePath = joinPath(demoDir, `${safeId}.json`);
-    adapter.ensureDir(demoDir);
-    adapter.writeFile(filePath, JSON.stringify(demo, null, 2));
+    const jsonStr = JSON.stringify(demo, null, 2);
+
+    let fileSaved = false;
+    if (typeof adapter.writeFile === "function") {
+      try {
+        if (typeof adapter.ensureDir === "function") {
+          adapter.ensureDir(demoDir);
+        }
+        fileSaved = Boolean(adapter.writeFile(filePath, jsonStr));
+      } catch (fileErr) {
+        fileSaved = false;
+      }
+    }
+
+    const storageSaved = saveToStorage(safeId, JSON.stringify(demo));
+    if (!fileSaved && !storageSaved) {
+      const saveErr = new Error("Failed to persist demonstration to file or storage");
+      saveErr.code = "DEMO_SAVE_FAILED";
+      throw saveErr;
+    }
 
     return {
       ok: true,
       id: safeId,
-      path: filePath
+      path: filePath,
+      persistedToFile: fileSaved,
+      persistedToStorage: storageSaved
     };
   }
 
   function get(id) {
-    const filePath = getDemoFilePath(id);
-    if (!adapter.exists(filePath)) {
-      return null;
-    }
+    const safeId = sanitizeDemoId(id);
+    const filePath = joinPath(demoDir, `${safeId}.json`);
     try {
-      const raw = adapter.readFile(filePath);
-      const parsed = JSON.parse(raw);
-      const validation = demoSchema.validateDemonstration(parsed);
-      return validation.valid ? parsed : null;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  function exists(id) {
-    const filePath = getDemoFilePath(id);
-    return Boolean(adapter.exists(filePath));
-  }
-
-  function list() {
-    if (!adapter.listFiles) {
-      return [];
-    }
-    let filesList = [];
-    try {
-      filesList = adapter.listFiles(demoDir) || [];
-    } catch (err) {
-      return [];
-    }
-
-    const demos = [];
-    for (let i = 0; i < filesList.length; i += 1) {
-      const name = String(filesList[i] || "");
-      if (!name || name.slice(-5).toLowerCase() !== ".json") {
-        continue;
-      }
-      const filePath = name.indexOf("/") !== -1 ? name : joinPath(demoDir, name);
-      try {
+      if (typeof adapter.exists === "function" && adapter.exists(filePath)) {
         const raw = adapter.readFile(filePath);
         const parsed = JSON.parse(raw);
         const validation = demoSchema.validateDemonstration(parsed);
         if (validation.valid) {
-          demos.push(parsed);
+          return parsed;
         }
-      } catch (err) {
-        // Safely skip corrupted JSON files
       }
+    } catch (err) {
+      // Fall back to storage mirror below
+    }
+    return readFromStorage(safeId);
+  }
+
+  function exists(id) {
+    const safeId = sanitizeDemoId(id);
+    const filePath = joinPath(demoDir, `${safeId}.json`);
+    try {
+      if (typeof adapter.exists === "function" && adapter.exists(filePath)) {
+        return true;
+      }
+    } catch (err) {
+      // Fall back to storage check
+    }
+    return Boolean(readFromStorage(safeId));
+  }
+
+  function list() {
+    const byId = {};
+
+    if (adapter.listFiles) {
+      let filesList = [];
+      try {
+        filesList = adapter.listFiles(demoDir) || [];
+      } catch (err) {
+        filesList = [];
+      }
+
+      for (let i = 0; i < filesList.length; i += 1) {
+        const name = String(filesList[i] || "");
+        if (!name || name.slice(-5).toLowerCase() !== ".json") {
+          continue;
+        }
+        const filePath = name.indexOf("/") !== -1 ? name : joinPath(demoDir, name);
+        try {
+          const raw = adapter.readFile(filePath);
+          const parsed = JSON.parse(raw);
+          const validation = demoSchema.validateDemonstration(parsed);
+          if (validation.valid) {
+            byId[String(parsed.id)] = parsed;
+          }
+        } catch (err2) {
+          // Safely skip corrupted JSON files
+        }
+      }
+    }
+
+    const storedIds = readStorageIds();
+    for (let j = 0; j < storedIds.length; j += 1) {
+      const sid = storedIds[j];
+      if (!byId[sid]) {
+        const fromStore = readFromStorage(sid);
+        if (fromStore) {
+          byId[String(fromStore.id)] = fromStore;
+        }
+      }
+    }
+
+    const keys = Object.keys(byId);
+    const demos = [];
+    for (let k = 0; k < keys.length; k += 1) {
+      demos.push(byId[keys[k]]);
     }
 
     demos.sort(function (a, b) {
@@ -223,11 +384,18 @@ function createDemoRepo(adapter, options) {
   }
 
   function remove(id) {
-    const filePath = getDemoFilePath(id);
-    if (!adapter.exists(filePath)) {
-      return false;
+    const safeId = sanitizeDemoId(id);
+    const filePath = joinPath(demoDir, `${safeId}.json`);
+    let fileRemoved = false;
+    try {
+      if (typeof adapter.exists === "function" && adapter.exists(filePath)) {
+        fileRemoved = Boolean(adapter.removeFile(filePath));
+      }
+    } catch (err) {
+      fileRemoved = false;
     }
-    return Boolean(adapter.removeFile(filePath));
+    const storageRemoved = removeFromStorage(safeId);
+    return Boolean(fileRemoved || storageRemoved);
   }
 
   function findByPackage(packageName) {

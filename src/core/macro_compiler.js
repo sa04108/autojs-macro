@@ -10,6 +10,9 @@
 
 const schemas = require("../ai/schemas");
 
+const SELECTOR_ACTION_TYPES = ["tap", "input", "wait_for", "assert"];
+const CONTAINER_SELECTOR_ACTION_TYPES = ["swipe", "scan_scroll_list", "apply_scroll_inputs"];
+
 function CompileError(code, message, details) {
   const err = new Error(message || code);
   err.name = "CompileError";
@@ -92,7 +95,7 @@ function normalizeSelectorFromSnapshot(selector, snapshot) {
     );
   }
 
-  // Strict priority: id -> text -> desc -> className
+  // Strict priority: id -> text -> desc -> className -> bounds
   if (typeof snap.id === "string" && snap.id.trim()) {
     cleaned.id = snap.id.trim();
   } else if (typeof snap.text === "string" && snap.text.trim()) {
@@ -110,6 +113,8 @@ function normalizeSelectorFromSnapshot(selector, snapshot) {
     if (snap.scrollable) {
       cleaned.scrollable = true;
     }
+  } else if (Array.isArray(snap.bounds) && snap.bounds.length >= 4) {
+    cleaned.bounds = snap.bounds.slice(0, 4);
   }
 
   if (!hasStableIdentity(cleaned)) {
@@ -121,6 +126,70 @@ function normalizeSelectorFromSnapshot(selector, snapshot) {
   }
 
   return cleaned;
+}
+
+function sanitizeOptionalSelectorField(step, fieldName, allowedActionTypes) {
+  if (step[fieldName] === undefined) {
+    return;
+  }
+  if (allowedActionTypes.indexOf(step.type) === -1 || !step[fieldName] || typeof step[fieldName] !== "object") {
+    delete step[fieldName];
+    return;
+  }
+  const cleaned = stripVolatileNodeIndex(step[fieldName]);
+  if (!hasStableIdentity(cleaned)) {
+    delete step[fieldName];
+  } else {
+    step[fieldName] = cleaned;
+  }
+}
+
+function sanitizeCompiledStep(step) {
+  if (!step || typeof step !== "object") {
+    return;
+  }
+
+  if (SELECTOR_ACTION_TYPES.indexOf(step.type) === -1) {
+    delete step.selector;
+  }
+
+  sanitizeOptionalSelectorField(step, "containerSelector", CONTAINER_SELECTOR_ACTION_TYPES);
+  sanitizeOptionalSelectorField(step, "totalSummarySelector", ["apply_scroll_inputs"]);
+
+  if (
+    step.timeoutMs !== undefined &&
+    (typeof step.timeoutMs !== "number" || !isFinite(step.timeoutMs) || step.timeoutMs <= 0)
+  ) {
+    delete step.timeoutMs;
+  }
+  if (step.onFailure !== undefined && schemas.ON_FAILURE_POLICIES.indexOf(step.onFailure) === -1) {
+    delete step.onFailure;
+  }
+  if (
+    step.count !== undefined &&
+    (step.type !== "back" ||
+      typeof step.count !== "number" ||
+      step.count < 1 ||
+      Math.floor(step.count) !== step.count)
+  ) {
+    delete step.count;
+  }
+  if (
+    step.askPurpose !== undefined &&
+    (step.type !== "ask_user" ||
+      (step.askPurpose !== "clarify_once" && step.askPurpose !== "runtime_param"))
+  ) {
+    delete step.askPurpose;
+  }
+  if (step.type !== "swipe" && step.direction !== undefined) {
+    delete step.direction;
+  }
+  if (step.type !== "compute" && step.expressionType !== undefined) {
+    delete step.expressionType;
+  }
+  if (step.type === "finish" && (typeof step.resultMessage !== "string" || !step.resultMessage.trim())) {
+    step.resultMessage = "완료";
+  }
 }
 
 function extractTemplateParamNames(obj) {
@@ -284,6 +353,7 @@ function compileTraceToMacro(options) {
 
     let step = deepClone(entry.action);
     schemas.normalizeActionJsonFields(step);
+    sanitizeCompiledStep(step);
 
     // One-time recording disambiguation (clarify_once) should not re-prompt on replay
     if (
@@ -295,8 +365,19 @@ function compileTraceToMacro(options) {
     }
 
     // Normalize primary selector from resolvedNodeSnapshot
-    if (step.selector !== undefined) {
-      step.selector = normalizeSelectorFromSnapshot(step.selector, entry.resolvedNodeSnapshot);
+    if (SELECTOR_ACTION_TYPES.indexOf(step.type) !== -1 && step.selector !== undefined) {
+      try {
+        step.selector = normalizeSelectorFromSnapshot(step.selector, entry.resolvedNodeSnapshot);
+      } catch (selErr) {
+        if (
+          selErr &&
+          selErr.code === "UNSTABLE_SELECTOR" &&
+          (step.type === "wait_for" || step.type === "assert")
+        ) {
+          continue;
+        }
+        throw selErr;
+      }
     }
 
     // Strip any remaining volatile nodeIndex across nested fields

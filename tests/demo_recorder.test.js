@@ -816,3 +816,236 @@ test("autojs_adapter.ensureDir passes child placeholder to files.ensureDir and r
     }
   }
 });
+
+test("demo_repo falls back to storage mirror when file write throws", function () {
+  const adapter = autojsAdapter.createAutoJsAdapter({
+    ensureDir: function () {
+      return false;
+    },
+    writeFile: function () {
+      throw new Error("EACCES: read-only directory");
+    },
+    exists: function () {
+      return false;
+    },
+    listFiles: function () {
+      return [];
+    }
+  });
+
+  const repo = demoRepoModule.createDemoRepo(adapter);
+  const demo = {
+    demoSchemaVersion: 1,
+    id: "demo_fallback_1",
+    title: "스토리지 폴백 녹화",
+    userNote: "메모",
+    targetPackage: "com.example.fallback",
+    packages: ["com.example.fallback"],
+    createdAt: "2026-11-29T04:00:00.000Z",
+    steps: [{ seq: 1, eventType: "tap", packageName: "com.example.fallback" }]
+  };
+
+  const saved = repo.save(demo);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.persistedToFile, false);
+  assert.equal(saved.persistedToStorage, true);
+  assert.equal(repo.exists("demo_fallback_1"), true);
+  assert.equal(repo.get("demo_fallback_1").title, "스토리지 폴백 녹화");
+  assert.equal(repo.list().length, 1);
+  assert.equal(repo.remove("demo_fallback_1"), true);
+  assert.equal(repo.list().length, 0);
+});
+
+test("stopDemoRecording persists demo and macro immediately even if AI summary fails or cancels", function () {
+  const screenTree = {
+    packageName: "com.example.instant",
+    children: [{ id: "btn_next", text: "다음", clickable: true, bounds: [0, 0, 120, 60] }]
+  };
+  let workerRan = false;
+  const env = createMemoryFileAdapter({
+    getWindows: function () {
+      return [screenTree];
+    },
+    getCurrentPackage: function () {
+      return "com.example.instant";
+    },
+    startThread: function (fn) {
+      // Simulate deferred worker that throws/cancels during AI summary
+      workerRan = true;
+      fn();
+      return { interrupt: function () {} };
+    }
+  });
+
+  const controller = floatingService.createFloatingServiceController(env.adapter, {
+    createGeminiClient: function () {
+      return {
+        generateJson: function () {
+          const cancelErr = new Error("cancelled during AI summary");
+          cancelErr.isCancelledError = true;
+          throw cancelErr;
+        }
+      };
+    },
+    createConfirmDialog: function () {
+      return {
+        requestUserInput: function () {
+          return { submitted: false, cancelled: true, values: {} };
+        }
+      };
+    }
+  });
+
+  controller.start();
+  controller.startDemoRecording();
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.instant",
+    timestamp: 4000,
+    source: { id: "btn_next", text: "다음", clickable: true, bounds: [0, 0, 120, 60] }
+  });
+  const stopRes = controller.stopDemoRecording();
+
+  assert.equal(stopRes.ok, true);
+  assert.equal(workerRan, true);
+  assert.equal(controller.getDemoRepo().list().length, 1);
+  assert.equal(macroRepoModule.createMacroRepo(env.adapter).list().length, 1);
+});
+
+test("floating_service saves compiled macro on stopped_before_pay", function () {
+  const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
+  const prevAndroid = Object.getOwnPropertyDescriptor(globalThis, "android");
+  const logs = [];
+  const results = [];
+  let stepCall = 0;
+
+  try {
+    const env = createMemoryFileAdapter({
+      getWindows: function () {
+        return [
+          {
+            packageName: "com.example.payapp",
+            children: [
+              { id: "btn_cart", text: "장바구니", clickable: true, bounds: [10, 10, 200, 70] },
+              { id: "btn_pay", text: "결제하기", clickable: true, bounds: [10, 100, 200, 160] }
+            ]
+          }
+        ];
+      },
+      getCurrentPackage: function () {
+        return "com.example.payapp";
+      },
+      clickCoord: function () {
+        return true;
+      }
+    });
+
+    const settingsStore = require("../src/config/settings").createSettingsStore(env.adapter);
+    settingsStore.setApiKey("AIzaTestKeyForUnitTesting1234567890");
+    settingsStore.updateConfig({ stopBeforePay: true });
+
+    const origPost = env.adapter.httpPostJson;
+    env.adapter.httpPostJson = function () {
+      stepCall += 1;
+      const action =
+        stepCall === 1
+          ? { type: "tap", selector: { nodeIndex: 1 } }
+          : { type: "tap", selector: { nodeIndex: 2 } };
+      return {
+        statusCode: 200,
+        body: JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ thought: "진행", action: action }) }]
+              }
+            }
+          ]
+        })
+      };
+    };
+
+    const controller = floatingService.createFloatingServiceController(env.adapter);
+    controller.handleCommand("결제 직전까지 진행해줘");
+
+    const savedMacros = macroRepoModule.createMacroRepo(env.adapter).list();
+    assert.equal(savedMacros.length, 1);
+    assert.equal(savedMacros[0].steps.length, 1);
+    assert.deepEqual(savedMacros[0].steps[0].selector, { id: "btn_cart" });
+    if (origPost) {
+      env.adapter.httpPostJson = origPost;
+    }
+  } finally {
+    if (prevFloaty) Object.defineProperty(globalThis, "floaty", prevFloaty);
+    if (prevAndroid) Object.defineProperty(globalThis, "android", prevAndroid);
+  }
+  assert.ok(Array.isArray(logs) && Array.isArray(results));
+});
+
+test("autojs_adapter lowercase event fallback and demo_recorder boxed/numeric-string eventType + readEventProp fallthrough", function () {
+  const registered = {};
+  const prevAuto = global.auto;
+
+  global.auto = {
+    registerEvent: function (name, handler) {
+      if (name === name.toUpperCase()) {
+        throw new Error("uppercase unsupported");
+      }
+      registered[name] = handler;
+      return { name: name };
+    },
+    removeEvent: function (name) {
+      delete registered[name];
+    }
+  };
+
+  try {
+    const adapter = autojsAdapter.createAutoJsAdapter({
+      getSelfPackageName: function () {
+        return "io.github.sa04108.autojsmacro";
+      },
+      getWindows: function () {
+        return [{ packageName: "com.example.lower", children: [] }];
+      }
+    });
+
+    const recorder = demoRecorderModule.createDemoRecorder({ adapter: adapter });
+    const startRes = recorder.start();
+    assert.equal(startRes.ok, true);
+    assert.equal(startRes.listenerAttached, true);
+    assert.equal(typeof registered.view_clicked, "function");
+
+    // Simulate boxed Integer / numeric string eventType and getPackageName() returning null while packageName prop is set
+    registered.view_clicked({
+      getEventType: function () {
+        return null;
+      },
+      eventType: "1",
+      getPackageName: function () {
+        return null;
+      },
+      packageName: "com.example.lower",
+      getSource: function () {
+        return {
+          getText: function () {
+            return null;
+          },
+          text: "확인버튼",
+          bounds: [0, 0, 100, 50]
+        };
+      }
+    });
+
+    assert.equal(recorder.getStepCount(), 1);
+    const stopRes = recorder.stop();
+    assert.equal(stopRes.ok, true);
+    assert.equal(stopRes.demonstration.steps[0].eventType, "tap");
+    assert.equal(stopRes.demonstration.steps[0].targetSnapshot.text, "확인버튼");
+  } finally {
+    if (prevAuto === undefined) {
+      delete global.auto;
+    } else {
+      global.auto = prevAuto;
+    }
+  }
+});

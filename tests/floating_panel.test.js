@@ -754,3 +754,51 @@ test("floating_panel adapts widths, scroll heights, and positions cleanly on lan
     mock.restore();
   }
 });
+
+test("floating_panel triggers onMacroTabOpen on tab click and routes result pill actionTab=macro to macro tab", () => {
+  const mock = makeMockPanelRuntime();
+  let macroTabOpens = 0;
+  let panelOpens = 0;
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 7000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      onPanelOpen: () => {
+        panelOpens += 1;
+      },
+      onMacroTabOpen: () => {
+        macroTabOpens += 1;
+      }
+    });
+
+    panel.show();
+    mock.clickHandlers.tabMacro();
+    assert.equal(panel.getState().tab, "macro");
+    assert.equal(macroTabOpens, 1);
+
+    panel.showResult({
+      type: "success",
+      title: "AI 작업 완료",
+      subtitle: "매크로로 자동 저장되었습니다",
+      actionTab: "macro",
+      actionLabel: "매크로",
+      autoDismissMs: 0
+    });
+    assert.equal(mock.textMap.btnResultAction, "매크로");
+
+    mock.clickHandlers.btnResultAction();
+    assert.equal(panel.getState().mode, "panel");
+    assert.equal(panel.getState().tab, "macro");
+    assert.equal(panelOpens, 1);
+    assert.equal(macroTabOpens, 2);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});

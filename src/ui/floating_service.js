@@ -396,6 +396,8 @@ function createFloatingServiceController(adapter, deps) {
               type: "success",
               title: (taskResult && taskResult.title) || "작업 완료",
               subtitle: (taskResult && taskResult.subtitle) || taskName,
+              actionTab: taskResult && taskResult.actionTab,
+              actionLabel: taskResult && taskResult.actionLabel,
               autoDismissMs: 3000
             });
           } else {
@@ -521,6 +523,34 @@ function createFloatingServiceController(adapter, deps) {
     });
   }
 
+  function tryCompileAndSaveAgentTrace(trace, goalName) {
+    if (!Array.isArray(trace) || trace.length === 0) {
+      return { saved: false, macro: null, error: "" };
+    }
+    try {
+      const compiled = macroCompilerModule.compileTraceToMacro({
+        trace: trace,
+        name: String(goalName || "").slice(0, 40) || "저장된 매크로",
+        now: adapter.now()
+      });
+      macroRepo.save(compiled);
+      logger.info("macro_auto_compiled", {
+        macroId: compiled.id,
+        steps: compiled.steps.length
+      });
+      return { saved: true, macro: compiled, error: "" };
+    } catch (compileErr) {
+      const errMsg = (compileErr && compileErr.message) || String(compileErr);
+      logger.warn("macro_auto_compile_skipped", {
+        reason: errMsg
+      });
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[매크로 저장 실패] ${errMsg}`);
+      }
+      return { saved: false, macro: null, error: errMsg };
+    }
+  }
+
   function handleCommand(commandText) {
     const trimmed = String(commandText || "").trim();
     if (!trimmed) {
@@ -627,26 +657,8 @@ function createFloatingServiceController(adapter, deps) {
       });
 
       if (result.ok) {
-        let compiledSaved = false;
-        if (Array.isArray(result.trace) && result.trace.length > 0) {
-          try {
-            const compiled = macroCompilerModule.compileTraceToMacro({
-              trace: result.trace,
-              name: trimmed.slice(0, 40),
-              now: adapter.now()
-            });
-            macroRepo.save(compiled);
-            compiledSaved = true;
-            logger.info("macro_auto_compiled", {
-              macroId: compiled.id,
-              steps: compiled.steps.length
-            });
-          } catch (compileErr) {
-            logger.warn("macro_auto_compile_skipped", {
-              reason: (compileErr && compileErr.message) || String(compileErr)
-            });
-          }
-        }
+        const compileRes = tryCompileAndSaveAgentTrace(result.trace, trimmed);
+        const compiledSaved = compileRes.saved;
         if (panel && typeof panel.setMacros === "function") {
           panel.setMacros(macroRepo.list());
         }
@@ -661,19 +673,30 @@ function createFloatingServiceController(adapter, deps) {
           title: "AI 작업 완료",
           subtitle: compiledSaved
             ? "매크로로 자동 저장되었습니다"
-            : result.resultMessage || "작업이 완료되었습니다"
+            : result.resultMessage || "작업이 완료되었습니다",
+          actionTab: compiledSaved ? "macro" : undefined,
+          actionLabel: compiledSaved ? "매크로" : undefined
         };
       } else if (result.status === "stopped_before_pay") {
+        const payCompileRes = tryCompileAndSaveAgentTrace(result.trace, trimmed);
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
         adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");
         if (panel) {
           if (typeof panel.appendLog === "function") {
             panel.appendLog("[안전 정지] 결제/민감 액션 직전에서 정지했습니다");
+            if (payCompileRes.saved) {
+              panel.appendLog("[매크로 저장] 결제 직전까지의 단계를 매크로로 저장했습니다");
+            }
           }
           if (typeof panel.showResult === "function") {
             panel.showResult({
               type: "stopped_before_pay",
               title: "결제 직전 안전 정지",
-              subtitle: "화면 내용을 직접 확인 후 진행해 주세요",
+              subtitle: payCompileRes.saved
+                ? "이전 단계가 매크로로 저장되었습니다. 화면 내용을 직접 확인 후 진행해 주세요"
+                : "화면 내용을 직접 확인 후 진행해 주세요",
               autoDismissMs: 0
             });
           } else {
@@ -974,10 +997,14 @@ function createFloatingServiceController(adapter, deps) {
         });
       }
     } catch (compileErr) {
+      const compileMsg = (compileErr && compileErr.message) || String(compileErr);
       logger.warn("demo_auto_compile_skipped", {
         demoId: savedDemo.id,
-        reason: (compileErr && compileErr.message) || String(compileErr)
+        reason: compileMsg
       });
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[매크로 변환 생략] ${compileMsg}`);
+      }
     }
 
     if (panel && typeof panel.setDemos === "function") {
@@ -1011,18 +1038,46 @@ function createFloatingServiceController(adapter, deps) {
       return { ok: false, reason: "empty_demo", stepCount: 0 };
     }
 
+    const demo = recRes.demonstration;
+    const localFallback = buildLocalDemoFallbackSummary(demo);
+    if (!demo.title || !String(demo.title).trim()) {
+      demo.title = localFallback.title;
+    }
+    if (!demo.userNote) {
+      demo.userNote = localFallback.userNote;
+    }
+
+    // Pre-save immediately BEFORE async AI summary so cancelling/network errors never lose the recording
+    let initialPersist = null;
+    try {
+      initialPersist = saveDemoAndCompileMacro(demo, "");
+    } catch (preSaveErr) {
+      const preErrMsg = (preSaveErr && preSaveErr.message) || String(preSaveErr);
+      logger.warn("demo_presave_failed", { reason: preErrMsg });
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[직접 녹화 임시저장 실패] ${preErrMsg}`);
+      }
+    }
+
     const sOpts = stopOpts || {};
     runInWorker("직접 녹화 분석 및 저장", function (token) {
       token.throwIfCancelled();
       currentConfig = settingsStore.getConfig();
 
-      const demo = recRes.demonstration;
       const suggested = inferDemoSummaryWithAi(demo, token);
-      demo.title = suggested.title;
-      demo.userNote = suggested.userNote;
-
-      // Pre-save immediately so dismissing the memo dialog never loses the recording
-      let persistRes = saveDemoAndCompileMacro(demo, "");
+      let persistRes = initialPersist;
+      if (
+        !persistRes ||
+        suggested.title !== demo.title ||
+        suggested.userNote !== demo.userNote
+      ) {
+        demo.title = suggested.title;
+        demo.userNote = suggested.userNote;
+        persistRes = saveDemoAndCompileMacro(
+          demo,
+          persistRes && persistRes.compiledMacroId ? persistRes.compiledMacroId : ""
+        );
+      }
 
       if (sOpts.skipPrompt !== true && sharedDemoDialog && typeof sharedDemoDialog.requestUserInput === "function") {
         const inputRes = sharedDemoDialog.requestUserInput({
@@ -1085,6 +1140,8 @@ function createFloatingServiceController(adapter, deps) {
             `${demo.title} (${demo.steps.length}단계)` +
             (demo.userNote ? `\n메모: ${demo.userNote}` : "") +
             "\n[매크로] 탭에서 기록 확인 및 0-토큰 재생이 가능합니다.",
+          actionTab: "macro",
+          actionLabel: "매크로",
           autoDismissMs: 4000
         });
         return { statusHandled: true };
@@ -1190,6 +1247,14 @@ function createFloatingServiceController(adapter, deps) {
       },
       onPanelOpen: function () {
         refreshPanelContext();
+      },
+      onMacroTabOpen: function () {
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
+        if (panel && typeof panel.setDemos === "function") {
+          panel.setDemos(demoRepo.list());
+        }
       },
       onDockPositionChange: function (pos) {
         if (!pos || typeof pos !== "object") {
