@@ -915,8 +915,6 @@ test("stopDemoRecording persists demo and macro immediately even if AI summary f
 test("floating_service saves compiled macro on stopped_before_pay", function () {
   const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
   const prevAndroid = Object.getOwnPropertyDescriptor(globalThis, "android");
-  const logs = [];
-  const results = [];
   let stepCall = 0;
 
   try {
@@ -941,45 +939,41 @@ test("floating_service saves compiled macro on stopped_before_pay", function () 
     });
 
     const settingsStore = require("../src/config/settings").createSettingsStore(env.adapter);
-    settingsStore.setApiKey("AIzaTestKeyForUnitTesting1234567890");
+    settingsStore.setApiKey("test-api-key-123");
     settingsStore.updateConfig({ stopBeforePay: true });
 
-    const origPost = env.adapter.httpPostJson;
-    env.adapter.httpPostJson = function () {
-      stepCall += 1;
-      const action =
-        stepCall === 1
-          ? { type: "tap", selector: { nodeIndex: 1 } }
-          : { type: "tap", selector: { nodeIndex: 2 } };
-      return {
-        statusCode: 200,
-        body: JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [{ text: JSON.stringify({ thought: "진행", action: action }) }]
-              }
-            }
-          ]
-        })
-      };
-    };
-
-    const controller = floatingService.createFloatingServiceController(env.adapter);
+    const controller = floatingService.createFloatingServiceController(env.adapter, {
+      createGeminiClient: function () {
+        return {
+          generateJson: function () {
+            stepCall += 1;
+            const action =
+              stepCall === 1
+                ? { type: "tap", selector: { nodeIndex: 1 } }
+                : { type: "tap", selector: { nodeIndex: 2 } };
+            return {
+              ok: true,
+              data: {
+                thought: "진행",
+                action: action
+              },
+              attempts: 1
+            };
+          }
+        };
+      }
+    });
     controller.handleCommand("결제 직전까지 진행해줘");
 
     const savedMacros = macroRepoModule.createMacroRepo(env.adapter).list();
+    assert.equal(stepCall, 2);
     assert.equal(savedMacros.length, 1);
     assert.equal(savedMacros[0].steps.length, 1);
     assert.deepEqual(savedMacros[0].steps[0].selector, { id: "btn_cart" });
-    if (origPost) {
-      env.adapter.httpPostJson = origPost;
-    }
   } finally {
     if (prevFloaty) Object.defineProperty(globalThis, "floaty", prevFloaty);
     if (prevAndroid) Object.defineProperty(globalThis, "android", prevAndroid);
   }
-  assert.ok(Array.isArray(logs) && Array.isArray(results));
 });
 
 test("autojs_adapter lowercase event fallback and demo_recorder boxed/numeric-string eventType + readEventProp fallthrough", function () {
