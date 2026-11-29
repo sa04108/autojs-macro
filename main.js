@@ -15,16 +15,22 @@ const settingsModule = require("./src/config/settings");
 const geminiClientModule = require("./src/ai/gemini_client");
 const macroRepoModule = require("./src/store/macro_repo");
 const floatingServiceModule = require("./src/ui/floating_service");
+const otaUpdaterModule = require("./src/updater/ota_updater");
 
 const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
 const DEFAULT_MODEL_OPTIONS = settingsModule.DEFAULT_MODEL_OPTIONS;
 const THINKING_LEVEL_OPTIONS = settingsModule.DEFAULT_THINKING_LEVELS;
+const UPDATE_CHANNEL_OPTIONS = settingsModule.DEFAULT_UPDATE_CHANNELS;
 const SERVICE_STOP_BG_COLOR = "#6B7280";
 const SERVICE_STOP_TEXT_COLOR = "#FFFFFF";
 
 const adapter = autojsAdapterModule.createAutoJsAdapter();
 const settingsStore = settingsModule.createSettingsStore(adapter);
 const macroRepo = macroRepoModule.createMacroRepo(adapter);
+const otaUpdater = otaUpdaterModule.createOtaUpdater({
+  adapter: adapter,
+  floatingService: floatingServiceModule
+});
 
 function openAndroidIntent(actionName, withPackageUri) {
   try {
@@ -116,7 +122,7 @@ function renderMainUi() {
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="16">' +
+      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
       '      <vertical padding="12">' +
       '        <text text="5. 저장된 매크로 (고속 재생)" textSize="16sp" textStyle="bold" marginBottom="6"/>' +
       '        <text id="tvMacroSummary" text="저장된 매크로가 없습니다." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
@@ -125,6 +131,20 @@ function renderMainUi() {
       '          <button id="btnRunMacro" text="실행" layout_weight="1" marginRight="4" style="Widget.AppCompat.Button.Colored"/>' +
       '          <button id="btnDeleteMacro" text="삭제" layout_weight="1" marginRight="4"/>' +
       '          <button id="btnRefreshMacros" text="새로고침" layout_weight="1"/>' +
+      "        </horizontal>" +
+      "      </vertical>" +
+      "    </card>" +
+      "" +
+      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="16">' +
+      '      <vertical padding="12">' +
+      '        <text text="6. 앱 업데이트 (GitHub Release)" textSize="16sp" textStyle="bold" marginBottom="6"/>' +
+      '        <text id="tvUpdateVersion" text="현재 버전: 확인 중..." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
+      '        <text text="업데이트 채널" textSize="13sp" marginBottom="4"/>' +
+      '        <spinner id="spUpdateChannel" entries="production (정식 릴리즈)|development (devel 최신)" marginBottom="6"/>' +
+      '        <text id="tvUpdateStatus" text="상태: 대기 중" textSize="12sp" textColor="#374151" marginBottom="8"/>' +
+      '        <horizontal>' +
+      '          <button id="btnUpdateApp" text="업데이트 확인 및 적용" layout_weight="2" marginRight="6" style="Widget.AppCompat.Button.Colored"/>' +
+      '          <button id="btnRollbackUpdate" text="이전 버전 롤백" layout_weight="1"/>' +
       "        </horizontal>" +
       "      </vertical>" +
       "    </card>" +
@@ -290,6 +310,9 @@ function renderMainUi() {
     ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
     ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
     ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
+
+    const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
+    ui.spUpdateChannel.setSelection(channelIdx >= 0 ? channelIdx : 0);
   }
 
   let isFetchingModels = false;
@@ -409,11 +432,15 @@ function renderMainUi() {
     const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
     const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
 
+    const channelIdx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
+    const selectedChannel = UPDATE_CHANNEL_OPTIONS[channelIdx] || UPDATE_CHANNEL_OPTIONS[0];
+
     settingsStore.updateConfig({
       model: selectedModel,
       availableModels: currentModelOptions.slice(),
       thinkingLevel: selectedThinkingLevel,
       thinkingBudget: budget,
+      updateChannel: selectedChannel,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
       stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
     });
@@ -529,6 +556,145 @@ function renderMainUi() {
     adapter.toast("저장된 매크로 목록을 갱신했습니다.");
   });
 
+  let isUpdating = false;
+
+  function getSelectedUpdateChannel() {
+    const idx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
+    return UPDATE_CHANNEL_OPTIONS[idx] || UPDATE_CHANNEL_OPTIONS[0];
+  }
+
+  function refreshUpdateStatus() {
+    const info = otaUpdater.getLocalBuildInfo();
+    if (!info.valid) {
+      ui.tvUpdateVersion.setText("현재 버전: 프로젝트 루트 확인 불가");
+    } else {
+      const chText = info.channel ? info.channel : "local";
+      const commitPart = info.shortCommit ? ` · ${info.shortCommit}` : "";
+      ui.tvUpdateVersion.setText(
+        `현재 버전: ${info.version} (code ${info.versionCode} · ${chText}${commitPart})`
+      );
+    }
+    const backupExists = otaUpdater.hasBackup();
+    ui.btnRollbackUpdate.setEnabled(backupExists && !isUpdating);
+  }
+
+  function restartAfterUpdate(message) {
+    adapter.toast(message);
+    cleanupServiceListeners();
+    adapter.execScriptFile("main.js");
+    if (typeof ui !== "undefined" && ui && typeof ui.finish === "function") {
+      ui.finish();
+      return;
+    }
+    const myEng = adapter.myEngine();
+    if (myEng && typeof myEng.forceStop === "function") {
+      myEng.forceStop();
+    }
+  }
+
+  ui.btnUpdateApp.on("click", function () {
+    if (isUpdating) {
+      adapter.toast("업데이트가 이미 진행 중입니다.");
+      return;
+    }
+
+    const selectedChannel = getSelectedUpdateChannel();
+    settingsStore.updateConfig({ updateChannel: selectedChannel });
+    isUpdating = true;
+    ui.btnUpdateApp.setEnabled(false);
+    ui.btnRollbackUpdate.setEnabled(false);
+    ui.tvUpdateStatus.setText(`상태: [${selectedChannel}] 업데이트 확인 중...`);
+
+    adapter.startThread(function () {
+      try {
+        const res = otaUpdater.applyUpdate(selectedChannel, {
+          onProgress: function (evt) {
+            adapter.runOnUi(function () {
+              ui.tvUpdateStatus.setText(`상태: ${evt.message}`);
+            });
+          }
+        });
+
+        adapter.runOnUi(function () {
+          if (res.ok && res.updated) {
+            ui.tvUpdateStatus.setText(`상태: ${res.toVersion} 업데이트 완료! 재시작 중...`);
+            restartAfterUpdate(`업데이트 완료 (${res.toVersion}). 앱을 재시작합니다.`);
+            return;
+          }
+          if (res.ok && !res.updated) {
+            ui.tvUpdateStatus.setText(`상태: 이미 최신 버전입니다 (${selectedChannel}).`);
+            adapter.toast("이미 최신 버전입니다.");
+          } else {
+            ui.tvUpdateStatus.setText(`상태: 업데이트 실패 - ${res.error || res.code}`);
+            adapter.toast(`업데이트 실패: ${res.error || res.code}`);
+          }
+        });
+      } catch (err) {
+        adapter.runOnUi(function () {
+          const msg = err && err.message ? err.message : String(err);
+          ui.tvUpdateStatus.setText(`상태: 업데이트 오류 - ${msg}`);
+          adapter.toast(`업데이트 오류: ${msg}`);
+        });
+      } finally {
+        isUpdating = false;
+        adapter.runOnUi(function () {
+          ui.btnUpdateApp.setEnabled(true);
+          refreshUpdateStatus();
+        });
+      }
+    });
+  });
+
+  ui.btnRollbackUpdate.on("click", function () {
+    if (isUpdating) {
+      adapter.toast("업데이트 작업이 진행 중입니다.");
+      return;
+    }
+    if (!otaUpdater.hasBackup()) {
+      adapter.toast("복원할 이전 백업(.update_backup)이 없습니다.");
+      return;
+    }
+
+    isUpdating = true;
+    ui.btnUpdateApp.setEnabled(false);
+    ui.btnRollbackUpdate.setEnabled(false);
+    ui.tvUpdateStatus.setText("상태: 이전 백업 버전으로 롤백 중...");
+
+    adapter.startThread(function () {
+      try {
+        const res = otaUpdater.rollbackUpdate({
+          onProgress: function (evt) {
+            adapter.runOnUi(function () {
+              ui.tvUpdateStatus.setText(`상태: ${evt.message}`);
+            });
+          }
+        });
+
+        adapter.runOnUi(function () {
+          if (res.ok) {
+            ui.tvUpdateStatus.setText(`상태: 롤백 완료 (${res.version}). 재시작 중...`);
+            restartAfterUpdate("이전 버전으로 롤백했습니다. 앱을 재시작합니다.");
+            return;
+          }
+          ui.tvUpdateStatus.setText(`상태: 롤백 실패 - ${res.error || res.code}`);
+          adapter.toast(`롤백 실패: ${res.error || res.code}`);
+        });
+      } catch (err) {
+        adapter.runOnUi(function () {
+          const msg = err && err.message ? err.message : String(err);
+          ui.tvUpdateStatus.setText(`상태: 롤백 오류 - ${msg}`);
+          adapter.toast(`롤백 오류: ${msg}`);
+        });
+      } finally {
+        isUpdating = false;
+        adapter.runOnUi(function () {
+          ui.btnUpdateApp.setEnabled(true);
+          refreshUpdateStatus();
+        });
+      }
+    });
+  });
+
   function onServiceStarted() {
     clearServiceCheckTimer();
     adapter.runOnUi(function () {
@@ -563,6 +729,7 @@ function renderMainUi() {
       refreshPermissionStatus();
       refreshServiceState();
       refreshSavedMacros();
+      refreshUpdateStatus();
     });
     ui.emitter.on("destroy", cleanupServiceListeners);
   }
@@ -576,6 +743,7 @@ function renderMainUi() {
   loadConfigToUi();
   refreshServiceState();
   refreshSavedMacros();
+  refreshUpdateStatus();
 }
 
 renderMainUi();

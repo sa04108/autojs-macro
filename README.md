@@ -88,11 +88,25 @@ autojs-macro/
 
 ## PC 단위 테스트 실행 (Node.js)
 
-Node.js 18+ 환경에서 별도 외부 패키지 설치 없이 내장 테스트 러너로 전체 단위 테스트를 실행할 수 있습니다.
+Node.js 18+ (CI 기준 Node 26 LTS) 환경에서 별도 외부 패키지 설치 없이 내장 테스트 러너 및 Rhino 호환성 검사를 실행할 수 있습니다.
 
 ```bash
+node scripts/check_rhino_compat.js
 node --test tests/*.test.js
 ```
+
+---
+
+## CI/CD 및 AutoJs6 원버튼 업데이트
+
+* **Development 채널 (`devel` 브랜치 자동 배포):**
+  * `devel` 브랜치 PR/Push 시 GitHub Actions(`.github/workflows/development.yml`, Node 26 LTS)가 Rhino 호환성 검사 및 전체 단위 테스트를 실행합니다.
+  * `devel` 푸시가 검증을 통과하면 런타임 전용 ZIP + `manifest.json`을 패키징해 단일 롤링 Pre-release(`development` 태그)에 배포합니다.
+* **Production 채널 (`main` 브랜치 수동 릴리즈):**
+  * GitHub Actions에서 `.github/workflows/production.yml`을 수동 실행(`workflow_dispatch`)하면 `main` 검증 후 `project.json` 버전 범프, `vX.Y.Z` 태그 생성, 공식 GitHub Release(`latest`) 발행을 수행합니다.
+* **AutoJs6 원버튼 업데이트 & 비상 복구:**
+  * `main.js` 하단 **6. 앱 업데이트 (GitHub Release)** 카드에서 `production` 또는 `development` 채널을 선택해 버튼 한 번으로 SHA-256 검증·백업·원자적 교체를 수행합니다. (사용자 매크로 `macros/`, 로그 `logs/`, API 키 `storages`는 보존됩니다.)
+  * 업데이트 후 `main.js` 실행에 문제가 생긴 경우 프로젝트 루트의 독립 스크립트 `updater.js`를 실행해 `.update_backup` 롤백 또는 강제 재설치를 진행할 수 있습니다.
 
 ## License
 

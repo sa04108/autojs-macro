@@ -12,9 +12,15 @@
   "ignore": [
     "tests",
     "docs",
+    "scripts",
+    "dist",
+    "macros",
     "node_modules",
     ".git",
+    ".github",
     ".worktrees",
+    ".update_tmp",
+    ".update_backup",
     "logs",
     "dumps",
     "captures"

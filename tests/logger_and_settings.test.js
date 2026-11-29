@@ -111,7 +111,15 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   const clearedLevel = store.updateConfig({ thinkingLevel: "" });
   assert.equal(clearedLevel.thinkingLevel, "");
 
+  // updateChannel defaults to "production", accepts "development", and ignores invalid values
+  assert.equal(clearedLevel.updateChannel, "production");
+  const devChannelCfg = store.updateConfig({ updateChannel: "DEVELOPMENT" });
+  assert.equal(devChannelCfg.updateChannel, "development");
+  const invalidChannelCfg = store.updateConfig({ updateChannel: "canary" });
+  assert.equal(invalidChannelCfg.updateChannel, "development");
+
   const reset = store.resetConfig();
+  assert.equal(reset.updateChannel, "production");
   assert.equal(reset.model, "gemini-4-hydrogen");
   assert.equal(reset.model, DEFAULT_CONFIG.model);
   assert.deepEqual(reset.availableModels, [
