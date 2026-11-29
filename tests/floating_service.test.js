@@ -327,13 +327,141 @@ test("root floating_service.js loads cleanly in Node.js without auto-starting", 
   });
 });
 
-test("main.js removes btnStopService and wires btnToggleService with gray stop styling and service state helpers", () => {
+test("main.js preserves colored toggle button tint, theme contrast, w=0 weights, and service guards", () => {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   assert.equal(mainSource.includes("btnStopService"), false);
   assert.equal(mainSource.includes('id="btnToggleService"'), true);
+  assert.equal(mainSource.includes('id="tvServiceStatus"'), true);
   assert.equal(mainSource.includes("플로팅 서비스 시작"), true);
   assert.equal(mainSource.includes("서비스 중지"), true);
   assert.equal(mainSource.includes("#6B7280"), true);
+  assert.equal(mainSource.includes("#2196F3"), true);
+  assert.equal(mainSource.includes("hasCustomServiceBtnTint"), true);
+  assert.equal(mainSource.includes("resolveThemeAccentColorInt"), true);
+  assert.equal(mainSource.includes("defaultServiceBtnTint !== null"), true);
+  assert.equal(mainSource.includes("UI_MODE_NIGHT_MASK"), true);
+  assert.equal(mainSource.includes("cardBackgroundColor="), true);
+  assert.equal(mainSource.includes('w="0" layout_weight="1"'), true);
+  assert.equal(mainSource.includes("먼저 플로팅 서비스를 시작해 주세요."), true);
   assert.equal(mainSource.includes("resolveServiceScriptPath"), true);
   assert.equal(mainSource.includes("isFloatingServiceRunning"), true);
+});
+
+test("floating_panel.js supports drag handle, ellipsized status, compact dark buttons, and clamps dragged position", () => {
+  const panelSource = fs.readFileSync(
+    path.join(__dirname, "..", "src", "ui", "floating_panel.js"),
+    "utf8"
+  );
+  assert.equal(panelSource.includes('id="dragHandle"'), true);
+  assert.equal(panelSource.includes("setOnTouchListener"), true);
+  assert.equal(panelSource.includes('ellipsize="end"'), true);
+  assert.equal(panelSource.includes('minWidth="0"'), true);
+  assert.equal(panelSource.includes("Phase 3 연동"), false);
+  assert.equal(panelSource.includes('padding="4 2 4 2"'), false);
+
+  const { createFloatingPanel } = require("../src/ui/floating_panel");
+  const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
+  const touchListeners = {};
+  const positions = [];
+  let statusTextVal = "";
+
+  try {
+    function makeView(name) {
+      return {
+        on: () => {},
+        setOnTouchListener: (fn) => {
+          touchListeners[name] = fn;
+        },
+        setText: (txt) => {
+          if (name === "statusText") {
+            statusTextVal = txt;
+          }
+        },
+        setTextColor: () => {},
+        setVisibility: () => {}
+      };
+    }
+
+    globalThis.floaty = {
+      rawWindow: () => {
+        let curX = 24;
+        let curY = 180;
+        return {
+          dragHandle: makeView("dragHandle"),
+          statusText: makeView("statusText"),
+          statusDot: makeView("statusDot"),
+          rootBox: makeView("rootBox"),
+          expandedBox: makeView("expandedBox"),
+          btnExpand: makeView("btnExpand"),
+          btnQuickDump: makeView("btnQuickDump"),
+          btnStopMini: makeView("btnStopMini"),
+          btnDumpDetail: makeView("btnDumpDetail"),
+          btnMinimize: makeView("btnMinimize"),
+          btnRunCmd: makeView("btnRunCmd"),
+          cmdInput: { text: () => "" },
+          dumpOutput: makeView("dumpOutput"),
+          getX: () => curX,
+          getY: () => curY,
+          setPosition: (nx, ny) => {
+            curX = nx;
+            curY = ny;
+            positions.push([nx, ny]);
+          },
+          close: () => {}
+        };
+      }
+    };
+
+    const adapter = createAutoJsAdapter({
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({ adapter: adapter });
+    panel.show();
+    panel.setStatus("실행 중", "running");
+    assert.equal(statusTextVal, "실행 중");
+
+    assert.equal(typeof touchListeners.dragHandle, "function");
+    assert.equal(typeof touchListeners.statusText, "function");
+
+    // Simulate drag beyond bottom-right screen bounds -> should clamp to [1000, 2320]
+    touchListeners.dragHandle(null, {
+      ACTION_DOWN: 0,
+      ACTION_UP: 1,
+      ACTION_MOVE: 2,
+      ACTION_CANCEL: 3,
+      getAction: () => 0,
+      getRawX: () => 50,
+      getRawY: () => 200
+    });
+    touchListeners.dragHandle(null, {
+      ACTION_DOWN: 0,
+      ACTION_UP: 1,
+      ACTION_MOVE: 2,
+      ACTION_CANCEL: 3,
+      getAction: () => 2,
+      getRawX: () => 2050,
+      getRawY: () => 3000
+    });
+    assert.deepEqual(positions[positions.length - 1], [1000, 2320]);
+
+    // Simulate drag past top-left origin -> should clamp to [0, 0]
+    touchListeners.dragHandle(null, {
+      ACTION_DOWN: 0,
+      ACTION_UP: 1,
+      ACTION_MOVE: 2,
+      ACTION_CANCEL: 3,
+      getAction: () => 2,
+      getRawX: () => -5000,
+      getRawY: () => -5000
+    });
+    assert.deepEqual(positions[positions.length - 1], [0, 0]);
+
+    panel.destroy();
+  } finally {
+    if (prevFloaty) {
+      Object.defineProperty(globalThis, "floaty", prevFloaty);
+    } else {
+      delete globalThis.floaty;
+    }
+  }
 });
