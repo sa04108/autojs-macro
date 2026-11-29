@@ -588,3 +588,85 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   controller.shutdownService();
   assert.equal(env.hasAccessibilityListener(), false);
 });
+
+test("autojs_adapter registers individual AutoJs6 accessibility event names and demo_recorder honors eventNameHint", function () {
+  const registered = {};
+  const removed = [];
+  const prevAuto = global.auto;
+
+  global.auto = {
+    registerEvent: function (name, handler) {
+      registered[name] = handler;
+      return { name: name };
+    },
+    removeEvent: function (name) {
+      removed.push(name);
+      delete registered[name];
+    }
+  };
+
+  try {
+    const adapter = autojsAdapter.createAutoJsAdapter({
+      getSelfPackageName: function () {
+        return "io.github.sa04108.autojsmacro";
+      },
+      getWindows: function () {
+        return [
+          {
+            packageName: "com.example.real",
+            children: [{ id: "btn_ok", text: "확인", clickable: true, bounds: [0, 0, 100, 50] }]
+          }
+        ];
+      },
+      now: function () {
+        return 1732800010000;
+      }
+    });
+
+    const recorder = demoRecorderModule.createDemoRecorder({ adapter: adapter });
+    const startRes = recorder.start();
+    assert.equal(startRes.ok, true);
+    assert.equal(startRes.listenerAttached, true);
+    assert.ok(typeof registered.VIEW_CLICKED === "function");
+    assert.ok(typeof registered.VIEW_TEXT_CHANGED === "function");
+    assert.ok(typeof registered.VIEW_SCROLLED === "function");
+    assert.ok(typeof registered.WINDOW_STATE_CHANGED === "function");
+
+    // Simulate AutoJs6 AccessibilityEvent without numeric eventType property (relies on eventNameHint)
+    registered.VIEW_CLICKED({
+      getPackageName: function () {
+        return "com.example.real";
+      },
+      getSource: function () {
+        return {
+          getViewIdResourceName: function () {
+            return "com.example.real:id/btn_ok";
+          },
+          getText: function () {
+            return "확인";
+          },
+          getClassName: function () {
+            return "android.widget.Button";
+          },
+          isClickable: function () {
+            return true;
+          }
+        };
+      }
+    });
+
+    assert.equal(recorder.getStepCount(), 1);
+    const stopRes = recorder.stop();
+    assert.equal(stopRes.ok, true);
+    assert.equal(stopRes.demonstration.steps[0].eventType, "tap");
+    assert.equal(stopRes.demonstration.steps[0].targetSnapshot.text, "확인");
+    assert.ok(removed.indexOf("VIEW_CLICKED") !== -1);
+    assert.ok(removed.indexOf("WINDOW_STATE_CHANGED") !== -1);
+  } finally {
+    if (prevAuto === undefined) {
+      delete global.auto;
+    } else {
+      global.auto = prevAuto;
+    }
+  }
+});

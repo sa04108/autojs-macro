@@ -512,12 +512,15 @@ function createDemoRecorder(options) {
     }
   }
 
-  function handleAccessibilityEvent(rawEvent) {
+  function handleAccessibilityEvent(rawEvent, eventNameHint) {
     if (!recording || !rawEvent) {
       return;
     }
 
-    const kind = normalizeEventType(readEventProp(rawEvent, "getEventType", "eventType"));
+    let kind = normalizeEventType(readEventProp(rawEvent, "getEventType", "eventType"));
+    if (kind === "OTHER" && eventNameHint) {
+      kind = normalizeEventType(eventNameHint);
+    }
     if (kind === "OTHER") {
       return;
     }
@@ -751,7 +754,8 @@ function createDemoRecorder(options) {
     return {
       ok: true,
       startedAt: startedAt,
-      initialPackage: lastPackage
+      initialPackage: lastPackage,
+      listenerAttached: Boolean(subscription)
     };
   }
 
