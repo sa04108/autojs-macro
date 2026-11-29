@@ -596,16 +596,19 @@ function createFloatingServiceController(adapter, deps) {
       adapter.sleep(150);
       token.throwIfCancelled();
 
-      const geminiClient = geminiClientModule.createGeminiClient({
-        adapter: adapter,
-        getApiKey: function () {
-          return settingsStore.getApiKey();
-        },
-        model: currentConfig.model,
-        thinkingLevel: currentConfig.thinkingLevel,
-        thinkingBudget: currentConfig.thinkingBudget,
-        timeoutMs: currentConfig.httpTimeoutMs
-      });
+      const geminiClient =
+        typeof injected.createGeminiClient === "function"
+          ? injected.createGeminiClient(currentConfig)
+          : geminiClientModule.createGeminiClient({
+              adapter: adapter,
+              getApiKey: function () {
+                return settingsStore.getApiKey();
+              },
+              model: currentConfig.model,
+              thinkingLevel: currentConfig.thinkingLevel,
+              thinkingBudget: currentConfig.thinkingBudget,
+              timeoutMs: currentConfig.httpTimeoutMs
+            });
 
       const visionCapture = visionCaptureModule.createVisionCapture({
         adapter: adapter,
