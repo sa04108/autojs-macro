@@ -143,7 +143,8 @@ function buildAgentStepPrompt(params) {
     "2. Prefer stable selectors (id, text, desc) and use nodeIndex only from the CURRENT screen tree.",
     "3. For math/settlement, ALWAYS use the whitelisted compute action (water_fill_equalize, equal_split, sum, diff). Never write JS code.",
     "4. Before any irreversible payment/transfer/delete action, use confirm_user with a clear summaryMessage.",
-    "5. If the goal is achieved, emit action.type = 'finish' with resultMessage."
+    "5. If required information (amount, target person, etc.) is missing or multiple UI choices are ambiguous, DO NOT guess — emit action.type = 'ask_user' with promptMessage, fields (include options array for multiple-choice selections), and askPurpose ('clarify_once' for one-time disambiguation during recording, or 'runtime_param' for values that change on every replay).",
+    "6. If the goal is achieved, emit action.type = 'finish' with resultMessage."
   ].join("\n");
 
   const sections = [

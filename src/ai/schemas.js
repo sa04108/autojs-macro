@@ -122,12 +122,20 @@ function buildAgentStepResponseSchema() {
               properties: {
                 name: { type: "STRING" },
                 label: { type: "STRING" },
-                type: { type: "STRING" }
+                type: { type: "STRING" },
+                options: {
+                  type: "ARRAY",
+                  items: { type: "STRING" }
+                }
               },
               required: ["name"]
             }
           },
           promptMessage: { type: "STRING" },
+          askPurpose: {
+            type: "STRING",
+            enum: ["clarify_once", "runtime_param"]
+          },
           summaryMessage: { type: "STRING" },
           stopBeforeFinalTap: { type: "BOOLEAN" },
           resultMessage: { type: "STRING" }
@@ -350,6 +358,13 @@ function validateAction(action, options) {
     const hasFields = Array.isArray(action.fields) && action.fields.length > 0;
     if (!hasPrompt && !hasFields) {
       errors.push("ask_user requires promptMessage or fields");
+    }
+    if (
+      action.askPurpose !== undefined &&
+      action.askPurpose !== "clarify_once" &&
+      action.askPurpose !== "runtime_param"
+    ) {
+      errors.push(`ask_user.askPurpose "${String(action.askPurpose)}" must be "clarify_once" or "runtime_param"`);
     }
   } else if (type === "confirm_user") {
     if (typeof action.summaryMessage !== "string" || !action.summaryMessage.trim()) {

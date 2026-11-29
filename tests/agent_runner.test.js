@@ -576,3 +576,87 @@ test("runAgentTask emits onProgress phases (observe, think, think_status, think_
   assert.equal(events[6].ok, true);
 });
 
+test("ask_user schema, systemInstruction, and confirm_dialog multiple-choice dialogs.select work end-to-end", () => {
+  const schema = buildAgentStepResponseSchema();
+  const actionProps = schema.properties.action.properties;
+  assert.ok(actionProps.askPurpose, "responseSchema should expose askPurpose");
+  assert.deepEqual(actionProps.askPurpose.enum, ["clarify_once", "runtime_param"]);
+  assert.ok(actionProps.fields.items.properties.options, "responseSchema fields should expose options");
+
+  assert.equal(
+    validateAction({
+      type: "ask_user",
+      promptMessage: "어떤 메뉴를 누를까요?",
+      askPurpose: "clarify_once",
+      fields: [{ name: "menu", options: ["점심식권", "저녁식권"] }]
+    }).valid,
+    true
+  );
+  assert.equal(
+    validateAction({
+      type: "ask_user",
+      promptMessage: "질문",
+      askPurpose: "invalid_purpose"
+    }).valid,
+    false
+  );
+
+  const prompt = buildAgentStepPrompt({
+    goal: "식권 결제",
+    screenDump: { packageName: "com.example.meal", screenHash: "h1", tree: [] },
+    history: [],
+    vars: {}
+  });
+  assert.equal(prompt.systemInstruction.includes("ask_user"), true);
+  assert.equal(prompt.systemInstruction.includes("clarify_once"), true);
+  assert.equal(prompt.systemInstruction.includes("options"), true);
+
+  // Test native dialogs.select path in confirm_dialog.requestUserInput
+  const prevDialogs = global.dialogs;
+  const selectCalls = [];
+  const rawCalls = [];
+  try {
+    global.dialogs = {
+      select: (title, items) => {
+        selectCalls.push({ title, items });
+        return 1; // choose second option
+      },
+      rawInput: (title, defVal) => {
+        rawCalls.push({ title, defVal });
+        return "35000";
+      }
+    };
+
+    const dlg = createConfirmDialog({});
+    const res = dlg.requestUserInput({
+      promptMessage: "확인 필요",
+      fields: [
+        { name: "menu", label: "식권 종류", options: ["점심식권", "저녁식권"] },
+        { name: "amount", label: "결제 금액", default: "10000" }
+      ]
+    });
+
+    assert.equal(res.submitted, true);
+    assert.deepEqual(res.values, { menu: "저녁식권", amount: "35000" });
+    assert.equal(selectCalls.length, 1);
+    assert.equal(selectCalls[0].title.includes("확인 필요"), true);
+    assert.deepEqual(selectCalls[0].items, ["점심식권", "저녁식권"]);
+    assert.equal(rawCalls.length, 1);
+
+    // Cancelled selection returns cancelled: true
+    global.dialogs.select = () => -1;
+    const cancelRes = dlg.requestUserInput({
+      promptMessage: "선택",
+      fields: [{ name: "menu", options: ["A", "B"] }]
+    });
+    assert.equal(cancelRes.submitted, false);
+    assert.equal(cancelRes.cancelled, true);
+  } finally {
+    if (prevDialogs === undefined) {
+      delete global.dialogs;
+    } else {
+      global.dialogs = prevDialogs;
+    }
+  }
+});
+

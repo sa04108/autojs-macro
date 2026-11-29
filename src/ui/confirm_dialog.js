@@ -169,7 +169,11 @@ function createConfirmDialog(options) {
       return res || { submitted: false, values: {} };
     }
 
-    if (typeof dialogs === "undefined" || !dialogs || typeof dialogs.rawInput !== "function") {
+    if (
+      typeof dialogs === "undefined" ||
+      !dialogs ||
+      (typeof dialogs.rawInput !== "function" && typeof dialogs.select !== "function")
+    ) {
       return {
         submitted: false,
         values: {},
@@ -180,6 +184,10 @@ function createConfirmDialog(options) {
     const fields = Array.isArray(req.fields) && req.fields.length > 0
       ? req.fields
       : [{ name: "value", label: req.promptMessage || "값 입력" }];
+    const promptPrefix =
+      typeof req.promptMessage === "string" && req.promptMessage.trim()
+        ? req.promptMessage.trim()
+        : "";
     const values = {};
 
     for (let i = 0; i < fields.length; i += 1) {
@@ -188,14 +196,55 @@ function createConfirmDialog(options) {
       }
       const field = fields[i];
       const fieldName = typeof field === "string" ? field : field.name || `field_${i}`;
-      const label =
+      const baseLabel =
         typeof field === "string"
           ? field
-          : field.label || field.prompt || req.promptMessage || fieldName;
+          : field.label || field.prompt || promptPrefix || fieldName;
+      const title =
+        promptPrefix && baseLabel !== promptPrefix
+          ? `${promptPrefix}\n(${baseLabel})`
+          : baseLabel;
+
+      const rawOptions =
+        field && typeof field === "object" && Array.isArray(field.options)
+          ? field.options
+          : null;
+      const normalizedOptions = [];
+      if (rawOptions) {
+        for (let k = 0; k < rawOptions.length; k += 1) {
+          const optText = String(rawOptions[k] !== undefined && rawOptions[k] !== null ? rawOptions[k] : "").trim();
+          if (optText) {
+            normalizedOptions.push(optText);
+          }
+        }
+      }
+
+      if (normalizedOptions.length > 0 && typeof dialogs.select === "function") {
+        const selectedIdx = dialogs.select(title, normalizedOptions);
+        if (typeof selectedIdx !== "number" || selectedIdx < 0 || selectedIdx >= normalizedOptions.length) {
+          return {
+            submitted: false,
+            cancelled: true,
+            values: values,
+            reason: "user_cancelled_input"
+          };
+        }
+        values[fieldName] = normalizedOptions[selectedIdx];
+        continue;
+      }
+
+      if (typeof dialogs.rawInput !== "function") {
+        return {
+          submitted: false,
+          values: values,
+          reason: "no_dialog_runtime"
+        };
+      }
+
       const defaultVal =
         typeof field === "object" && field.default !== undefined ? String(field.default) : "";
 
-      const entered = dialogs.rawInput(label, defaultVal);
+      const entered = dialogs.rawInput(title, defaultVal);
       if (entered === null || entered === undefined) {
         return {
           submitted: false,
