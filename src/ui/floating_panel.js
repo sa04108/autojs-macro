@@ -164,6 +164,8 @@ function createFloatingPanel(deps) {
       ? options.onDockPositionChange
       : function () {};
   const onCopyText = typeof options.onCopyText === "function" ? options.onCopyText : function () {};
+  const onToggleRecord =
+    typeof options.onToggleRecord === "function" ? options.onToggleRecord : function () {};
   const decisionAutoLogThresholdMs =
     typeof options.decisionAutoLogThresholdMs === "number" &&
     isFinite(options.decisionAutoLogThresholdMs) &&
@@ -180,6 +182,8 @@ function createFloatingPanel(deps) {
   let preferredFullscreen = false;
   let isFullscreen = false;
   let exitConfirmVisible = false;
+  let isRecordingDemo = false;
+  let recordingStepCount = 0;
   let panelBaseWidthDp = 320;
   let hudBaseWidthDp = 328;
   let runningLogScrollHeightDp = 160;
@@ -1838,6 +1842,7 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.cmdInput, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.btnClearCmd, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnRunAi, COLORS.primary, 10);
+    applyBackgroundDrawable(created.btnRecordDemo, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnExitApp, COLORS.danger, 10);
     applyBackgroundDrawable(created.btnRefreshMacros, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.tvAnalysisMeta, COLORS.elevated, 8);
@@ -1944,6 +1949,7 @@ function createFloatingPanel(deps) {
       '          <text id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
       '          <text id="btnExitApp" text="종료" w="58" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
       "        </horizontal>" +
+      '        <text id="btnRecordDemo" text="● 시범 녹화 (먼저 보여주고 학습)" w="*" h="34" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
       "      </vertical>" +
       '      <vertical id="tabContentMacro" visibility="gone" padding="12">' +
       '        <horizontal w="*" marginBottom="6" gravity="center_vertical">' +
@@ -2111,6 +2117,12 @@ function createFloatingPanel(deps) {
             ? String(created.cmdInput.text() || "").trim()
             : "";
         onCommand(cmdText);
+      });
+    }
+    if (created.btnRecordDemo && typeof created.btnRecordDemo.on === "function") {
+      created.btnRecordDemo.on("click", function () {
+        hideSoftKeyboard();
+        onToggleRecord();
       });
     }
     if (created.btnExitApp && typeof created.btnExitApp.on === "function") {
@@ -2547,6 +2559,40 @@ function createFloatingPanel(deps) {
     });
   }
 
+  function setRecordingState(recording, stepCount) {
+    isRecordingDemo = Boolean(recording);
+    recordingStepCount =
+      typeof stepCount === "number" && stepCount >= 0 ? Math.floor(stepCount) : 0;
+
+    if (isRecordingDemo) {
+      setStatus(`녹화 중 (${recordingStepCount})`, "error");
+    }
+
+    if (!floatWin) {
+      return;
+    }
+    runUi(function () {
+      try {
+        if (floatWin && floatWin.btnRecordDemo) {
+          if (typeof floatWin.btnRecordDemo.setText === "function") {
+            floatWin.btnRecordDemo.setText(
+              isRecordingDemo
+                ? `■ 녹화 종료 (${recordingStepCount}단계 기록됨)`
+                : "● 시범 녹화 (먼저 보여주고 학습)"
+            );
+          }
+          applyBackgroundDrawable(
+            floatWin.btnRecordDemo,
+            isRecordingDemo ? COLORS.danger : COLORS.elevatedStrong,
+            10
+          );
+        }
+      } catch (err) {
+        // Ignore recording button UI update error
+      }
+    });
+  }
+
   return {
     show: show,
     hide: hide,
@@ -2558,6 +2604,7 @@ function createFloatingPanel(deps) {
     setRunningLogExpanded: setRunningLogExpanded,
     handleConfigurationChange: handleConfigurationChange,
     setStatus: setStatus,
+    setRecordingState: setRecordingState,
     updateProgress: updateProgress,
     showResult: showResult,
     setContextInfo: setContextInfo,
@@ -2586,6 +2633,8 @@ function createFloatingPanel(deps) {
         runningLogScrollHeightDp: runningLogScrollHeightDp,
         status: lastStatus,
         statusState: lastStatusState,
+        recording: isRecordingDemo,
+        recordingStepCount: recordingStepCount,
         dockEdge: dockEdge,
         dockYRatio: dockYRatio,
         lastDumpText: lastDumpText,
