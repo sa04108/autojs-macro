@@ -64,6 +64,52 @@ function createMemoryStorage() {
   };
 }
 
+function resolveProjectFilePath(filePath) {
+  const raw = String(filePath || "").trim();
+  if (!raw) {
+    return "";
+  }
+  if (raw.charAt(0) === "/") {
+    return raw;
+  }
+  let cwd = "";
+  try {
+    if (typeof engines !== "undefined" && engines && typeof engines.myEngine === "function") {
+      const eng = engines.myEngine();
+      if (eng && typeof eng.cwd === "function") {
+        cwd = String(eng.cwd() || "").trim();
+      }
+    }
+  } catch (err) {
+    cwd = "";
+  }
+  if (!cwd && typeof files !== "undefined" && files && typeof files.cwd === "function") {
+    try {
+      cwd = String(files.cwd() || "").trim();
+    } catch (err2) {
+      cwd = "";
+    }
+  }
+  if (cwd) {
+    if (typeof files !== "undefined" && files && typeof files.join === "function") {
+      try {
+        return String(files.join(cwd, raw));
+      } catch (err3) {
+        // Fall through to simple join
+      }
+    }
+    return cwd.replace(/\/+$/, "") + "/" + raw.replace(/^\/+/, "");
+  }
+  if (typeof files !== "undefined" && files && typeof files.path === "function") {
+    try {
+      return String(files.path(raw) || raw);
+    } catch (err4) {
+      return raw;
+    }
+  }
+  return raw;
+}
+
 function createAutoJsAdapter(overrides) {
   const memoryStorages = {};
 
@@ -360,64 +406,166 @@ function createAutoJsAdapter(overrides) {
     },
 
     ensureDir: function (dirPath) {
+      const resolved = resolveProjectFilePath(dirPath);
+      if (!resolved) {
+        return false;
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          const dirFile = new java.io.File(resolved);
+          if (dirFile.exists()) {
+            return Boolean(dirFile.isDirectory());
+          }
+          return Boolean(dirFile.mkdirs());
+        } catch (err) {
+          // Fall through to AutoJs files API
+        }
+      }
       if (typeof files !== "undefined" && files) {
-        const normalized = dirPath.endsWith("/") ? dirPath : dirPath + "/";
+        const cleanDir = resolved.replace(/\/+$/, "");
         if (typeof files.ensureDir === "function") {
-          return Boolean(files.ensureDir(normalized));
+          // files.ensureDir creates parent directory of given path, so pass a child placeholder
+          return Boolean(files.ensureDir(cleanDir + "/.keep"));
         }
         if (typeof files.createWithDirs === "function") {
-          return Boolean(files.createWithDirs(normalized));
+          return Boolean(files.createWithDirs(cleanDir + "/"));
         }
       }
       return false;
     },
 
     exists: function (filePath) {
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return false;
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          return Boolean(new java.io.File(resolved).exists());
+        } catch (err) {
+          // Fall through
+        }
+      }
       if (typeof files !== "undefined" && files && typeof files.exists === "function") {
-        return Boolean(files.exists(filePath));
+        return Boolean(files.exists(resolved));
       }
       return false;
     },
 
     readFile: function (filePath) {
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return "";
+      }
       if (typeof files !== "undefined" && files && typeof files.read === "function") {
-        return String(files.read(filePath));
+        return String(files.read(resolved));
       }
       return "";
     },
 
     writeFile: function (filePath, content) {
-      if (typeof files !== "undefined" && files && typeof files.write === "function") {
-        files.write(filePath, String(content));
-        return true;
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return false;
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          const parent = new java.io.File(resolved).getParentFile();
+          if (parent && !parent.exists()) {
+            parent.mkdirs();
+          }
+        } catch (err) {
+          // Ignore parent mkdir fallback error
+        }
+      }
+      if (typeof files !== "undefined" && files) {
+        if (typeof files.ensureDir === "function") {
+          try {
+            files.ensureDir(resolved);
+          } catch (err2) {
+            // Ignore ensureDir error
+          }
+        }
+        if (typeof files.write === "function") {
+          files.write(resolved, String(content));
+          return true;
+        }
       }
       return false;
     },
 
     appendFile: function (filePath, content) {
-      if (typeof files !== "undefined" && files && typeof files.append === "function") {
-        files.append(filePath, String(content));
-        return true;
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return false;
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          const parent = new java.io.File(resolved).getParentFile();
+          if (parent && !parent.exists()) {
+            parent.mkdirs();
+          }
+        } catch (err) {
+          // Ignore parent mkdir fallback error
+        }
+      }
+      if (typeof files !== "undefined" && files) {
+        if (typeof files.ensureDir === "function") {
+          try {
+            files.ensureDir(resolved);
+          } catch (err2) {
+            // Ignore ensureDir error
+          }
+        }
+        if (typeof files.append === "function") {
+          files.append(resolved, String(content));
+          return true;
+        }
       }
       return false;
     },
 
     listFiles: function (dirPath) {
+      const resolved = resolveProjectFilePath(dirPath);
+      if (!resolved) {
+        return [];
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          const dirFile = new java.io.File(resolved);
+          if (!dirFile.exists() || !dirFile.isDirectory()) {
+            return [];
+          }
+          const names = dirFile.list();
+          return javaListToArray(names).map(function (item) {
+            return String(item);
+          });
+        } catch (err) {
+          // Fall through to files.listDir
+        }
+      }
       if (typeof files !== "undefined" && files && typeof files.listDir === "function") {
-        return javaListToArray(files.listDir(dirPath)).map(function (item) {
-          return String(item);
-        });
+        try {
+          if (typeof files.exists === "function" && !files.exists(resolved)) {
+            return [];
+          }
+          return javaListToArray(files.listDir(resolved)).map(function (item) {
+            return String(item);
+          });
+        } catch (err2) {
+          return [];
+        }
       }
       return [];
     },
 
     getFileSize: function (filePath) {
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return 0;
+      }
       if (typeof java !== "undefined" && java && java.io && java.io.File) {
-        const resolvedPath =
-          typeof files !== "undefined" && files && typeof files.path === "function"
-            ? files.path(filePath)
-            : filePath;
-        const f = new java.io.File(resolvedPath);
+        const f = new java.io.File(resolved);
         if (f.exists()) {
           return Number(f.length());
         }
@@ -426,8 +574,19 @@ function createAutoJsAdapter(overrides) {
     },
 
     removeFile: function (filePath) {
+      const resolved = resolveProjectFilePath(filePath);
+      if (!resolved) {
+        return false;
+      }
       if (typeof files !== "undefined" && files && typeof files.remove === "function") {
-        return Boolean(files.remove(filePath));
+        return Boolean(files.remove(resolved));
+      }
+      if (typeof java !== "undefined" && java && java.io && java.io.File) {
+        try {
+          return Boolean(new java.io.File(resolved)["delete"]());
+        } catch (err) {
+          return false;
+        }
       }
       return false;
     },

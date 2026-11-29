@@ -740,3 +740,79 @@ test("floating_service preserves pre-saved direct recording even if user dismiss
   assert.equal(controller.getDemoRepo().list().length, 1);
   assert.equal(macroRepoModule.createMacroRepo(env.adapter).list().length, 1);
 });
+
+test("autojs_adapter.ensureDir passes child placeholder to files.ensureDir and resolves consistent cwd paths", function () {
+  const prevFiles = global.files;
+  const prevEngines = global.engines;
+  const ensuredPaths = [];
+  const written = {};
+
+  global.engines = {
+    myEngine: function () {
+      return {
+        cwd: function () {
+          return "/sdcard/autojs-macro";
+        }
+      };
+    }
+  };
+  global.files = {
+    join: function (a, b) {
+      return a.replace(/\/+$/, "") + "/" + b.replace(/^\/+/, "");
+    },
+    ensureDir: function (p) {
+      ensuredPaths.push(p);
+      return true;
+    },
+    write: function (p, content) {
+      written[p] = content;
+    },
+    exists: function (p) {
+      return Boolean(written[p]) || p === "/sdcard/autojs-macro/demos";
+    },
+    read: function (p) {
+      return written[p] || "";
+    },
+    listDir: function (dir) {
+      const prefix = dir.replace(/\/+$/, "") + "/";
+      return Object.keys(written)
+        .filter(function (k) {
+          return k.indexOf(prefix) === 0;
+        })
+        .map(function (k) {
+          return k.slice(prefix.length);
+        });
+    }
+  };
+
+  try {
+    const adapter = autojsAdapter.createAutoJsAdapter();
+    const repo = demoRepoModule.createDemoRepo(adapter);
+    repo.save({
+      demoSchemaVersion: 1,
+      id: "demo_dir_test",
+      title: "폴더 생성 테스트",
+      userNote: "메모",
+      targetPackage: "com.example.dir",
+      packages: ["com.example.dir"],
+      createdAt: "2026-11-29T03:00:00.000Z",
+      steps: [{ seq: 1, eventType: "tap", packageName: "com.example.dir" }]
+    });
+
+    assert.ok(ensuredPaths.indexOf("/sdcard/autojs-macro/demos/.keep") !== -1);
+    assert.ok(written["/sdcard/autojs-macro/demos/demo_dir_test.json"]);
+    assert.equal(repo.list().length, 1);
+    assert.equal(repo.list()[0].id, "demo_dir_test");
+  } finally {
+    if (prevFiles === undefined) {
+      delete global.files;
+    } else {
+      global.files = prevFiles;
+    }
+    if (prevEngines === undefined) {
+      delete global.engines;
+    } else {
+      global.engines = prevEngines;
+    }
+  }
+});
