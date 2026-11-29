@@ -238,6 +238,46 @@ test("settings store migrates legacy Gemini 4 preset list to Flash-first default
   assert.deepEqual(customCfg.availableModels, ["gemini-3-flash-preview", "gemini-2.5-pro"]);
 });
 
+test("settings store defaults maxSteps/maxApiCalls to 25, clamps 1..200, and resets back to 25", () => {
+  const storeData = {};
+  const adapter = createAutoJsAdapter({
+    createStorage: () => ({
+      get: (k, def) => (Object.prototype.hasOwnProperty.call(storeData, k) ? storeData[k] : def),
+      put: (k, v) => {
+        storeData[k] = v;
+      },
+      remove: (k) => {
+        delete storeData[k];
+      },
+      contains: (k) => Object.prototype.hasOwnProperty.call(storeData, k),
+      clear: () => {
+        Object.keys(storeData).forEach((k) => delete storeData[k]);
+      }
+    })
+  });
+
+  const store = createSettingsStore(adapter);
+  const initial = store.getConfig();
+  assert.equal(initial.maxSteps, 25);
+  assert.equal(initial.maxApiCalls, 25);
+
+  const raised = store.updateConfig({ maxSteps: 60, maxApiCalls: 60 });
+  assert.equal(raised.maxSteps, 60);
+  assert.equal(raised.maxApiCalls, 60);
+
+  const clampedLow = store.updateConfig({ maxSteps: 0, maxApiCalls: -5 });
+  assert.equal(clampedLow.maxSteps, 1);
+  assert.equal(clampedLow.maxApiCalls, 1);
+
+  const clampedHigh = store.updateConfig({ maxSteps: 999, maxApiCalls: 500 });
+  assert.equal(clampedHigh.maxSteps, 200);
+  assert.equal(clampedHigh.maxApiCalls, 200);
+
+  const afterReset = store.resetConfig();
+  assert.equal(afterReset.maxSteps, 25);
+  assert.equal(afterReset.maxApiCalls, 25);
+});
+
 test("maskSensitiveText and sanitizeLogData redact API keys, headers, Bearer tokens, and PII", () => {
   const raw =
     "header x-goog-api-key: AIzaSyDummySecretKey1234567890abc, " +

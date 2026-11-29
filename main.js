@@ -251,6 +251,8 @@ function renderMainUi() {
       '        <spinner id="spThinkingLevel" w="*" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
       `        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
       `        <input id="etThinkingBudget" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
+      `        <text text="최대 실행 단계 수 (기본 25, 1~200)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
+      `        <input id="etMaxSteps" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
       `        <Switch id="swPiiMasking" w="*" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="8"/>` +
       '        <button id="btnSaveConfig" w="*" text="설정 저장" style="Widget.AppCompat.Button.Colored"/>' +
@@ -493,6 +495,9 @@ function renderMainUi() {
       const levelIdx = THINKING_LEVEL_OPTIONS.indexOf(String(cfg.thinkingLevel || ""));
       setSpinnerSelectionSafely(ui.spThinkingLevel, levelIdx >= 0 ? levelIdx : 0);
       ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
+      if (ui.etMaxSteps) {
+        ui.etMaxSteps.setText(String(cfg.maxSteps));
+      }
       ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
       ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
 
@@ -510,6 +515,14 @@ function renderMainUi() {
     const selectedThinkingLevel = THINKING_LEVEL_OPTIONS[levelIdx] || "";
     const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
     const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
+    const rawMaxStepsText = ui.etMaxSteps ? String(ui.etMaxSteps.text() || "").trim() : "";
+    const parsedMaxSteps = parseInt(rawMaxStepsText, 10);
+    const maxSteps = rawMaxStepsText
+      ? settingsModule.clampMaxSteps(parsedMaxSteps)
+      : settingsModule.DEFAULT_CONFIG.maxSteps;
+    if (ui.etMaxSteps) {
+      ui.etMaxSteps.setText(String(maxSteps));
+    }
 
     const channelIdx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
     const selectedChannel = UPDATE_CHANNEL_OPTIONS[channelIdx] || UPDATE_CHANNEL_OPTIONS[0];
@@ -519,6 +532,8 @@ function renderMainUi() {
       availableModels: currentModelOptions.slice(),
       thinkingLevel: selectedThinkingLevel,
       thinkingBudget: budget,
+      maxSteps: maxSteps,
+      maxApiCalls: maxSteps,
       updateChannel: selectedChannel,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
       stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
@@ -684,7 +699,7 @@ function renderMainUi() {
 
   ui.btnSaveConfig.on("click", function () {
     const saved = persistCurrentConfigFromUi();
-    adapter.toast(`설정을 저장했습니다. (${saved.model})`);
+    adapter.toast(`설정을 저장했습니다. (${saved.model} · 최대 ${saved.maxSteps}단계)`);
   });
 
   ui.btnToggleService.on("click", function () {

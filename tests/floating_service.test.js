@@ -363,6 +363,9 @@ test("main.js places 매크로 실행 at top, removes Cards 4/5 & 플로팅 jarg
   // Model persistence helpers on update / spinner selection
   assert.equal(mainSource.includes("persistCurrentConfigFromUi"), true);
   assert.equal(mainSource.includes("setSpinnerSelectionSafely"), true);
+  assert.equal(mainSource.includes('id="etMaxSteps"'), true);
+  assert.equal(mainSource.includes("maxSteps:"), true);
+  assert.equal(mainSource.includes("maxApiCalls:"), true);
 });
 
 test("stopCurrentTask is a safe no-op when idle and exit confirmation modal gates service shutdown", () => {
