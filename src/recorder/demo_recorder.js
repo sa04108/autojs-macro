@@ -425,14 +425,21 @@ function demoToCompilerTrace(demo, options) {
       if (s.eventType === "long_tap") {
         tapAction.longClick = true;
       }
-      trace.push({
+      const tapEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
         ok: true,
         action: tapAction,
         resolvedNodeSnapshot: s.targetSnapshot || null
-      });
+      };
+      if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
+        tapEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
+      }
+      if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
+        tapEntry.expectedNextScreenAnchors = s.nextScreenAnchors.slice(0, 5);
+      }
+      trace.push(tapEntry);
     } else if (s.eventType === "input") {
       if (s.value === MASKED_PASSWORD_TOKEN) {
         // Never compile masked password placeholders as literal input values
@@ -442,7 +449,7 @@ function demoToCompilerTrace(demo, options) {
       if (!sel2) {
         continue;
       }
-      trace.push({
+      const inputEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
@@ -453,9 +460,16 @@ function demoToCompilerTrace(demo, options) {
           value: String(s.value !== undefined && s.value !== null ? s.value : "")
         },
         resolvedNodeSnapshot: s.targetSnapshot || null
-      });
+      };
+      if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
+        inputEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
+      }
+      if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
+        inputEntry.expectedNextScreenAnchors = s.nextScreenAnchors.slice(0, 5);
+      }
+      trace.push(inputEntry);
     } else if (s.eventType === "swipe") {
-      trace.push({
+      const swipeEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
@@ -464,7 +478,14 @@ function demoToCompilerTrace(demo, options) {
           type: "swipe",
           direction: s.direction || "up"
         }
-      });
+      };
+      if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
+        swipeEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
+      }
+      if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
+        swipeEntry.expectedNextScreenAnchors = s.nextScreenAnchors.slice(0, 5);
+      }
+      trace.push(swipeEntry);
     } else if (s.eventType === "back") {
       trace.push({
         step: trace.length + 1,

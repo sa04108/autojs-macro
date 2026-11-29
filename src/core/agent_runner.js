@@ -308,6 +308,7 @@ function executeDslAction(rawAction, runtime) {
       dump: currentDump,
       guardContext: guardContext,
       longClick: Boolean(action.longClick),
+      allowBoundsFallback: rt.allowBoundsFallback,
       token: token,
       waitForSettle: rt.settleOptions || false
     });
@@ -1003,6 +1004,7 @@ function healStep(params) {
   const opts = params || {};
   const adapter = opts.adapter;
   const geminiClient = opts.geminiClient;
+  const visionCapture = opts.visionCapture || null;
   const config = opts.config || {};
   const vars = opts.vars || {};
   const token = opts.token || null;
@@ -1024,18 +1026,39 @@ function healStep(params) {
     };
   }
 
+  let imageBase64 = null;
+  let imageMimeType = null;
+  if (
+    visionCapture &&
+    typeof visionCapture.captureScreenBase64 === "function" &&
+    visionCaptureModule.shouldUseVisionFallback(screenDump)
+  ) {
+    const cap = visionCapture.captureScreenBase64({ token: token });
+    if (cap && cap.ok && cap.base64) {
+      imageBase64 = cap.base64;
+      imageMimeType = cap.mimeType || "image/jpeg";
+    }
+  }
+
   const promptObj = prompts.buildHealStepPrompt({
     goal: opts.goal || "",
     failedStep: opts.failedStep,
     failureReason: opts.failureReason,
     screenDump: screenDump,
-    vars: vars
+    vars: vars,
+    demonstration: opts.demonstration || null,
+    aiGuidance: opts.aiGuidance || "",
+    remainingSteps: opts.remainingSteps || null,
+    healAttempt: opts.healAttempt,
+    maxHealAttempts: opts.maxHealAttempts
   });
 
   const apiRes = geminiClient.generateJson({
     systemInstruction: promptObj.systemInstruction,
     userPrompt: promptObj.userPrompt,
-    responseSchema: schemas.buildAgentStepResponseSchema(),
+    imageBase64: imageBase64,
+    imageMimeType: imageMimeType,
+    responseSchema: schemas.buildHealStepResponseSchema(),
     model: config.model,
     thinkingLevel: config.thinkingLevel,
     thinkingBudget: config.thinkingBudget,
@@ -1070,6 +1093,8 @@ function healStep(params) {
     ok: Boolean(execRes.ok),
     thought: agentOutput.thought,
     action: agentOutput.action,
+    replacesFailedStep: Boolean(agentOutput.replacesFailedStep),
+    continueHealing: Boolean(agentOutput.continueHealing),
     execResult: execRes
   };
 }
