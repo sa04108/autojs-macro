@@ -1671,8 +1671,8 @@ function createFloatingPanel(deps) {
     btnDemoDel.setTextSize(10);
     btnDemoDel.setSingleLine(true);
     btnDemoDel.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnDemoDel, COLORS.dangerText);
-    applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft, 8);
+    setTextColorSafe(btnDemoDel, "#FFFFFF");
+    applyBackgroundDrawable(btnDemoDel, COLORS.danger, 8);
     btnDemoDel.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
     btnDemoDel.setOnClickListener(function () {
       onDeleteDemo(demoId);
@@ -1854,8 +1854,8 @@ function createFloatingPanel(deps) {
     btnDelete.setTextSize(10);
     btnDelete.setSingleLine(true);
     btnDelete.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnDelete, COLORS.dangerText);
-    applyBackgroundDrawable(btnDelete, COLORS.dangerSoft, 8);
+    setTextColorSafe(btnDelete, "#FFFFFF");
+    applyBackgroundDrawable(btnDelete, COLORS.danger, 8);
     btnDelete.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
     btnDelete.setOnClickListener(function () {
       onDeleteMacro(macroId);

@@ -310,6 +310,12 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(src.includes('id="btnScanScreen" text="화면 분석" w="0" layout_weight="5"'), true);
   assert.equal(src.includes('id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1"'), true);
 
+  // Delete buttons must use opaque COLORS.danger instead of semi-transparent COLORS.dangerSoft
+  assert.equal(src.includes("applyBackgroundDrawable(btnDemoDel, COLORS.danger, 8)"), true);
+  assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.danger, 8)"), true);
+  assert.equal(src.includes("applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft"), false);
+  assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.dangerSoft"), false);
+
   assert.equal(formatDumpSummary(null), "화면 분석 결과가 없습니다.");
 });
 
