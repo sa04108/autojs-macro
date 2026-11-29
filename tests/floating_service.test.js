@@ -621,6 +621,8 @@ test("floating_service shows inline feedback on empty command, runs linked demo 
       tabMacro: mkView("tabMacro"),
       tabAnalysis: mkView("tabAnalysis"),
       tabContentAi: mkView("tabContentAi"),
+      aiContentScroll: mkView("aiContentScroll"),
+      aiContentInner: mkView("aiContentInner"),
       tvAiGuide: mkView("tvAiGuide"),
       linkedDemoBar: mkView("linkedDemoBar"),
       tvLinkedDemoLabel: mkView("tvLinkedDemoLabel"),
@@ -638,12 +640,14 @@ test("floating_service shows inline feedback on empty command, runs linked demo 
       macroListScroll: mkView("macroListScroll"),
       macroListBox: mkView("macroListBox"),
       tabContentAnalysis: mkView("tabContentAnalysis"),
-      btnScanScreen: mkView("btnScanScreen"),
+      analysisSubBar: mkView("analysisSubBar"),
       btnToggleLogs: mkView("btnToggleLogs"),
+      btnTestSubTab: mkView("btnTestSubTab"),
       btnCopyOutput: mkView("btnCopyOutput"),
       tvAnalysisMeta: mkView("tvAnalysisMeta"),
       analysisScroll: mkView("analysisScroll"),
       analysisOutput: mkView("analysisOutput"),
+      btnScanScreen: mkView("btnScanScreen"),
       exitConfirmOverlay: mkView("exitConfirmOverlay"),
       exitConfirmCard: mkView("exitConfirmCard"),
       tvExitConfirmTitle: mkView("tvExitConfirmTitle"),
@@ -784,11 +788,9 @@ test("floating_service shows inline feedback on empty command, runs linked demo 
     assert.equal(geminiPrompts[0].includes("식권 정산 녹화"), true);
     assert.equal(geminiPrompts[0].includes("[Reference Demonstration]"), true);
 
-    // 3. Compile recorded demo into reusable hybrid macro with ai_step
-    aiCallMode = "hybrid";
-    controller.compileDemoToHybridMacro("demo_meal_saved");
-    assert.equal(textMap.resultTitle, "AI 간섭 매크로 생성 완료");
-    assert.equal(textMap.tabMacro.includes("매크로 ("), true);
+    // 3. Hybrid macro builder should be removed
+    assert.equal(controller.compileDemoToHybridMacro, undefined);
+    assert.equal(BROADCAST_EVENTS.COMPILE_HYBRID_MACRO, undefined);
   } finally {
     if (prevFloaty) {
       Object.defineProperty(globalThis, "floaty", prevFloaty);

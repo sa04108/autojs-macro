@@ -141,6 +141,8 @@ test("computeResponsiveOverlayLayout adapts HUD, panel, and scroll heights safel
   assert.equal(portrait.isLandscape, false);
   assert.equal(portrait.panelWidthDp, 320);
   assert.equal(portrait.hudWidthDp, 328);
+  assert.equal(portrait.panelWindowHeightDp, 400);
+  assert.equal(portrait.compactPanelMode, false);
   assert.equal(portrait.runningLogScrollHeightDp, 160);
   assert.equal(portrait.cmdInputMinHeightDp, 66);
 
@@ -149,12 +151,23 @@ test("computeResponsiveOverlayLayout adapts HUD, panel, and scroll heights safel
   assert.equal(landscape.isLandscape, true);
   assert.equal(landscape.panelWidthDp, 360);
   assert.equal(landscape.hudWidthDp, 420);
+  assert.equal(landscape.panelWindowHeightDp, 180);
+  assert.equal(landscape.compactPanelMode, true);
   assert.equal(landscape.cmdInputMinHeightDp, 44);
   assert.ok(52 + 49 + landscape.runningLogScrollHeightDp <= landscape.usableHdp);
+
+  // Pixel landscape 2400x1080 @ 2.625x (~914x411dp)
+  const pixelLand = computeResponsiveOverlayLayout(2400, 1080, 2.625, { top: 84, bottom: 24, left: 24, right: 24 });
+  assert.equal(pixelLand.isLandscape, true);
+  assert.equal(pixelLand.panelWindowHeightDp, 205);
+  assert.equal(pixelLand.compactPanelMode, true);
+  assert.ok(pixelLand.panelWindowHeightDp <= Math.floor(pixelLand.screenHdp / 2));
 
   // Very short landscape 1600x720 @ 3x (533x240dp)
   const shortLand = computeResponsiveOverlayLayout(1600, 720, 3, { top: 84, bottom: 36, left: 24, right: 24 });
   assert.equal(shortLand.isLandscape, true);
+  assert.equal(shortLand.panelWindowHeightDp, 120);
+  assert.equal(shortLand.compactPanelMode, true);
   assert.ok(shortLand.runningLogScrollHeightDp >= 72);
   assert.ok(52 + 49 + shortLand.runningLogScrollHeightDp <= shortLand.usableHdp);
 });

@@ -109,6 +109,8 @@ function makeMockPanelRuntime() {
       tabMacro: makeView("tabMacro", 280, 84),
       tabAnalysis: makeView("tabAnalysis", 280, 84),
       tabContentAi: makeView("tabContentAi", 900, 500),
+      aiContentScroll: makeView("aiContentScroll", 900, 480),
+      aiContentInner: makeView("aiContentInner", 900, 480),
       tvAiGuide: makeView("tvAiGuide", 800, 30),
       linkedDemoBar: makeView("linkedDemoBar", 800, 84),
       tvLinkedDemoLabel: makeView("tvLinkedDemoLabel", 700, 40),
@@ -126,12 +128,14 @@ function makeMockPanelRuntime() {
       macroListScroll: makeView("macroListScroll", 800, 400),
       macroListBox: makeView("macroListBox", 800, 400),
       tabContentAnalysis: makeView("tabContentAnalysis", 900, 500),
-      btnScanScreen: makeView("btnScanScreen", 320, 102),
+      analysisSubBar: makeView("analysisSubBar", 800, 102),
       btnToggleLogs: makeView("btnToggleLogs", 260, 102),
+      btnTestSubTab: makeView("btnTestSubTab", 260, 102),
       btnCopyOutput: makeView("btnCopyOutput", 180, 102),
       tvAnalysisMeta: makeView("tvAnalysisMeta", 800, 40),
       analysisScroll: makeView("analysisScroll", 800, 360),
       analysisOutput: makeView("analysisOutput", 800, 360),
+      btnScanScreen: makeView("btnScanScreen", 800, 108),
       exitConfirmOverlay: makeView("exitConfirmOverlay", 960, 900),
       exitConfirmCard: makeView("exitConfirmCard", 780, 400),
       tvExitConfirmTitle: makeView("tvExitConfirmTitle", 600, 60),
@@ -268,9 +272,13 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="btnConfirmExit"',
     'id="btnRefreshMacros"',
     'id="btnStopRunning"',
-    'id="btnScanScreen"',
     'id="btnToggleLogs"',
-    'id="btnCopyOutput"'
+    'id="btnTestSubTab"',
+    'id="btnCopyOutput"',
+    'id="btnScanScreen"',
+    'id="aiContentScroll"',
+    'id="aiContentInner"',
+    'id="analysisSubBar"'
   ]) {
     assert.equal(src.includes(id), true, `missing ${id}`);
   }
@@ -286,7 +294,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     true
   );
 
-  // Header close button & legacy jargon must NOT exist
+  // Header close button, hybrid macro builder, & legacy jargon must NOT exist
   for (const forbidden of [
     "btnCloseService",
     "Phase 3 연동",
@@ -294,7 +302,9 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     "btnQuickDump",
     "btnDumpDetail",
     "btnStopMini",
-    "덤프"
+    "덤프",
+    "AI 매크로 만들기",
+    "btnBuildAiMacro"
   ]) {
     assert.equal(src.includes(forbidden), false, `unexpected legacy string: ${forbidden}`);
   }
@@ -305,10 +315,22 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(otaSrc.includes("플로팅"), false);
   assert.equal(mainSrc.includes("플로팅"), false);
 
-  // Weighted horizontal buttons use w="0" and singleLine="true"
+  // Log/Test tab layout invariants & ordering
   assert.equal(src.includes('id="tabAi" text="AI 명령" w="0" layout_weight="1"'), true);
-  assert.equal(src.includes('id="btnScanScreen" text="화면 분석" w="0" layout_weight="5"'), true);
+  assert.equal(src.includes('id="tabAnalysis" text="로그" w="0" layout_weight="1"'), true);
+  assert.equal(src.includes('id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4"'), true);
+  assert.equal(src.includes('id="btnTestSubTab" text="테스트" w="0" layout_weight="4"'), true);
+  assert.equal(src.includes('id="btnCopyOutput" text="복사" w="0" layout_weight="3"'), true);
+  assert.equal(src.includes('id="btnScanScreen" text="화면 분석" visibility="gone"'), true);
   assert.equal(src.includes('id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1"'), true);
+
+  const logsBtnIdx = src.indexOf('id="btnToggleLogs"');
+  const testBtnIdx = src.indexOf('id="btnTestSubTab"');
+  const copyBtnIdx = src.indexOf('id="btnCopyOutput"');
+  const analysisScrollIdx = src.indexOf('id="analysisScroll"');
+  const scanBtnIdx = src.indexOf('id="btnScanScreen"');
+  assert.ok(logsBtnIdx > 0 && testBtnIdx > logsBtnIdx && copyBtnIdx > testBtnIdx);
+  assert.ok(analysisScrollIdx > 0 && scanBtnIdx > analysisScrollIdx);
 
   // Delete buttons must use opaque COLORS.danger instead of semi-transparent COLORS.dangerSoft
   assert.equal(src.includes("applyBackgroundDrawable(btnDemoDel, COLORS.danger, 8)"), true);
@@ -874,6 +896,90 @@ test("floating_panel supports empty-input inline feedback, linked demo banner, a
     panel.setDemos([]);
     assert.equal(panel.getState().selectedDemoId, "");
     assert.equal(mock.visibilityMap.linkedDemoBar, 8);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel log/test sub-tabs, half-screen panel height cap, and landscape compact chrome", () => {
+  const mock = makeMockPanelRuntime();
+  let screen = { width: 1080, height: 2400 };
+  let dumpCalls = 0;
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 9000,
+      getScreenMetrics: () => screen,
+      getDensity: () => 3
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      onDump: () => {
+        dumpCalls += 1;
+      }
+    });
+
+    panel.show();
+    panel.setMode("panel");
+
+    // Portrait 1080x2400 @ 3x: panel height capped at 400dp (1200px = screenH / 2), all tabs stretch
+    assert.equal(panel.getState().panelWindowHeightDp, 400);
+    assert.equal(panel.getState().compactPanelMode, false);
+    assert.equal(mock.layoutParamsMap.panelContainer.height, 1200);
+    assert.equal(mock.layoutParamsMap.tabContentAi.weight, 1);
+    assert.equal(mock.layoutParamsMap.tabContentMacro.weight, 1);
+    assert.equal(mock.layoutParamsMap.tabContentAnalysis.weight, 1);
+    assert.equal(mock.layoutParamsMap.aiContentScroll.weight, 1);
+    assert.equal(mock.layoutParamsMap.macroListScroll.weight, 1);
+    assert.equal(mock.layoutParamsMap.analysisScroll.weight, 1);
+
+    // Log tab defaults to "log" sub-view -> btnScanScreen hidden
+    panel.setTab("log");
+    assert.equal(panel.getState().tab, "analysis");
+    assert.equal(panel.getState().analysisSubView, "log");
+    assert.equal(mock.visibilityMap.btnScanScreen, 8);
+
+    // Clicking 테스트 button reveals btnScanScreen without triggering onDump immediately
+    mock.clickHandlers.btnTestSubTab();
+    assert.equal(panel.getState().analysisSubView, "analysis");
+    assert.equal(mock.visibilityMap.btnScanScreen, 0);
+    assert.equal(dumpCalls, 0);
+
+    // Clicking bottom 화면 분석 button runs onDump
+    mock.clickHandlers.btnScanScreen();
+    assert.equal(dumpCalls, 1);
+
+    // Switching back to 실행 기록 hides btnScanScreen again
+    mock.clickHandlers.btnToggleLogs();
+    assert.equal(panel.getState().analysisSubView, "log");
+    assert.equal(mock.visibilityMap.btnScanScreen, 8);
+
+    // Rotate to Landscape 2400x1080 @ 3x -> panel height capped at 180dp (540px = screenH / 2), compact chrome ON
+    screen = { width: 2400, height: 1080 };
+    panel.handleConfigurationChange();
+    assert.equal(panel.getState().panelWindowHeightDp, 180);
+    assert.equal(panel.getState().compactPanelMode, true);
+    assert.equal(mock.layoutParamsMap.panelContainer.height, 540);
+    assert.equal(mock.visibilityMap.contextStrip, 8);
+    assert.equal(mock.visibilityMap.tvAnalysisMeta, 8);
+    assert.equal(mock.layoutParamsMap.panelHeader.height, 96);
+    assert.equal(mock.layoutParamsMap.tabBar.height, 78);
+
+    // Fullscreen restores normal chrome visibility & MATCH_PARENT, exiting fullscreen restores compact height
+    mock.clickHandlers.btnToggleFullscreen();
+    assert.equal(panel.getState().fullscreen, true);
+    assert.equal(mock.layoutParamsMap.panelContainer.height, -1);
+    assert.equal(mock.visibilityMap.contextStrip, 0);
+    assert.equal(mock.visibilityMap.tvAnalysisMeta, 0);
+
+    mock.clickHandlers.btnToggleFullscreen();
+    assert.equal(panel.getState().fullscreen, false);
+    assert.equal(mock.layoutParamsMap.panelContainer.height, 540);
+    assert.equal(mock.visibilityMap.contextStrip, 8);
+    assert.equal(mock.visibilityMap.tvAnalysisMeta, 8);
 
     panel.destroy();
   } finally {

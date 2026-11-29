@@ -301,8 +301,14 @@ function computeResponsiveOverlayLayout(screenW, screenH, density, insets) {
     : Math.min(328, Math.max(240, Math.floor(usableWdp) - 24));
 
   const runningLogScrollHeightDp = Math.max(72, Math.min(160, Math.floor(usableHdp - 110)));
-  const macroScrollHeightDp = Math.max(68, Math.min(200, Math.floor(usableHdp - 170)));
-  const analysisScrollHeightDp = Math.max(68, Math.min(152, Math.floor(usableHdp - 200)));
+  const halfScreenHdp = Math.floor(screenHdp / 2);
+  const maxSafePanelHdp = Math.max(120, Math.floor(usableHdp - 12));
+  const panelWindowHeightDp = Math.max(120, Math.min(halfScreenHdp, maxSafePanelHdp));
+  const compactPanelMode = panelWindowHeightDp <= 230;
+  const chromeHdp = compactPanelMode ? 60 : 114;
+  const bodyHdp = Math.max(60, panelWindowHeightDp - chromeHdp);
+  const macroScrollHeightDp = Math.max(48, bodyHdp - (compactPanelMode ? 36 : 56));
+  const analysisScrollHeightDp = Math.max(32, bodyHdp - (compactPanelMode ? 44 : 86));
   const cmdInputMinHeightDp = isLandscape && usableHdp < 340 ? 44 : 66;
 
   return {
@@ -313,6 +319,8 @@ function computeResponsiveOverlayLayout(screenW, screenH, density, insets) {
     usableHdp: Math.round(usableHdp),
     panelWidthDp: panelWidthDp,
     hudWidthDp: hudWidthDp,
+    panelWindowHeightDp: panelWindowHeightDp,
+    compactPanelMode: compactPanelMode,
     runningLogScrollHeightDp: runningLogScrollHeightDp,
     macroScrollHeightDp: macroScrollHeightDp,
     analysisScrollHeightDp: analysisScrollHeightDp,

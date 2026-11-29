@@ -68,7 +68,6 @@ const BROADCAST_EVENTS = {
   RUN_MACRO: "autojs_macro:task:run_macro",
   START_DEMO_RECORD: "autojs_macro:demo:start",
   STOP_DEMO_RECORD: "autojs_macro:demo:stop",
-  COMPILE_HYBRID_MACRO: "autojs_macro:demo:compile_hybrid",
   RELOAD_CONFIG: "autojs_macro:config:reload",
   PING: "autojs_macro:service:ping",
   PONG: "autojs_macro:service:pong"
@@ -1253,175 +1252,6 @@ function createFloatingServiceController(adapter, deps) {
     return startDemoRecording();
   }
 
-  function compileDemoToHybridMacro(demoId, compileOpts) {
-    const opts = compileOpts && typeof compileOpts === "object" ? compileOpts : {};
-    const idStr = String(demoId || "").trim();
-    if (!idStr) {
-      adapter.toast("변환할 직접 녹화 ID가 없습니다.");
-      return null;
-    }
-
-    let demo = null;
-    try {
-      demo = demoRepo.get(idStr);
-    } catch (err) {
-      demo = null;
-    }
-    if (!demo) {
-      adapter.toast("직접 녹화 기록을 찾을 수 없습니다.");
-      return null;
-    }
-
-    if (!settingsStore.hasApiKey() && typeof injected.createGeminiClient !== "function") {
-      adapter.toast("먼저 메인 설정에서 Gemini API 키를 저장해 주세요.");
-      refreshPanelContext();
-      if (panel && typeof panel.showResult === "function") {
-        panel.showResult({
-          type: "error",
-          title: "API 키 필요",
-          subtitle: "AI 간섭 매크로 생성을 위해 Gemini API 키를 저장해 주세요",
-          autoDismissMs: 0
-        });
-      }
-      return null;
-    }
-
-    return runInWorker("AI 간섭 매크로 생성", function (token) {
-      token.throwIfCancelled();
-      currentConfig = settingsStore.getConfig();
-
-      let macroName = typeof opts.name === "string" ? opts.name.trim() : "";
-      let guidance = typeof opts.guidance === "string" ? opts.guidance.trim() : "";
-
-      if (
-        !guidance &&
-        sharedDemoDialog &&
-        typeof sharedDemoDialog.requestUserInput === "function"
-      ) {
-        const inputRes = sharedDemoDialog.requestUserInput({
-          title: "AI 간섭 매크로 만들기",
-          promptMessage:
-            "녹화된 고정 이동은 0-토큰으로 두고, 어느 지점에서 AI가 판단/계산/변형해야 하는지 지침을 입력해 주세요.",
-          positiveText: "매크로 생성",
-          negativeText: "취소",
-          useFormDialog: true,
-          fields: [
-            {
-              name: "name",
-              label: "매크로 이름",
-              default: `${demo.title || "녹화"} (AI)`
-            },
-            {
-              name: "guidance",
-              label: "AI 간섭 지침 (어디서 무엇을 판단/변경할지)",
-              hint: "예: 금액 입력 화면에서 잔액을 읽어 5만원 균등 정산 금액을 계산해 입력해줘",
-              default: demo.userNote || "",
-              multiline: true,
-              minLines: 3,
-              maxLines: 6
-            }
-          ],
-          token: token
-        });
-        if (!inputRes || !inputRes.submitted) {
-          if (panel && typeof panel.showResult === "function") {
-            panel.showResult({
-              type: "cancelled",
-              title: "생성이 취소되었습니다",
-              subtitle: "잠시 후 대기 탭으로 돌아갑니다",
-              autoDismissMs: 2000
-            });
-          }
-          return { statusHandled: true };
-        }
-        const vals = inputRes.values || {};
-        macroName = typeof vals.name === "string" ? vals.name.trim() : macroName;
-        guidance = typeof vals.guidance === "string" ? vals.guidance.trim() : guidance;
-      }
-
-      if (!guidance) {
-        guidance = demo.userNote || buildDefaultGoalFromDemo(demo);
-      }
-
-      if (panel && typeof panel.updateProgress === "function") {
-        panel.updateProgress({
-          title: "AI 간섭 매크로 생성 중",
-          subtitle: `"${demo.title || demo.id}" 기록을 하이브리드 매크로로 변환하고 있습니다`,
-          dotState: "running"
-        });
-      }
-      if (panel && typeof panel.appendLog === "function") {
-        panel.appendLog(`[AI 매크로 변환] "${demo.title || demo.id}" · 지침: ${guidance.slice(0, 50)}`);
-      }
-
-      const client =
-        typeof injected.createGeminiClient === "function"
-          ? injected.createGeminiClient(currentConfig)
-          : geminiClientModule.createGeminiClient({
-              adapter: adapter,
-              getApiKey: function () {
-                return settingsStore.getApiKey();
-              },
-              model: currentConfig.model,
-              thinkingLevel: currentConfig.thinkingLevel,
-              thinkingBudget: currentConfig.thinkingBudget,
-              timeoutMs: currentConfig.httpTimeoutMs
-            });
-
-      const promptObj = promptsModule.buildHybridMacroPrompt({
-        demonstration: demo,
-        guidance: guidance,
-        macroName: macroName
-      });
-
-      const aiRes = client.generateJson({
-        systemInstruction: promptObj.systemInstruction,
-        userPrompt: promptObj.userPrompt,
-        responseSchema: schemasModule.buildHybridMacroResponseSchema(),
-        model: currentConfig.model,
-        thinkingLevel: currentConfig.thinkingLevel,
-        thinkingBudget: currentConfig.thinkingBudget,
-        token: token
-      });
-
-      const compiled = macroCompilerModule.compileHybridMacroFromAiOutput({
-        aiData: aiRes && aiRes.data ? aiRes.data : {},
-        demonstration: demo,
-        guidance: guidance,
-        name: macroName,
-        now: adapter.now()
-      });
-
-      macroRepo.save(compiled);
-      const aiStepCount = macroCompilerModule.countAiSteps(compiled);
-
-      if (panel && typeof panel.setMacros === "function") {
-        panel.setMacros(macroRepo.list());
-      }
-      if (panel && typeof panel.appendLog === "function") {
-        panel.appendLog(
-          `[AI 매크로 저장] "${compiled.name}" (${compiled.steps.length}단계 · AI 간섭 ${aiStepCount}곳)`
-        );
-      }
-
-      logger.info("hybrid_macro_compiled", {
-        demoId: demo.id,
-        macroId: compiled.id,
-        steps: compiled.steps.length,
-        aiSteps: aiStepCount
-      });
-
-      adapter.toast(`AI 간섭 매크로 저장 완료: "${compiled.name}"`);
-      return {
-        statusHandled: false,
-        title: "AI 간섭 매크로 생성 완료",
-        subtitle: `${compiled.name} (${compiled.steps.length}단계 · AI 간섭 ${aiStepCount}곳)`,
-        actionTab: "macro",
-        actionLabel: "매크로"
-      };
-    });
-  }
-
   function shutdownService() {
     if (demoRecorder.isRecording()) {
       demoRecorder.stop();
@@ -1466,9 +1296,6 @@ function createFloatingServiceController(adapter, deps) {
       },
       onToggleRecord: function () {
         toggleDemoRecording();
-      },
-      onCompileDemoWithAi: function (demoId) {
-        compileDemoToHybridMacro(demoId);
       },
       onDeleteDemo: function (demoId) {
         if (!demoId) {
@@ -1578,11 +1405,6 @@ function createFloatingServiceController(adapter, deps) {
       stopDemoRecording(payload || {});
     });
 
-    adapter.broadcastOn(BROADCAST_EVENTS.COMPILE_HYBRID_MACRO, function (payload) {
-      const data = payload || {};
-      compileDemoToHybridMacro(data.demoId, data);
-    });
-
     adapter.broadcastOn(BROADCAST_EVENTS.RELOAD_CONFIG, function () {
       refreshPanelContext();
       logger.info("config_reloaded", {
@@ -1615,7 +1437,6 @@ function createFloatingServiceController(adapter, deps) {
     startDemoRecording: startDemoRecording,
     stopDemoRecording: stopDemoRecording,
     toggleDemoRecording: toggleDemoRecording,
-    compileDemoToHybridMacro: compileDemoToHybridMacro,
     getDemoRepo: function () {
       return demoRepo;
     },
