@@ -170,9 +170,12 @@ function createFloatingPanel(deps) {
   let currentTab = "ai";
   let analysisSubView = "analysis"; // "analysis" | "log"
   let isVisible = false;
+  let preferredFullscreen = false;
   let isFullscreen = false;
   let exitConfirmVisible = false;
   let panelBaseWidthDp = 320;
+  let hudBaseWidthDp = 304;
+  let layoutPassSeq = 0;
   let lastStatus = "대기 중";
   let lastStatusState = "idle";
   let dockEdge = options.initialDockEdge === "right" ? "right" : "left";
@@ -295,47 +298,163 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function createGradientDrawable(bgHex, cornerDpOrRadii, strokeDp, strokeHex) {
+    if (
+      typeof android === "undefined" ||
+      !android.graphics ||
+      !android.graphics.drawable ||
+      !android.graphics.drawable.GradientDrawable
+    ) {
+      return null;
+    }
+    const drawable = new android.graphics.drawable.GradientDrawable();
+    const bgInt = parseColorInt(bgHex);
+    if (bgInt !== null) {
+      drawable.setColor(bgInt);
+    }
+
+    if (Array.isArray(cornerDpOrRadii) && cornerDpOrRadii.length === 8) {
+      if (typeof java !== "undefined" && java.lang && java.lang.reflect && java.lang.Float) {
+        const arr = java.lang.reflect.Array.newInstance(java.lang.Float.TYPE, 8);
+        for (let i = 0; i < 8; i += 1) {
+          arr[i] = dpToPx(cornerDpOrRadii[i]);
+        }
+        drawable.setCornerRadii(arr);
+      }
+    } else if (typeof cornerDpOrRadii === "number") {
+      drawable.setCornerRadius(dpToPx(cornerDpOrRadii));
+    }
+
+    if (strokeDp && strokeHex) {
+      const strokeInt = parseColorInt(strokeHex);
+      if (strokeInt !== null) {
+        drawable.setStroke(Math.max(1, dpToPx(strokeDp)), strokeInt);
+      }
+    }
+    return drawable;
+  }
+
   function applyBackgroundDrawable(view, bgHex, cornerDpOrRadii, strokeDp, strokeHex) {
     if (!view || typeof view.setBackground !== "function") {
       return;
     }
     try {
-      if (
-        typeof android === "undefined" ||
-        !android.graphics ||
-        !android.graphics.drawable ||
-        !android.graphics.drawable.GradientDrawable
-      ) {
-        return;
+      const drawable = createGradientDrawable(bgHex, cornerDpOrRadii, strokeDp, strokeHex);
+      if (drawable) {
+        view.setBackground(drawable);
       }
-      const drawable = new android.graphics.drawable.GradientDrawable();
-      const bgInt = parseColorInt(bgHex);
-      if (bgInt !== null) {
-        drawable.setColor(bgInt);
-      }
-
-      if (Array.isArray(cornerDpOrRadii) && cornerDpOrRadii.length === 8) {
-        if (typeof java !== "undefined" && java.lang && java.lang.reflect && java.lang.Float) {
-          const arr = java.lang.reflect.Array.newInstance(java.lang.Float.TYPE, 8);
-          for (let i = 0; i < 8; i += 1) {
-            arr[i] = dpToPx(cornerDpOrRadii[i]);
-          }
-          drawable.setCornerRadii(arr);
-        }
-      } else if (typeof cornerDpOrRadii === "number") {
-        drawable.setCornerRadius(dpToPx(cornerDpOrRadii));
-      }
-
-      if (strokeDp && strokeHex) {
-        const strokeInt = parseColorInt(strokeHex);
-        if (strokeInt !== null) {
-          drawable.setStroke(Math.max(1, dpToPx(strokeDp)), strokeInt);
-        }
-      }
-
-      view.setBackground(drawable);
     } catch (err) {
       // Ignore drawable styling failure in mocks or restricted skins
+    }
+  }
+
+  function applyFullscreenIconButton(view, isExitIcon) {
+    if (!view) {
+      return;
+    }
+    try {
+      if (typeof view.setContentDescription === "function") {
+        view.setContentDescription(isExitIcon ? "기본 크기로 복원" : "전체화면 보기");
+      }
+    } catch (err) {
+      // Ignore content description failure
+    }
+
+    try {
+      if (
+        typeof android !== "undefined" &&
+        android.graphics &&
+        android.graphics.Bitmap &&
+        android.graphics.Canvas &&
+        android.graphics.Paint &&
+        android.graphics.drawable &&
+        android.graphics.drawable.BitmapDrawable &&
+        android.graphics.drawable.LayerDrawable &&
+        typeof context !== "undefined" &&
+        context &&
+        typeof context.getResources === "function" &&
+        typeof view.setBackground === "function"
+      ) {
+        const bgDrawable = createGradientDrawable(COLORS.elevatedStrong, 8);
+        const wPx = Math.max(24, dpToPx(36));
+        const hPx = Math.max(24, dpToPx(34));
+        const bmp = android.graphics.Bitmap.createBitmap(
+          wPx,
+          hPx,
+          android.graphics.Bitmap.Config.ARGB_8888
+        );
+        const canvas = new android.graphics.Canvas(bmp);
+        const paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        const iconColor = parseColorInt("#E5E7EB");
+        if (iconColor !== null) {
+          paint.setColor(iconColor);
+        }
+        paint.setStyle(android.graphics.Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(2, dpToPx(1.8)));
+        paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+
+        const iconSize = dpToPx(14);
+        const left = (wPx - iconSize) / 2;
+        const top = (hPx - iconSize) / 2;
+        const right = left + iconSize;
+        const bottom = top + iconSize;
+
+        if (isExitIcon) {
+          const cx = wPx / 2;
+          const cy = hPx / 2;
+          const gap = dpToPx(1.8);
+          const x1 = cx - gap;
+          const x2 = cx + gap;
+          const y1 = cy - gap;
+          const y2 = cy + gap;
+          // Four inward-facing corner brackets matching 14dp outer bounds
+          canvas.drawLine(left, y1, x1, y1, paint);
+          canvas.drawLine(x1, y1, x1, top, paint);
+          canvas.drawLine(right, y1, x2, y1, paint);
+          canvas.drawLine(x2, y1, x2, top, paint);
+          canvas.drawLine(left, y2, x1, y2, paint);
+          canvas.drawLine(x1, y2, x1, bottom, paint);
+          canvas.drawLine(right, y2, x2, y2, paint);
+          canvas.drawLine(x2, y2, x2, bottom, paint);
+        } else {
+          const arm = dpToPx(4.5);
+          // Four outward-facing corner brackets
+          canvas.drawLine(left, top + arm, left, top, paint);
+          canvas.drawLine(left, top, left + arm, top, paint);
+          canvas.drawLine(right - arm, top, right, top, paint);
+          canvas.drawLine(right, top, right, top + arm, paint);
+          canvas.drawLine(left, bottom - arm, left, bottom, paint);
+          canvas.drawLine(left, bottom, left + arm, bottom, paint);
+          canvas.drawLine(right - arm, bottom, right, bottom, paint);
+          canvas.drawLine(right, bottom, right, bottom - arm, paint);
+        }
+
+        const iconDrawable = new android.graphics.drawable.BitmapDrawable(
+          context.getResources(),
+          bmp
+        );
+        if (bgDrawable) {
+          view.setBackground(new android.graphics.drawable.LayerDrawable([bgDrawable, iconDrawable]));
+        } else {
+          view.setBackground(iconDrawable);
+        }
+        if (typeof view.setText === "function") {
+          view.setText("");
+        }
+        return;
+      }
+    } catch (err2) {
+      // Fallback to crisp text glyph below
+    }
+
+    applyBackgroundDrawable(view, COLORS.elevatedStrong, 8);
+    if (typeof view.setText === "function") {
+      try {
+        view.setText(isExitIcon ? "❐" : "⛶");
+      } catch (err3) {
+        // Ignore fallback text error
+      }
     }
   }
 
@@ -529,15 +648,53 @@ function createFloatingPanel(deps) {
     floatWin.setPosition(targetX, targetY);
   }
 
-  function placeWindowForCurrentMode() {
+  function requestLayoutSafe(view) {
+    if (!view || typeof view.requestLayout !== "function") {
+      return;
+    }
+    try {
+      view.requestLayout();
+    } catch (err) {
+      // Ignore requestLayout failure in mock environments
+    }
+  }
+
+  function schedulePostLayoutPlacement(expectedMode, expectedFullscreen) {
+    layoutPassSeq += 1;
+    const seq = layoutPassSeq;
+    if (!floatWin || !floatWin.rootBox || typeof floatWin.rootBox.post !== "function") {
+      return;
+    }
+    try {
+      floatWin.rootBox.post(function () {
+        if (
+          !floatWin ||
+          seq !== layoutPassSeq ||
+          currentMode !== expectedMode ||
+          isFullscreen !== expectedFullscreen ||
+          isFullscreen
+        ) {
+          return;
+        }
+        placeWindowForCurrentMode({ useExpectedSize: false });
+      });
+    } catch (err) {
+      // Ignore post error in mock environments
+    }
+  }
+
+  function placeWindowForCurrentMode(opts) {
     if (!floatWin || typeof floatWin.setPosition !== "function") {
       return;
     }
+    const useExpected = Boolean(opts && opts.useExpectedSize);
     const metrics = getScreenMetrics();
     const insets = getSafeInsets();
 
     if (currentMode === "dock") {
-      const dockSize = getViewSize(floatWin.viewDock, 62, 44);
+      const dockSize = useExpected
+        ? { w: dpToPx(62), h: dpToPx(44) }
+        : getViewSize(floatWin.viewDock, 62, 44);
       const pos = floatingDrag.computeDockPositionFromState(
         dockEdge,
         dockYRatio,
@@ -560,10 +717,17 @@ function createFloatingPanel(deps) {
         return;
       }
       const panelW = Math.min(dpToPx(panelBaseWidthDp), Math.max(dpToPx(240), metrics.width - dpToPx(24)));
-      const panelSize = getViewSize(floatWin.panelContainer || floatWin.viewPanel, panelBaseWidthDp, 340);
+      const maxCompactH = Math.max(dpToPx(260), metrics.height - insets.top - insets.bottom - dpToPx(16));
+      let targetW = panelW;
+      let targetH = Math.min(dpToPx(360), maxCompactH);
+      if (!useExpected) {
+        const panelSize = getViewSize(floatWin.panelContainer || floatWin.viewPanel, panelBaseWidthDp, 360);
+        targetW = Math.min(panelW, panelSize.w);
+        targetH = Math.min(panelSize.h, maxCompactH);
+      }
       const pos = floatingDrag.computePanelPosition(
-        Math.min(panelW, panelSize.w),
-        panelSize.h,
+        targetW,
+        targetH,
         metrics.width,
         metrics.height,
         insets,
@@ -574,7 +738,9 @@ function createFloatingPanel(deps) {
     }
 
     if (currentMode === "running") {
-      const hudSize = getViewSize(floatWin.viewRunning, 304, 52);
+      const hudSize = useExpected
+        ? { w: dpToPx(hudBaseWidthDp), h: dpToPx(52) }
+        : getViewSize(floatWin.viewRunning, hudBaseWidthDp, 52);
       const pos = floatingDrag.computeRunningHudPosition(
         hudSize.w,
         hudSize.h,
@@ -588,7 +754,9 @@ function createFloatingPanel(deps) {
     }
 
     if (currentMode === "result") {
-      const resSize = getViewSize(floatWin.viewResult, 304, 50);
+      const resSize = useExpected
+        ? { w: dpToPx(hudBaseWidthDp), h: dpToPx(50) }
+        : getViewSize(floatWin.viewResult, hudBaseWidthDp, 50);
       const pos = floatingDrag.computeRunningHudPosition(
         resSize.w,
         resSize.h,
@@ -625,23 +793,18 @@ function createFloatingPanel(deps) {
     }
   }
 
-  function applyFullscreenLayout(enabled) {
+  function applyFullscreenLayout(enabled, opts) {
     if (!floatWin) {
       return;
     }
+    const skipPlace = Boolean(opts && opts.skipPlace);
     const full = Boolean(enabled) && currentMode === "panel";
+    const wasFull = isFullscreen;
     isFullscreen = full;
 
     try {
-      if (floatWin.btnToggleFullscreen && typeof floatWin.btnToggleFullscreen.setText === "function") {
-        floatWin.btnToggleFullscreen.setText(full ? "⤡" : "⛶");
-      }
-      if (typeof floatWin.setSize === "function") {
-        if (full) {
-          floatWin.setSize(-1, -1);
-        } else {
-          floatWin.setSize(-2, -2);
-        }
+      if (floatWin.btnToggleFullscreen) {
+        applyFullscreenIconButton(floatWin.btnToggleFullscreen, full);
       }
 
       const MATCH_PARENT =
@@ -655,6 +818,7 @@ function createFloatingPanel(deps) {
 
       if (full) {
         const insets = getSafeInsets();
+        setLayoutDimsSafe(floatWin.rootBox, MATCH_PARENT, MATCH_PARENT);
         setLayoutDimsSafe(floatWin.panelContainer, MATCH_PARENT, MATCH_PARENT);
         setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, MATCH_PARENT);
         if (floatWin.viewPanel && typeof floatWin.viewPanel.setPadding === "function") {
@@ -668,10 +832,8 @@ function createFloatingPanel(deps) {
         setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, 0, 1);
-        if (typeof floatWin.setPosition === "function") {
-          floatWin.setPosition(0, 0);
-        }
       } else {
+        setLayoutDimsSafe(floatWin.rootBox, WRAP_CONTENT, WRAP_CONTENT);
         setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), WRAP_CONTENT);
         setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, WRAP_CONTENT);
         if (floatWin.viewPanel && typeof floatWin.viewPanel.setPadding === "function") {
@@ -685,8 +847,27 @@ function createFloatingPanel(deps) {
         setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, WRAP_CONTENT, 0);
         setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(200), 0);
         setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(152), 0);
-        if (currentMode === "panel") {
-          placeWindowForCurrentMode();
+      }
+
+      if (typeof floatWin.setSize === "function") {
+        if (full) {
+          floatWin.setSize(-1, -1);
+        } else {
+          floatWin.setSize(-2, -2);
+        }
+      }
+
+      requestLayoutSafe(floatWin.panelContainer);
+      requestLayoutSafe(floatWin.rootBox);
+
+      if (!skipPlace) {
+        if (full) {
+          if (typeof floatWin.setPosition === "function") {
+            floatWin.setPosition(0, 0);
+          }
+        } else if (currentMode === "panel") {
+          placeWindowForCurrentMode({ useExpectedSize: wasFull });
+          schedulePostLayoutPlacement("panel", false);
         }
       }
     } catch (err) {
@@ -695,16 +876,16 @@ function createFloatingPanel(deps) {
   }
 
   function setFullscreen(enabled) {
-    const nextFull = Boolean(enabled);
-    if (nextFull && currentMode !== "panel") {
+    preferredFullscreen = Boolean(enabled);
+    if (preferredFullscreen && currentMode !== "panel") {
       return;
     }
+    isFullscreen = preferredFullscreen && currentMode === "panel";
     if (!floatWin) {
-      isFullscreen = nextFull;
       return;
     }
     runUi(function () {
-      applyFullscreenLayout(nextFull);
+      applyFullscreenLayout(preferredFullscreen);
     });
   }
 
@@ -1330,7 +1511,7 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.viewPanel, COLORS.surface, 16, 1, COLORS.border);
     applyBackgroundDrawable(created.panelHeader, COLORS.elevated, [16, 16, 16, 16, 0, 0, 0, 0]);
     applyBackgroundDrawable(created.btnOpenSettings, COLORS.elevatedStrong, 8);
-    applyBackgroundDrawable(created.btnToggleFullscreen, COLORS.elevatedStrong, 8);
+    applyFullscreenIconButton(created.btnToggleFullscreen, isFullscreen);
     applyBackgroundDrawable(created.btnCollapsePanel, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.tabBar, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.cmdInput, COLORS.inset, 10, 1, COLORS.border);
@@ -1357,7 +1538,8 @@ function createFloatingPanel(deps) {
 
     const metrics = getScreenMetrics();
     panelBaseWidthDp = Math.min(320, Math.max(240, Math.round(metrics.width / getDensity()) - 24));
-    const hudWdp = Math.min(304, Math.max(240, Math.round(metrics.width / getDensity()) - 24));
+    hudBaseWidthDp = Math.min(304, Math.max(240, Math.round(metrics.width / getDensity()) - 24));
+    const hudWdp = hudBaseWidthDp;
 
     const xml =
       '<frame id="rootBox" w="auto" h="auto">' +
@@ -1371,9 +1553,9 @@ function createFloatingPanel(deps) {
       '        <text id="panelGrip" text="⋮⋮" textColor="#9CA3AF" textSize="13sp" marginRight="6"/>' +
       '        <text id="panelStatusDot" text="●" textColor="#22C55E" textSize="10sp" marginRight="6"/>' +
       '        <text id="panelTitle" text="AI 매크로" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
-      '        <text id="btnOpenSettings" text="⚙" w="36" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" marginRight="6"/>' +
-      '        <text id="btnToggleFullscreen" text="⛶" w="36" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="15sp" marginRight="6"/>' +
-      '        <text id="btnCollapsePanel" text="─" w="36" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="15sp" textStyle="bold"/>' +
+      '        <text id="btnOpenSettings" text="⚙" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" marginRight="6"/>' +
+      '        <text id="btnToggleFullscreen" text="⛶" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" marginRight="6"/>' +
+      '        <text id="btnCollapsePanel" text="─" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" textStyle="bold"/>' +
       "      </horizontal>" +
       '      <horizontal id="contextStrip" h="30" paddingLeft="12" paddingRight="12" gravity="center_vertical">' +
       '        <text id="tvTargetApp" text="대상: 확인 중" w="0" layout_weight="1" textColor="#D1D5DB" textSize="11sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
@@ -1417,7 +1599,7 @@ function createFloatingPanel(deps) {
       "      </vertical>" +
       "    </vertical>" +
       '    <frame id="exitConfirmOverlay" visibility="gone" w="*" h="*" bg="#B3000000" clickable="true" gravity="center" padding="20">' +
-      '      <vertical id="exitConfirmCard" w="260" padding="16" gravity="center_horizontal">' +
+      '      <vertical id="exitConfirmCard" w="260" layout_gravity="center" padding="16" gravity="center_horizontal">' +
       '        <text id="tvExitConfirmTitle" text="종료하시겠습니까?" textColor="#F9FAFB" textSize="14sp" textStyle="bold" gravity="center"/>' +
       '        <text id="tvExitConfirmSub" text="실행 중인 작업이 있다면 안전하게 중단됩니다." textColor="#9CA3AF" textSize="11sp" gravity="center" marginTop="6"/>' +
       '        <horizontal w="*" h="36" marginTop="14" gravity="center_vertical">' +
@@ -1562,6 +1744,7 @@ function createFloatingPanel(deps) {
     if (created.btnConfirmExit && typeof created.btnConfirmExit.on === "function") {
       created.btnConfirmExit.on("click", function () {
         setExitConfirmVisible(false);
+        preferredFullscreen = false;
         if (isFullscreen) {
           applyFullscreenLayout(false);
         }
@@ -1669,7 +1852,10 @@ function createFloatingPanel(deps) {
   function setMode(mode) {
     const nextMode = normalizeMode(mode);
     const prevMode = currentMode;
+    const wasFullscreen = isFullscreen;
+    const targetFullscreen = nextMode === "panel" && preferredFullscreen;
     currentMode = nextMode;
+    isFullscreen = targetFullscreen;
 
     if (nextMode !== "dock") {
       clearIdleDimTimer();
@@ -1683,7 +1869,6 @@ function createFloatingPanel(deps) {
     }
     if (nextMode !== "panel") {
       exitConfirmVisible = false;
-      isFullscreen = false;
     }
 
     if (!floatWin) {
@@ -1697,7 +1882,6 @@ function createFloatingPanel(deps) {
       try {
         if (prevMode === "panel" && nextMode !== "panel") {
           hideSoftKeyboard();
-          applyFullscreenLayout(false);
           setExitConfirmVisible(false);
         }
         if (typeof android !== "undefined" && android.view && android.view.View) {
@@ -1717,8 +1901,14 @@ function createFloatingPanel(deps) {
             floatWin.viewResult.setVisibility(nextMode === "result" ? VISIBLE : GONE);
           }
         }
+        applyFullscreenLayout(targetFullscreen, { skipPlace: true });
         applyFocusFlag(nextMode === "panel");
-        placeWindowForCurrentMode();
+        placeWindowForCurrentMode({
+          useExpectedSize: wasFullscreen || prevMode !== nextMode
+        });
+        if (!targetFullscreen) {
+          schedulePostLayoutPlacement(nextMode, false);
+        }
         if (nextMode === "dock") {
           scheduleIdleDim();
         } else if (nextMode === "running") {
@@ -1891,6 +2081,7 @@ function createFloatingPanel(deps) {
     clearIdleDimTimer();
     clearResultTimer();
     cancelSnapAnimation();
+    preferredFullscreen = false;
     isFullscreen = false;
     exitConfirmVisible = false;
     if (!floatWin) {
@@ -1937,6 +2128,7 @@ function createFloatingPanel(deps) {
         tab: currentTab,
         analysisSubView: analysisSubView,
         visible: isVisible,
+        preferredFullscreen: preferredFullscreen,
         fullscreen: isFullscreen,
         exitConfirmVisible: exitConfirmVisible,
         status: lastStatus,
