@@ -66,7 +66,18 @@ function readBoolProp(obj, name) {
       return false;
     }
   }
-  return Boolean(obj[name]);
+  if (obj[name] !== undefined) {
+    return Boolean(obj[name]);
+  }
+  const getterName = "is" + name.charAt(0).toUpperCase() + name.slice(1);
+  if (typeof obj[getterName] === "function") {
+    try {
+      return Boolean(obj[getterName]());
+    } catch (err2) {
+      return false;
+    }
+  }
+  return false;
 }
 
 function readParentNode(rawNode) {
@@ -82,6 +93,13 @@ function readParentNode(rawNode) {
   }
   if (rawNode.parent && typeof rawNode.parent === "object") {
     return rawNode.parent;
+  }
+  if (typeof rawNode.getParent === "function") {
+    try {
+      return rawNode.getParent();
+    } catch (err2) {
+      return null;
+    }
   }
   return null;
 }
@@ -136,6 +154,27 @@ function trySetTextRawNode(rawNode, text) {
       const res = rawNode.setText(text);
       return res !== false;
     } catch (err) {
+      // Fall through to ACTION_SET_TEXT
+    }
+  }
+  if (typeof rawNode.performAction === "function") {
+    try {
+      if (
+        typeof android !== "undefined" &&
+        android.os &&
+        android.os.Bundle &&
+        android.view &&
+        android.view.accessibility &&
+        android.view.accessibility.AccessibilityNodeInfo
+      ) {
+        const bundle = new android.os.Bundle();
+        bundle.putCharSequence(
+          android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+          String(text || "")
+        );
+        return Boolean(rawNode.performAction(ACCESSIBILITY_ACTIONS.ACTION_SET_TEXT, bundle));
+      }
+    } catch (err2) {
       return false;
     }
   }

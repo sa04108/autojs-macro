@@ -69,6 +69,17 @@ function formatDumpSummary(dumpResult) {
   lines.push("--- 주요 화면 요소 (최대 30개) ---");
 
   const nodes = Array.isArray(dumpResult.nodes) ? dumpResult.nodes : [];
+  if (nodes.length === 0) {
+    if (dumpResult.stats && dumpResult.stats.excludedWindows > 0) {
+      lines.push(
+        "※ 안내: 현재 활성 화면이 설정 앱 또는 시스템 UI로만 감지되어 제외되었습니다. 분석할 대상 앱을 화면에 띄운 상태에서 다시 눌러주세요."
+      );
+    } else {
+      lines.push(
+        "※ 안내: 화면 요소를 읽지 못했습니다. 대상 앱이 활성화되어 있는지 확인하거나, 접근성 서비스를 껐다가 다시 켜주세요."
+      );
+    }
+  }
   const limit = nodes.length > 30 ? 30 : nodes.length;
   for (let i = 0; i < limit; i += 1) {
     const n = nodes[i];
