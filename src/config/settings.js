@@ -31,6 +31,8 @@ const DEFAULT_MODEL_OPTIONS = [
 
 const DEFAULT_THINKING_LEVELS = ["", "low", "medium", "high", "xhigh"];
 const DEFAULT_UPDATE_CHANNELS = ["production", "development"];
+const DEFAULT_DOCK_EDGES = ["left", "right"];
+const MAX_RECENT_PROMPTS = 5;
 
 const DEFAULT_CONFIG = {
   model: "gemini-4-hydrogen",
@@ -39,6 +41,9 @@ const DEFAULT_CONFIG = {
   thinkingLevel: "",
   thinkingBudget: 0,
   updateChannel: "production",
+  floatingDockEdge: "left",
+  floatingDockYRatio: 0.22,
+  recentPrompts: [],
   piiMaskingEnabled: true,
   stopBeforePay: true,
   maxSteps: 25,
@@ -53,6 +58,15 @@ function cloneArray(arr) {
   return Array.isArray(arr) ? arr.slice() : [];
 }
 
+function clampDockYRatio(value) {
+  const num = Number(value);
+  if (isNaN(num) || !isFinite(num)) {
+    return DEFAULT_CONFIG.floatingDockYRatio;
+  }
+  const clamped = Math.max(0, Math.min(1, num));
+  return Math.round(clamped * 1000) / 1000;
+}
+
 function buildDefaultConfig() {
   return {
     model: DEFAULT_CONFIG.model,
@@ -61,6 +75,9 @@ function buildDefaultConfig() {
     thinkingLevel: DEFAULT_CONFIG.thinkingLevel,
     thinkingBudget: DEFAULT_CONFIG.thinkingBudget,
     updateChannel: DEFAULT_CONFIG.updateChannel,
+    floatingDockEdge: DEFAULT_CONFIG.floatingDockEdge,
+    floatingDockYRatio: DEFAULT_CONFIG.floatingDockYRatio,
+    recentPrompts: cloneArray(DEFAULT_CONFIG.recentPrompts),
     piiMaskingEnabled: DEFAULT_CONFIG.piiMaskingEnabled,
     stopBeforePay: DEFAULT_CONFIG.stopBeforePay,
     maxSteps: DEFAULT_CONFIG.maxSteps,
@@ -133,19 +150,29 @@ function createSettingsStore(adapter) {
         const storedValue = configStorage.get(key, config[key]);
         if (Array.isArray(config[key])) {
           const sanitized = sanitizeStringList(storedValue);
-          config[key] =
-            key === "availableModels" && sanitized.length === 0
-              ? DEFAULT_MODEL_OPTIONS.slice()
-              : sanitized;
+          if (key === "availableModels") {
+            config[key] = sanitized.length === 0 ? DEFAULT_MODEL_OPTIONS.slice() : sanitized;
+          } else if (key === "recentPrompts") {
+            config[key] = sanitized.slice(0, MAX_RECENT_PROMPTS);
+          } else {
+            config[key] = sanitized;
+          }
         } else if (typeof config[key] === "boolean") {
           config[key] = Boolean(storedValue);
         } else if (typeof config[key] === "number") {
           const parsed = Number(storedValue);
           if (!isNaN(parsed) && isFinite(parsed)) {
-            config[key] = parsed;
+            config[key] = key === "floatingDockYRatio" ? clampDockYRatio(parsed) : parsed;
           }
         } else if (typeof storedValue === "string") {
-          config[key] = storedValue;
+          if (key === "floatingDockEdge") {
+            const lowerEdge = storedValue.trim().toLowerCase();
+            if (DEFAULT_DOCK_EDGES.indexOf(lowerEdge) !== -1) {
+              config[key] = lowerEdge;
+            }
+          } else {
+            config[key] = storedValue;
+          }
         }
       }
     }
@@ -178,6 +205,8 @@ function createSettingsStore(adapter) {
         const list = sanitizeStringList(value);
         if (key === "availableModels" && list.length === 0) {
           configStorage.put(key, DEFAULT_MODEL_OPTIONS.slice());
+        } else if (key === "recentPrompts") {
+          configStorage.put(key, list.slice(0, MAX_RECENT_PROMPTS));
         } else {
           configStorage.put(key, list);
         }
@@ -185,8 +214,12 @@ function createSettingsStore(adapter) {
         configStorage.put(key, Boolean(value));
       } else if (typeof defaultVal === "number") {
         const num = Number(value);
-        if (!isNaN(num) && isFinite(num) && num >= 0) {
-          configStorage.put(key, Math.floor(num));
+        if (!isNaN(num) && isFinite(num)) {
+          if (key === "floatingDockYRatio") {
+            configStorage.put(key, clampDockYRatio(num));
+          } else if (num >= 0) {
+            configStorage.put(key, Math.floor(num));
+          }
         }
       } else if (typeof defaultVal === "string") {
         const str = String(value || "").trim();
@@ -199,6 +232,11 @@ function createSettingsStore(adapter) {
           const lowerChannel = str.toLowerCase();
           if (DEFAULT_UPDATE_CHANNELS.indexOf(lowerChannel) !== -1) {
             configStorage.put(key, lowerChannel);
+          }
+        } else if (key === "floatingDockEdge") {
+          const lowerEdge = str.toLowerCase();
+          if (DEFAULT_DOCK_EDGES.indexOf(lowerEdge) !== -1) {
+            configStorage.put(key, lowerEdge);
           }
         } else if (str) {
           configStorage.put(key, str);
@@ -232,6 +270,8 @@ module.exports = {
   DEFAULT_MODEL_OPTIONS: DEFAULT_MODEL_OPTIONS,
   DEFAULT_THINKING_LEVELS: DEFAULT_THINKING_LEVELS,
   DEFAULT_UPDATE_CHANNELS: DEFAULT_UPDATE_CHANNELS,
+  DEFAULT_DOCK_EDGES: DEFAULT_DOCK_EDGES,
+  MAX_RECENT_PROMPTS: MAX_RECENT_PROMPTS,
   DEFAULT_CONFIG: DEFAULT_CONFIG,
   createSettingsStore: createSettingsStore
 };

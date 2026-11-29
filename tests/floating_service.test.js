@@ -347,121 +347,147 @@ test("main.js preserves colored toggle button tint, theme contrast, w=0 weights,
   assert.equal(mainSource.includes("isFloatingServiceRunning"), true);
 });
 
-test("floating_panel.js supports drag handle, ellipsized status, compact dark buttons, and clamps dragged position", () => {
-  const panelSource = fs.readFileSync(
-    path.join(__dirname, "..", "src", "ui", "floating_panel.js"),
-    "utf8"
-  );
-  assert.equal(panelSource.includes('id="dragHandle"'), true);
-  assert.equal(panelSource.includes("setOnTouchListener"), true);
-  assert.equal(panelSource.includes('ellipsize="end"'), true);
-  assert.equal(panelSource.includes('minWidth="0"'), true);
-  assert.equal(panelSource.includes("Phase 3 연동"), false);
-  assert.equal(panelSource.includes('padding="4 2 4 2"'), false);
-
-  const { createFloatingPanel } = require("../src/ui/floating_panel");
+test("stopCurrentTask is a safe no-op when idle and transitions to cancelled result when task is active", () => {
   const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
-  const touchListeners = {};
-  const positions = [];
-  let statusTextVal = "";
+  const prevAndroid = Object.getOwnPropertyDescriptor(globalThis, "android");
+  const visibilityMap = {};
+  const textMap = {};
+  const clickHandlers = {};
+  let winClosed = false;
 
   try {
+    globalThis.android = {
+      view: { View: { VISIBLE: 0, INVISIBLE: 4, GONE: 8 } }
+    };
     function makeView(name) {
       return {
-        on: () => {},
-        setOnTouchListener: (fn) => {
-          touchListeners[name] = fn;
+        on: (evt, fn) => {
+          if (evt === "click") clickHandlers[name] = fn;
         },
-        setText: (txt) => {
-          if (name === "statusText") {
-            statusTextVal = txt;
-          }
+        setOnTouchListener: () => {},
+        setText: (t) => {
+          textMap[name] = String(t);
         },
+        text: () => textMap[name] || "",
         setTextColor: () => {},
-        setVisibility: () => {}
+        setBackground: () => {},
+        setAlpha: () => {},
+        setVisibility: (v) => {
+          visibilityMap[name] = v;
+        },
+        requestFocus: () => {},
+        getWidth: () => 200,
+        getHeight: () => 120
       };
     }
-
     globalThis.floaty = {
-      rawWindow: () => {
-        let curX = 24;
-        let curY = 180;
-        return {
-          dragHandle: makeView("dragHandle"),
-          statusText: makeView("statusText"),
-          statusDot: makeView("statusDot"),
-          rootBox: makeView("rootBox"),
-          expandedBox: makeView("expandedBox"),
-          btnExpand: makeView("btnExpand"),
-          btnQuickDump: makeView("btnQuickDump"),
-          btnStopMini: makeView("btnStopMini"),
-          btnDumpDetail: makeView("btnDumpDetail"),
-          btnMinimize: makeView("btnMinimize"),
-          btnRunCmd: makeView("btnRunCmd"),
-          cmdInput: { text: () => "" },
-          dumpOutput: makeView("dumpOutput"),
-          getX: () => curX,
-          getY: () => curY,
-          setPosition: (nx, ny) => {
-            curX = nx;
-            curY = ny;
-            positions.push([nx, ny]);
-          },
-          close: () => {}
-        };
-      }
+      rawWindow: () => ({
+        rootBox: makeView("rootBox"),
+        viewDock: makeView("viewDock"),
+        dockDot: makeView("dockDot"),
+        dockLabel: makeView("dockLabel"),
+        viewPanel: makeView("viewPanel"),
+        panelHeader: makeView("panelHeader"),
+        panelGrip: makeView("panelGrip"),
+        panelStatusDot: makeView("panelStatusDot"),
+        panelTitle: makeView("panelTitle"),
+        btnCollapsePanel: makeView("btnCollapsePanel"),
+        btnCloseService: makeView("btnCloseService"),
+        contextStrip: makeView("contextStrip"),
+        tvTargetApp: makeView("tvTargetApp"),
+        tvReadinessBadge: makeView("tvReadinessBadge"),
+        tabBar: makeView("tabBar"),
+        tabAi: makeView("tabAi"),
+        tabMacro: makeView("tabMacro"),
+        tabAnalysis: makeView("tabAnalysis"),
+        tabContentAi: makeView("tabContentAi"),
+        tvAiGuide: makeView("tvAiGuide"),
+        cmdInput: makeView("cmdInput"),
+        recentChipsRow: makeView("recentChipsRow"),
+        tvAiMeta: makeView("tvAiMeta"),
+        btnOpenSettings: makeView("btnOpenSettings"),
+        btnClearCmd: makeView("btnClearCmd"),
+        btnRunAi: makeView("btnRunAi"),
+        tabContentMacro: makeView("tabContentMacro"),
+        tvMacroGuide: makeView("tvMacroGuide"),
+        macroListScroll: makeView("macroListScroll"),
+        macroListBox: makeView("macroListBox"),
+        tabContentAnalysis: makeView("tabContentAnalysis"),
+        btnScanScreen: makeView("btnScanScreen"),
+        btnToggleLogs: makeView("btnToggleLogs"),
+        btnCopyOutput: makeView("btnCopyOutput"),
+        tvAnalysisMeta: makeView("tvAnalysisMeta"),
+        analysisScroll: makeView("analysisScroll"),
+        analysisOutput: makeView("analysisOutput"),
+        viewRunning: makeView("viewRunning"),
+        runGrip: makeView("runGrip"),
+        runDot: makeView("runDot"),
+        runTitle: makeView("runTitle"),
+        runSubtitle: makeView("runSubtitle"),
+        btnStopRunning: makeView("btnStopRunning"),
+        viewResult: makeView("viewResult"),
+        resultIcon: makeView("resultIcon"),
+        resultTitle: makeView("resultTitle"),
+        resultSub: makeView("resultSub"),
+        btnResultAction: makeView("btnResultAction"),
+        btnResultDismiss: makeView("btnResultDismiss"),
+        getX: () => 0,
+        getY: () => 200,
+        setPosition: () => {},
+        requestFocus: () => {},
+        disableFocus: () => {},
+        close: () => {
+          winClosed = true;
+        }
+      })
     };
 
+    const pendingRunners = [];
     const adapter = createAutoJsAdapter({
-      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+      myEngine: () => ({
+        id: 11,
+        getSource: () => "/sdcard/Scripts/floating_service.js",
+        forceStop: () => {}
+      }),
+      getRunningEngines: () => [{ id: 11, getSource: () => "/sdcard/Scripts/floating_service.js" }],
+      keepAlive: () => null,
+      broadcastOn: () => true,
+      broadcastEmit: () => true,
+      startThread: (fn) => {
+        const th = { interrupt: () => {} };
+        pendingRunners.push({ fn, th });
+        return th;
+      }
     });
-    const panel = createFloatingPanel({ adapter: adapter });
-    panel.show();
-    panel.setStatus("실행 중", "running");
-    assert.equal(statusTextVal, "실행 중");
 
-    assert.equal(typeof touchListeners.dragHandle, "function");
-    assert.equal(typeof touchListeners.statusText, "function");
+    const controller = createFloatingServiceController(adapter);
+    assert.equal(controller.start(), true);
 
-    // Simulate drag beyond bottom-right screen bounds -> should clamp to [1000, 2320]
-    touchListeners.dragHandle(null, {
-      ACTION_DOWN: 0,
-      ACTION_UP: 1,
-      ACTION_MOVE: 2,
-      ACTION_CANCEL: 3,
-      getAction: () => 0,
-      getRawX: () => 50,
-      getRawY: () => 200
-    });
-    touchListeners.dragHandle(null, {
-      ACTION_DOWN: 0,
-      ACTION_UP: 1,
-      ACTION_MOVE: 2,
-      ACTION_CANCEL: 3,
-      getAction: () => 2,
-      getRawX: () => 2050,
-      getRawY: () => 3000
-    });
-    assert.deepEqual(positions[positions.length - 1], [1000, 2320]);
+    // 1. Idle stopCurrentTask MUST be a no-op (must NOT transition to "중지됨")
+    assert.equal(controller.stopCurrentTask("manual_idle"), false);
+    assert.equal(visibilityMap.viewDock, 0);
+    assert.equal(textMap.resultTitle, undefined);
 
-    // Simulate drag past top-left origin -> should clamp to [0, 0]
-    touchListeners.dragHandle(null, {
-      ACTION_DOWN: 0,
-      ACTION_UP: 1,
-      ACTION_MOVE: 2,
-      ACTION_CANCEL: 3,
-      getAction: () => 2,
-      getRawX: () => -5000,
-      getRawY: () => -5000
-    });
-    assert.deepEqual(positions[positions.length - 1], [0, 0]);
+    // 2. Active task stop via running HUD stop button transitions to cancelled result pill
+    controller.runInWorker("테스트 작업", () => {});
+    assert.equal(visibilityMap.viewRunning, 0);
+    clickHandlers.btnStopRunning();
+    assert.equal(visibilityMap.viewResult, 0);
+    assert.equal(textMap.resultTitle, "작업이 중단되었습니다");
 
-    panel.destroy();
+    // 3. One-tap close button in header shuts down service cleanly
+    clickHandlers.btnCloseService();
+    assert.equal(winClosed, true);
   } finally {
     if (prevFloaty) {
       Object.defineProperty(globalThis, "floaty", prevFloaty);
     } else {
       delete globalThis.floaty;
+    }
+    if (prevAndroid) {
+      Object.defineProperty(globalThis, "android", prevAndroid);
+    } else {
+      delete globalThis.android;
     }
   }
 });
