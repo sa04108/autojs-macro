@@ -245,8 +245,8 @@ function renderMainUi() {
       `          <text text="기본 탐색 모델" w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
       '          <button id="btnFetchModels" text="최신 모델 불러오기" textSize="11sp"/>' +
       "        </horizontal>" +
-      `        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Gemini 4)" textSize="11sp" textColor="${theme.muted}" marginBottom="4"/>` +
-      '        <spinner id="spModel" w="*" entries="gemini-4-hydrogen|gemini-4-neon|gemini-4-carbon|gemini-4-argon" marginBottom="8"/>' +
+      `        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Flash 추천)" textSize="11sp" textColor="${theme.muted}" marginBottom="4"/>` +
+      '        <spinner id="spModel" w="*" entries="gemini-2.5-flash|gemini-2.5-flash-lite|gemini-3-flash-preview|gemini-2.5-pro" marginBottom="8"/>' +
       `        <text text="thinkingLevel (Gemini 3/4 전용)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
       '        <spinner id="spThinkingLevel" w="*" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
       `        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
@@ -486,7 +486,7 @@ function renderMainUi() {
         models,
         cfg.model,
         isPresetOnly
-          ? "모델 목록: 기본 프리셋 (Gemini 4: hydrogen/neon/carbon/argon)"
+          ? "모델 목록: 기본 프리셋 (2.5-flash / 2.5-flash-lite / 3-flash / 2.5-pro)"
           : `모델 목록: 저장된 최신 목록 (${models.length}개)`
       );
 

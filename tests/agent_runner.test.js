@@ -548,8 +548,8 @@ test("runAgentTask emits onProgress phases (observe, think, think_status, think_
   const gemini = {
     generateJson: (opts) => {
       if (typeof opts.onStatus === "function") {
-        opts.onStatus({ type: "request_start", model: "gemini-4-hydrogen", attempt: 1, maxAttempts: 4 });
-        opts.onStatus({ type: "request_done", model: "gemini-4-hydrogen", attempt: 1, status: 200, durationMs: 320 });
+        opts.onStatus({ type: "request_start", model: "gemini-2.5-flash", attempt: 1, maxAttempts: 4 });
+        opts.onStatus({ type: "request_done", model: "gemini-2.5-flash", attempt: 1, status: 200, durationMs: 320 });
       }
       return baseGemini.generateJson(opts);
     }
@@ -559,7 +559,7 @@ test("runAgentTask emits onProgress phases (observe, think, think_status, think_
     goal: "테스트",
     adapter,
     geminiClient: gemini,
-    config: { maxSteps: 5, maxApiCalls: 5, model: "gemini-4-hydrogen" },
+    config: { maxSteps: 5, maxApiCalls: 5, model: "gemini-2.5-flash" },
     onProgress: (evt) => events.push(evt)
   });
 

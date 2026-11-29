@@ -224,7 +224,7 @@ function createFloatingPanel(deps) {
     hasAccessibility: true,
     hasApiKey: true,
     stopBeforePay: true,
-    model: "gemini-4-hydrogen"
+    model: "gemini-2.5-flash"
   };
 
   let stopPending = false;
@@ -1462,7 +1462,7 @@ function createFloatingPanel(deps) {
       badgeBg = COLORS.warningSoft;
     }
 
-    const modelName = contextInfo.model || "gemini-4-hydrogen";
+    const modelName = contextInfo.model || "gemini-2.5-flash";
     const payMeta = contextInfo.stopBeforePay ? "결제 직전 정지 ON" : "결제 직전 정지 OFF";
 
     runUi(function () {
@@ -2364,7 +2364,7 @@ function createFloatingPanel(deps) {
       `        <input id="cmdInput" w="*" minHeight="${cmdInputMinHeightDp}" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>` +
       '        <text id="tvCmdFeedback" visibility="gone" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" text="" textColor="#FDE68A" textSize="10sp"/>' +
       '        <horizontal id="recentChipsRow" w="*" marginTop="6" gravity="center_vertical"/>' +
-      '        <text id="tvAiMeta" text="모델: gemini-4-hydrogen · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
+      '        <text id="tvAiMeta" text="모델: gemini-2.5-flash · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
       '        <horizontal w="*" h="38" marginTop="8" gravity="center_vertical">' +
       '          <text id="btnClearCmd" text="지우기" w="54" h="38" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
       '          <text id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
@@ -2939,7 +2939,7 @@ function createFloatingPanel(deps) {
       contextInfo.stopBeforePay = Boolean(ctx.stopBeforePay);
     }
     if (ctx.model !== undefined) {
-      contextInfo.model = String(ctx.model || "gemini-4-hydrogen");
+      contextInfo.model = String(ctx.model || "gemini-2.5-flash");
     }
     renderContextAndReadiness();
   }
