@@ -372,8 +372,10 @@ function tap(adapter, selector, options) {
     return null;
   }
 
+  const allowBoundsFallback = opts.allowBoundsFallback !== false;
+
   if (!resolved.found) {
-    if (selector && selector.bounds) {
+    if (allowBoundsFallback && selector && selector.bounds) {
       const fb = invokeCoordFallback(selector.bounds, "bounds_fallback_coord");
       if (fb) {
         return fb;

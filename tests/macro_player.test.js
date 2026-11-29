@@ -340,3 +340,441 @@ test("playMacro emits onProgress step and step_done events", () => {
   assert.equal(events[0].macroName, "진행률 테스트");
   assert.equal(events[1].ok, true);
 });
+
+test("playMacro executes hybrid macro with ai_step sharing vars and linked demo, and enforces API key & stop-before-pay", () => {
+  let step1Clicked = false;
+  let aiTypedAmount = "";
+  let step3Clicked = false;
+  let observedPrompts = [];
+  const progressPhases = [];
+
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            id: "com.example.meal:id/btn_open_split",
+            text: "정산 입력 열기",
+            clickable: true,
+            bounds: [10, 100, 300, 180],
+            click: () => {
+              step1Clicked = true;
+              return true;
+            }
+          },
+          {
+            packageName: "com.example.meal",
+            id: "com.example.meal:id/et_amount",
+            editable: true,
+            text: aiTypedAmount,
+            bounds: [10, 220, 500, 300],
+            performAction: () => true,
+            setText: (v) => {
+              aiTypedAmount = v;
+              return true;
+            }
+          },
+          {
+            packageName: "com.example.meal",
+            id: "com.example.meal:id/btn_apply_list",
+            text: "목록 반영",
+            clickable: true,
+            bounds: [10, 340, 300, 420],
+            click: () => {
+              step3Clicked = true;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  let geminiCall = 0;
+  const mockGemini = {
+    generateJson: (req) => {
+      geminiCall += 1;
+      observedPrompts.push(req.userPrompt);
+      if (geminiCall === 1) {
+        return {
+          ok: true,
+          data: {
+            thought: "Enter computed amount",
+            action: { type: "input", selector: { id: "et_amount" }, value: "25000" }
+          }
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          thought: "Section complete",
+          action: { type: "finish", resultMessage: "입력 완료" }
+        }
+      };
+    }
+  };
+
+  const mockDemoRepo = {
+    get: (id) =>
+      id === "demo_split_1"
+        ? {
+            demoSchemaVersion: 1,
+            id: "demo_split_1",
+            title: "정산 시범",
+            targetPackage: "com.example.meal",
+            steps: [{ seq: 1, eventType: "tap", targetSnapshot: { text: "정산 입력 열기" } }]
+          }
+        : null
+  };
+
+  const hybridMacro = {
+    schemaVersion: 1,
+    id: "hybrid_split",
+    name: "하이브리드 정산",
+    targetPackage: "com.example.meal",
+    sourceDemoId: "demo_split_1",
+    params: [{ name: "totalAmount", type: "number", required: true }],
+    steps: [
+      { type: "tap", selector: { id: "btn_open_split" }, onFailure: "abort" },
+      {
+        type: "ai_step",
+        instruction: "총액 {{totalAmount}}원 기준으로 금액 입력",
+        maxSteps: 4,
+        saveAs: "aiSummary",
+        onFailure: "abort"
+      },
+      { type: "tap", selector: { id: "btn_apply_list" }, onFailure: "abort" },
+      { type: "finish", resultMessage: "전체 완료" }
+    ]
+  };
+
+  const res = playMacro({
+    macro: hybridMacro,
+    paramValues: { totalAmount: "25000" },
+    adapter,
+    geminiClient: mockGemini,
+    demoRepo: mockDemoRepo,
+    onProgress: (evt) => progressPhases.push(`${evt.source}:${evt.phase}`)
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(step1Clicked, true);
+  assert.equal(aiTypedAmount, "25000");
+  assert.equal(step3Clicked, true);
+  assert.equal(res.vars.aiSummary, "입력 완료");
+  assert.equal(observedPrompts[0].includes("총액 25000원 기준으로 금액 입력"), true);
+  assert.equal(observedPrompts[0].includes("정산 시범"), true);
+  assert.equal(progressPhases.includes("macro:ai_step"), true);
+
+  // Missing geminiClient on ai_step fails cleanly with ai_step_requires_api_key
+  const noKeyRes = playMacro({
+    macro: hybridMacro,
+    paramValues: { totalAmount: "25000" },
+    adapter
+  });
+  assert.equal(noKeyRes.ok, false);
+  assert.equal(noKeyRes.reason, "ai_step_requires_api_key");
+  assert.equal(noKeyRes.failedStepIndex, 1);
+
+  // Stop-before-pay inside ai_step halts immediately
+  const payConfirm = createConfirmDialog({
+    uiPresenter: {
+      presentApproval: () => ({ approved: false, stoppedBeforePay: true, reason: "stop_before_pay" })
+    }
+  });
+  const payAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            id: "com.example.meal:id/btn_pay",
+            text: "최종 결제",
+            clickable: true,
+            bounds: [10, 500, 400, 600],
+            click: () => true
+          }
+        ]
+      }
+    ]
+  });
+  const payAiStop = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "hybrid_pay_stop",
+      name: "결제 보호 하이브리드",
+      steps: [{ type: "ai_step", instruction: "결제 버튼 누르기", maxSteps: 3, onFailure: "abort" }]
+    },
+    adapter: payAdapter,
+    confirmDialog: payConfirm,
+    config: { stopBeforePay: true },
+    geminiClient: {
+      generateJson: () => ({
+        ok: true,
+        data: { thought: "tap pay", action: { type: "tap", selector: { id: "btn_pay" } } }
+      })
+    }
+  });
+  assert.equal(payAiStop.ok, false);
+  assert.equal(payAiStop.status, "stopped_before_pay");
+});
+
+test("playMacro detects screen_mismatch, disables blind bounds fallback under ai_heal, and supports replacesFailedStep + multi-step heal", () => {
+  // 1. Pre-step anchor mismatch prevents blind bounds tap and routes directly to ai_heal with replacesFailedStep
+  let blindCoordClicks = 0;
+  let renamedBtnClicks = 0;
+  let capturedHealPrompt = "";
+
+  const mismatchAdapter = createAutoJsAdapter({
+    clickCoord: () => {
+      blindCoordClicks += 1;
+      return true;
+    },
+    getWindows: () => [
+      {
+        packageName: "com.example.app",
+        children: [
+          {
+            packageName: "com.example.app",
+            id: "com.example.app:id/btn_proceed_v2",
+            text: "다음으로 이동",
+            clickable: true,
+            bounds: [100, 100, 400, 200],
+            click: () => {
+              renamedBtnClicks += 1;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const healReplaceGemini = {
+    generateJson: (req) => {
+      capturedHealPrompt = req.userPrompt;
+      return {
+        ok: true,
+        data: {
+          thought: "Button text changed from 확인 to 다음으로 이동; tap replacement directly",
+          replacesFailedStep: true,
+          continueHealing: false,
+          action: { type: "tap", selector: { id: "btn_proceed_v2" } }
+        }
+      };
+    }
+  };
+
+  const replaceRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "replace_heal_macro",
+      name: "화면 변화 복구 테스트",
+      aiGuidance: "버튼 문구가 바뀌면 진행 버튼을 누른다",
+      steps: [
+        {
+          type: "tap",
+          selector: { text: "확인", bounds: [10, 10, 50, 50] },
+          expectedScreenAnchors: ["기존 확인 화면"],
+          onFailure: "ai_heal"
+        },
+        {
+          type: "finish",
+          resultMessage: "대체 복구 성공"
+        }
+      ]
+    },
+    adapter: mismatchAdapter,
+    geminiClient: healReplaceGemini
+  });
+
+  assert.equal(replaceRes.ok, true);
+  assert.equal(replaceRes.resultMessage, "대체 복구 성공");
+  assert.equal(blindCoordClicks, 0);
+  assert.equal(renamedBtnClicks, 1);
+  assert.equal(replaceRes.healedCount, 1);
+  assert.equal(capturedHealPrompt.includes("screen_mismatch"), true);
+  assert.equal(capturedHealPrompt.includes("버튼 문구가 바뀌면 진행 버튼을 누른다"), true);
+
+  // 2. Multi-step healing (2 blocking overlays dismissed before retrying target step)
+  let overlayLayer = 2;
+  let finalTargetClicked = false;
+  const multiHealAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    getWindows: () => {
+      if (overlayLayer === 2) {
+        return [
+          {
+            packageName: "com.example.app",
+            children: [
+              {
+                packageName: "com.example.app",
+                text: "공지 닫기",
+                clickable: true,
+                bounds: [10, 10, 100, 80],
+                click: () => {
+                  overlayLayer = 1;
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      if (overlayLayer === 1) {
+        return [
+          {
+            packageName: "com.example.app",
+            children: [
+              {
+                packageName: "com.example.app",
+                text: "쿠폰 닫기",
+                clickable: true,
+                bounds: [10, 10, 100, 80],
+                click: () => {
+                  overlayLayer = 0;
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      return [
+        {
+          packageName: "com.example.app",
+          children: [
+            {
+              packageName: "com.example.app",
+              id: "com.example.app:id/btn_target",
+              text: "실행",
+              clickable: true,
+              bounds: [10, 200, 200, 280],
+              click: () => {
+                finalTargetClicked = true;
+                return true;
+              }
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  let multiHealTurn = 0;
+  const multiHealGemini = {
+    generateJson: () => {
+      multiHealTurn += 1;
+      if (multiHealTurn === 1) {
+        return {
+          ok: true,
+          data: {
+            thought: "Close notice popup first",
+            replacesFailedStep: false,
+            continueHealing: true,
+            action: { type: "tap", selector: { text: "공지 닫기" } }
+          }
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          thought: "Close coupon popup second",
+          replacesFailedStep: false,
+          continueHealing: false,
+          action: { type: "tap", selector: { text: "쿠폰 닫기" } }
+        }
+      };
+    }
+  };
+
+  const multiRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "multi_heal_macro",
+      name: "다단계 복구",
+      steps: [
+        {
+          type: "tap",
+          selector: { id: "btn_target" },
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: multiHealAdapter,
+    geminiClient: multiHealGemini
+  });
+
+  assert.equal(multiRes.ok, true);
+  assert.equal(finalTargetClicked, true);
+  assert.equal(multiRes.healedCount, 2);
+
+  // 3. Post-step transition_mismatch detection triggers ai_heal when screen does not advance
+  let transitioned = false;
+  let tapAttempt = 0;
+  const transitionAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    getWindows: () => [
+      {
+        packageName: "com.example.app",
+        children: transitioned
+          ? [{ packageName: "com.example.app", text: "완료 화면" }]
+          : [
+              {
+                packageName: "com.example.app",
+                id: "com.example.app:id/btn_next",
+                text: "다음",
+                clickable: true,
+                bounds: [10, 100, 200, 180],
+                click: () => {
+                  tapAttempt += 1;
+                  if (tapAttempt >= 2) {
+                    transitioned = true;
+                  }
+                  return true;
+                }
+              }
+            ]
+      }
+    ]
+  });
+
+  let transitionPrompt = "";
+  const transitionRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "transition_check",
+      name: "전환 검증 테스트",
+      steps: [
+        {
+          type: "tap",
+          selector: { id: "btn_next" },
+          expectedScreenAnchors: ["다음"],
+          expectedNextScreenAnchors: ["완료 화면"],
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: transitionAdapter,
+    geminiClient: {
+      generateJson: (req) => {
+        transitionPrompt = req.userPrompt;
+        return {
+          ok: true,
+          data: {
+            thought: "Retry advancing to completion screen",
+            replacesFailedStep: true,
+            continueHealing: false,
+            action: { type: "tap", selector: { id: "btn_next" } }
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(transitionRes.ok, true);
+  assert.equal(transitionPrompt.includes("transition_mismatch"), true);
+});

@@ -221,7 +221,7 @@ function buildAgentStepPrompt(params) {
 
   if (demoText) {
     rules.push(
-      "7. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors, but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree."
+      "7. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors, but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree. If the current screen package does not match TargetPackage, launch TargetPackage first."
     );
   }
 
@@ -277,25 +277,92 @@ function buildDemoSummaryPrompt(params) {
   };
 }
 
+function summarizeRemainingSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return "";
+  }
+  const lines = [];
+  const limit = steps.length > 5 ? 5 : steps.length;
+  for (let i = 0; i < limit; i += 1) {
+    lines.push(`${i + 1}. ${compactActionDesc(steps[i])}`);
+  }
+  return lines.join("\n");
+}
+
 function buildHealStepPrompt(params) {
   const opts = params || {};
   const systemInstruction = [
     "You are an Android UI self-healing assistant for a saved macro.",
-    "A macro step failed due to a popup, UI change, or missing element.",
-    "Return ONLY valid JSON: { thought, action } with ONE single recovery action to unblock the screen."
+    "A macro step failed due to a popup, UI layout change, renamed button, or missing element.",
+    "Return ONLY valid JSON: { thought, action, replacesFailedStep, continueHealing, needVision? } with ONE recovery action.",
+    "Rules:",
+    "1. If the failed button/field still exists under a changed label/id/location or a different flow is needed, perform the intended step directly on the CURRENT UI tree and set replacesFailedStep = true so the macro advances to the next step without retrying the stale selector.",
+    "2. If a popup/dialog/toast or wrong intermediate screen is blocking the target, emit an action to dismiss/navigate back toward the target screen and set replacesFailedStep = false.",
+    "3. Set continueHealing = true only if additional recovery actions will still be required after this one before the macro can proceed or retry."
   ].join("\n");
 
-  const userPrompt = [
+  const sections = [
     `[Macro Goal]\n${opts.goal || ""}`,
     `[Failed Step]\n${JSON.stringify(opts.failedStep || {})}`,
-    `[Failure Reason]\n${opts.failureReason || "element_not_found"}`,
+    `[Failure Reason]\n${opts.failureReason || "element_not_found"}`
+  ];
+
+  if (opts.healAttempt && opts.maxHealAttempts) {
+    sections.push(`[Heal Attempt]\n${opts.healAttempt} of ${opts.maxHealAttempts}`);
+  }
+  if (opts.aiGuidance) {
+    sections.push(`[User Guidance]\n${String(opts.aiGuidance)}`);
+  }
+  const demoText = opts.demonstration ? summarizeDemonstration(opts.demonstration, { maxSteps: 20 }) : "";
+  if (demoText) {
+    sections.push(`[Reference Demonstration]\n${demoText}`);
+  }
+  const remainingText = summarizeRemainingSteps(opts.remainingSteps);
+  if (remainingText) {
+    sections.push(`[Remaining Macro Steps]\n${remainingText}`);
+  }
+
+  sections.push(
     `[Session Variables]\n${summarizeVars(opts.vars)}`,
     `[Current Screen UI Tree]\n${serializeScreenDump(opts.screenDump)}`
-  ].join("\n\n");
+  );
 
   return {
     systemInstruction: systemInstruction,
-    userPrompt: userPrompt
+    userPrompt: sections.join("\n\n")
+  };
+}
+
+function buildHybridMacroPrompt(params) {
+  const opts = params || {};
+  const demo = opts.demonstration || opts.demo || null;
+  const demoText = summarizeDemonstration(demo, { maxSteps: 30 });
+  const guidance = String(opts.guidance || "").trim();
+  const macroName = String(opts.macroName || "").trim();
+
+  const systemInstruction = [
+    "You are a hybrid macro architect converting a user's recorded Android demonstration + natural-language guidance into a reusable Hybrid Macro JSON (schemaVersion: 1).",
+    "Return ONLY valid JSON matching { name, targetPackage, params, stepsJson, summary }.",
+    "CRITICAL RULES:",
+    "1. Keep deterministic navigation and fixed clicks/inputs as fast 0-token steps (launch_app, tap, input, swipe, back, wait_for) using stable selectors (id, text, desc, className) from the demonstration. NEVER include 'nodeIndex'.",
+    "2. Wherever the user's guidance requires AI judgment, dynamic reading/calculation, selection among changing items, or screen adaptation, emit { \"type\": \"ai_step\", \"instruction\": \"...\", \"maxSteps\": 8, \"stopCondition\": \"...\", \"onFailure\": \"abort\" }.",
+    "3. For values that change per run (e.g. amount, recipient, keyword), parameterize them with {{paramName}} in step values or ai_step.instruction and declare them in params.",
+    "4. Preserve expectedScreenAnchors / expectedNextScreenAnchors arrays from the demonstration on deterministic tap/input/swipe steps when available so screen mismatches are detected immediately.",
+    "5. Keep confirm_user before irreversible payment/transfer/delete actions."
+  ].join("\n");
+
+  const sections = [];
+  if (macroName) {
+    sections.push(`[Requested Macro Name]\n${macroName}`);
+  }
+  sections.push(
+    `[User AI Intervention Guidance]\n${guidance || "필요한 판단/변형 구간에만 ai_step을 배치하고 나머지 이동은 0-토큰 고정 스텝으로 유지"}`
+  );
+  sections.push(`[Recorded Demonstration]\n${demoText || "(empty)"}`);
+
+  return {
+    systemInstruction: systemInstruction,
+    userPrompt: sections.join("\n\n")
   };
 }
 
@@ -329,5 +396,6 @@ module.exports = {
   buildAgentStepPrompt: buildAgentStepPrompt,
   buildDemoSummaryPrompt: buildDemoSummaryPrompt,
   buildHealStepPrompt: buildHealStepPrompt,
+  buildHybridMacroPrompt: buildHybridMacroPrompt,
   buildMacroCompilePrompt: buildMacroCompilePrompt
 };

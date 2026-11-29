@@ -110,7 +110,11 @@ function makeMockPanelRuntime() {
       tabAnalysis: makeView("tabAnalysis", 280, 84),
       tabContentAi: makeView("tabContentAi", 900, 500),
       tvAiGuide: makeView("tvAiGuide", 800, 30),
+      linkedDemoBar: makeView("linkedDemoBar", 800, 84),
+      tvLinkedDemoLabel: makeView("tvLinkedDemoLabel", 700, 40),
+      btnClearLinkedDemo: makeView("btnClearLinkedDemo", 66, 60),
       cmdInput: makeView("cmdInput", 800, 180),
+      tvCmdFeedback: makeView("tvCmdFeedback", 800, 60),
       recentChipsRow: makeView("recentChipsRow", 800, 78),
       tvAiMeta: makeView("tvAiMeta", 600, 30),
       btnClearCmd: makeView("btnClearCmd", 162, 114),
@@ -796,6 +800,74 @@ test("floating_panel triggers onMacroTabOpen on tab click and routes result pill
     assert.equal(panel.getState().tab, "macro");
     assert.equal(panelOpens, 1);
     assert.equal(macroTabOpens, 2);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel supports empty-input inline feedback, linked demo banner, and passes demoId on run", async () => {
+  const mock = makeMockPanelRuntime();
+  const commands = [];
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 8000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      onCommand: (cmd, opts) => {
+        commands.push({ cmd, opts });
+      }
+    });
+
+    panel.show();
+    panel.setDemos([
+      {
+        demoSchemaVersion: 1,
+        id: "demo_1",
+        title: "정산 시범 녹화",
+        targetPackage: "com.example.meal",
+        steps: [{ seq: 1, eventType: "tap" }, { seq: 2, eventType: "input", value: "1000" }]
+      }
+    ]);
+
+    // 1. Show inline feedback and verify visibility & state
+    panel.showInputFeedback("명령어를 입력해 주세요.", 20);
+    assert.equal(panel.getState().inputFeedback, "명령어를 입력해 주세요.");
+    assert.equal(mock.textMap.tvCmdFeedback, "명령어를 입력해 주세요.");
+    assert.equal(mock.visibilityMap.tvCmdFeedback, 0);
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(panel.getState().inputFeedback, "");
+    assert.equal(mock.visibilityMap.tvCmdFeedback, 8);
+
+    // 2. Link demo and run with empty text -> forwards demoId
+    assert.equal(panel.setSelectedDemo("demo_1"), true);
+    assert.equal(panel.getState().selectedDemoId, "demo_1");
+    assert.equal(mock.visibilityMap.linkedDemoBar, 0);
+    assert.equal(mock.textMap.tvLinkedDemoLabel.includes("정산 시범 녹화"), true);
+
+    mock.textMap.cmdInput = "";
+    mock.clickHandlers.btnRunAi();
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0].cmd, "");
+    assert.equal(commands[0].opts.demoId, "demo_1");
+
+    // 3. Unlink via clear button
+    mock.clickHandlers.btnClearLinkedDemo();
+    assert.equal(panel.getState().selectedDemoId, "");
+    assert.equal(mock.visibilityMap.linkedDemoBar, 8);
+
+    // 4. Deleting selected demo clears linkedDemoBar automatically
+    panel.setSelectedDemo("demo_1");
+    assert.equal(panel.getState().selectedDemoId, "demo_1");
+    panel.setDemos([]);
+    assert.equal(panel.getState().selectedDemoId, "");
+    assert.equal(mock.visibilityMap.linkedDemoBar, 8);
 
     panel.destroy();
   } finally {

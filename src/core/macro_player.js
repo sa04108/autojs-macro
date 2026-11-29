@@ -123,6 +123,90 @@ function bindMacroParams(macro, paramValues, options) {
   };
 }
 
+function extractDumpAnchorTexts(dump) {
+  if (!dump || !Array.isArray(dump.nodes)) {
+    return [];
+  }
+  const seen = {};
+  const texts = [];
+  for (let i = 0; i < dump.nodes.length; i += 1) {
+    const n = dump.nodes[i];
+    if (!n) {
+      continue;
+    }
+    const candidates = [n.text, n.desc];
+    for (let c = 0; c < candidates.length; c += 1) {
+      const val = candidates[c] ? String(candidates[c]).trim() : "";
+      if (val && !seen[val]) {
+        seen[val] = true;
+        texts.push(val);
+      }
+    }
+  }
+  return texts;
+}
+
+function matchScreenAnchors(dump, expectedAnchors) {
+  if (!Array.isArray(expectedAnchors) || expectedAnchors.length === 0) {
+    return { checked: false, matched: true, matchedCount: 0 };
+  }
+  const dumpTexts = extractDumpAnchorTexts(dump);
+  if (dumpTexts.length === 0) {
+    return { checked: true, matched: false, matchedCount: 0 };
+  }
+  let matchedCount = 0;
+  for (let i = 0; i < expectedAnchors.length; i += 1) {
+    const raw = typeof expectedAnchors[i] === "string" ? expectedAnchors[i].trim() : "";
+    if (!raw) {
+      continue;
+    }
+    const clean = raw.slice(-3) === "..." ? raw.slice(0, -3).trim() : raw;
+    if (!clean) {
+      continue;
+    }
+    for (let j = 0; j < dumpTexts.length; j += 1) {
+      if (dumpTexts[j].indexOf(clean) !== -1 || clean.indexOf(dumpTexts[j]) !== -1) {
+        matchedCount += 1;
+        break;
+      }
+    }
+  }
+  return {
+    checked: true,
+    matched: matchedCount > 0,
+    matchedCount: matchedCount
+  };
+}
+
+function anchorsDiffer(beforeAnchors, afterAnchors) {
+  if (!Array.isArray(afterAnchors) || afterAnchors.length === 0) {
+    return false;
+  }
+  if (!Array.isArray(beforeAnchors) || beforeAnchors.length === 0) {
+    return true;
+  }
+  for (let i = 0; i < afterAnchors.length; i += 1) {
+    if (beforeAnchors.indexOf(afterAnchors[i]) === -1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasIdentifiableSelector(selector) {
+  if (!selector || typeof selector !== "object") {
+    return false;
+  }
+  return Boolean(
+    (typeof selector.id === "string" && selector.id.trim()) ||
+      (typeof selector.text === "string" && selector.text.trim()) ||
+      (typeof selector.textContains === "string" && selector.textContains.trim()) ||
+      (typeof selector.desc === "string" && selector.desc.trim()) ||
+      (typeof selector.descContains === "string" && selector.descContains.trim()) ||
+      (typeof selector.className === "string" && selector.className.trim())
+  );
+}
+
 function buildSafetyStopResponse(execRes, stepIndex, healedCount, vars, stepResults) {
   return {
     ok: false,
@@ -206,6 +290,15 @@ function playMacro(params) {
   const stepResults = [];
   let healedCount = 0;
 
+  let linkedDemo = opts.demonstration || null;
+  if (!linkedDemo && macro.sourceDemoId && opts.demoRepo && typeof opts.demoRepo.get === "function") {
+    try {
+      linkedDemo = opts.demoRepo.get(String(macro.sourceDemoId));
+    } catch (demoErr) {
+      linkedDemo = null;
+    }
+  }
+
   for (let i = 0; i < macro.steps.length; i += 1) {
     checkToken(token);
     const step = macro.steps[i];
@@ -216,6 +309,7 @@ function playMacro(params) {
     if (
       step.type !== "launch_app" &&
       step.type !== "ask_user" &&
+      step.type !== "ai_step" &&
       step.type !== "finish" &&
       guardrails.isBlockedPackage(currentDump.packageName, blockedPackages)
     ) {
@@ -231,6 +325,145 @@ function playMacro(params) {
       };
     }
 
+    if (step.type === "ai_step") {
+      emitProgress({
+        source: "macro",
+        phase: "ai_step",
+        step: i + 1,
+        totalSteps: macro.steps.length,
+        macroName: macro.name || macro.id,
+        action: step
+      });
+
+      let aiStepExecRes;
+      if (!geminiClient) {
+        aiStepExecRes = {
+          ok: false,
+          reason: "ai_step_requires_api_key"
+        };
+      } else {
+        const resolvedInstruction = agentRunner.resolveTemplateString(step.instruction || "", vars);
+        const resolvedStopCondition = step.stopCondition
+          ? agentRunner.resolveTemplateString(step.stopCondition, vars)
+          : "";
+        const nextPreview = macro.steps
+          .slice(i + 1, i + 3)
+          .map(function (st) {
+            return st && st.type ? st.type : "";
+          })
+          .filter(Boolean)
+          .join(" -> ");
+        const subGoalParts = [resolvedInstruction];
+        if (resolvedStopCondition) {
+          subGoalParts.push(`완료 조건: ${resolvedStopCondition}`);
+        }
+        if (nextPreview) {
+          subGoalParts.push(`이 구간만 완료되면 다음 고정 매크로(${nextPreview})가 이어지도록 즉시 finish 하세요.`);
+        }
+        const subMaxSteps =
+          typeof step.maxSteps === "number" && step.maxSteps >= 1 ? Math.floor(step.maxSteps) : 8;
+        const subConfig = Object.assign({}, config, {
+          maxSteps: subMaxSteps,
+          maxApiCalls: Math.min(config.maxApiCalls || 25, subMaxSteps + 2)
+        });
+
+        const subRes = agentRunner.runAgentTask({
+          goal: subGoalParts.join("\n"),
+          adapter: adapter,
+          geminiClient: geminiClient,
+          visionCapture: opts.visionCapture || null,
+          confirmDialog: confirmDialog,
+          demonstration: linkedDemo,
+          initialVars: vars,
+          config: subConfig,
+          logger: logger,
+          token: token,
+          settleOptions: settleOptions,
+          onProgress: onProgress
+        });
+
+        if (subRes && subRes.vars && typeof subRes.vars === "object") {
+          const vKeys = Object.keys(subRes.vars);
+          for (let vk = 0; vk < vKeys.length; vk += 1) {
+            vars[vKeys[vk]] = subRes.vars[vKeys[vk]];
+          }
+        }
+        if (step.saveAs && subRes && subRes.ok) {
+          vars[step.saveAs] = subRes.resultMessage || subRes.vars;
+        }
+
+        if (
+          subRes &&
+          (subRes.status === "stopped_before_pay" ||
+            subRes.status === "blocked" ||
+            subRes.status === "stopped")
+        ) {
+          stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: subRes.reason });
+          return buildSafetyStopResponse(
+            {
+              stoppedBeforePay: subRes.status === "stopped_before_pay",
+              blocked: subRes.status === "blocked",
+              reason: subRes.reason
+            },
+            i,
+            healedCount,
+            vars,
+            stepResults
+          );
+        }
+
+        aiStepExecRes = subRes && subRes.ok
+          ? { ok: true, reason: "ai_step_done", detail: subRes }
+          : { ok: false, reason: (subRes && subRes.reason) || "ai_step_failed" };
+      }
+
+      const aiDurationMs =
+        (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - stepStart;
+
+      stepResults.push({
+        stepIndex: i,
+        type: step.type,
+        ok: Boolean(aiStepExecRes.ok),
+        reason: aiStepExecRes.reason,
+        durationMs: aiDurationMs
+      });
+
+      emitProgress({
+        source: "macro",
+        phase: "step_done",
+        step: i + 1,
+        totalSteps: macro.steps.length,
+        macroName: macro.name || macro.id,
+        action: step,
+        ok: Boolean(aiStepExecRes.ok),
+        reason: aiStepExecRes.reason,
+        durationMs: aiDurationMs
+      });
+
+      if (logger && typeof logger.traceStep === "function") {
+        logger.traceStep({
+          step: i + 1,
+          screenHash: currentDump.screenHash,
+          action: "replay:ai_step",
+          durationMs: aiDurationMs,
+          status: aiStepExecRes.ok ? "ok" : aiStepExecRes.reason || "failed"
+        });
+      }
+
+      if (!aiStepExecRes.ok) {
+        return {
+          ok: false,
+          status: "failed",
+          reason: aiStepExecRes.reason || "ai_step_failed",
+          failedStepIndex: i,
+          healedCount: healedCount,
+          vars: vars,
+          stepResults: stepResults
+        };
+      }
+      continue;
+    }
+
     emitProgress({
       source: "macro",
       phase: "step",
@@ -240,21 +473,70 @@ function playMacro(params) {
       action: step
     });
 
-    let execRes = agentRunner.executeDslAction(step, {
-      adapter: adapter,
-      vars: vars,
-      config: config,
-      confirmDialog: confirmDialog,
-      token: token,
-      currentDump: currentDump,
-      settleOptions: settleOptions,
-      logger: logger
-    });
+    const allowBoundsFallback = !(
+      step.type === "tap" &&
+      step.onFailure === "ai_heal" &&
+      geminiClient &&
+      hasIdentifiableSelector(step.selector)
+    );
+
+    let execRes = null;
+    if (
+      (step.type === "tap" || step.type === "input" || step.type === "swipe") &&
+      Array.isArray(step.expectedScreenAnchors) &&
+      step.expectedScreenAnchors.length > 0
+    ) {
+      const anchorCheck = matchScreenAnchors(currentDump, step.expectedScreenAnchors);
+      if (anchorCheck.checked && !anchorCheck.matched) {
+        execRes = {
+          ok: false,
+          reason: "screen_mismatch"
+        };
+      }
+    }
+
+    if (!execRes) {
+      execRes = agentRunner.executeDslAction(step, {
+        adapter: adapter,
+        vars: vars,
+        config: config,
+        confirmDialog: confirmDialog,
+        token: token,
+        currentDump: currentDump,
+        allowBoundsFallback: allowBoundsFallback,
+        settleOptions: settleOptions,
+        logger: logger
+      });
+    }
 
     // SAFETY FIRST: never retry or ai_heal past a safety stop (stop_before_pay / blocked / rejected)
     if (execRes.stopExecution) {
       stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
       return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+    }
+
+    // Verify expected post-step screen transition when anchors differ
+    if (
+      execRes.ok &&
+      !execRes.finished &&
+      (step.type === "tap" || step.type === "swipe") &&
+      Array.isArray(step.expectedNextScreenAnchors) &&
+      step.expectedNextScreenAnchors.length > 0 &&
+      anchorsDiffer(step.expectedScreenAnchors, step.expectedNextScreenAnchors)
+    ) {
+      let afterDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
+      let nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
+      if (afterDump.screenHash === currentDump.screenHash && !nextMatch.matched) {
+        sleepWithCancelCheck(adapter, 250, token);
+        afterDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
+        nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
+      }
+      if (afterDump.screenHash === currentDump.screenHash && !nextMatch.matched) {
+        execRes = {
+          ok: false,
+          reason: "transition_mismatch"
+        };
+      }
     }
 
     // Handle normal execution failure according to step.onFailure policy
@@ -291,6 +573,7 @@ function playMacro(params) {
             confirmDialog: confirmDialog,
             token: token,
             currentDump: currentDump,
+            allowBoundsFallback: allowBoundsFallback,
             settleOptions: settleOptions,
             logger: logger
           });
@@ -300,36 +583,68 @@ function playMacro(params) {
           }
         }
       } else if (policy === "ai_heal" && geminiClient) {
-        checkToken(token);
-        emitProgress({
-          source: "macro",
-          phase: "ai_heal",
-          step: i + 1,
-          totalSteps: macro.steps.length,
-          macroName: macro.name || macro.id,
-          action: step
-        });
-        const healRes = agentRunner.healStep({
-          goal: macro.name || macro.id,
-          failedStep: step,
-          failureReason: execRes.reason || "step_failed",
-          adapter: adapter,
-          geminiClient: geminiClient,
-          confirmDialog: confirmDialog,
-          config: config,
-          vars: vars,
-          token: token,
-          settleOptions: settleOptions
-        });
+        const maxHealAttempts =
+          typeof config.maxHealAttempts === "number" && config.maxHealAttempts >= 1
+            ? Math.floor(config.maxHealAttempts)
+            : 3;
+        const remainingSteps = macro.steps.slice(i + 1, i + 4);
 
-        if (healRes.blocked || (healRes.execResult && healRes.execResult.stopExecution)) {
-          const stopObj = healRes.execResult || healRes;
-          stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
-          return buildSafetyStopResponse(stopObj, i, healedCount, vars, stepResults);
-        }
+        for (let attempt = 1; attempt <= maxHealAttempts && !execRes.ok; attempt += 1) {
+          checkToken(token);
+          emitProgress({
+            source: "macro",
+            phase: "ai_heal",
+            step: i + 1,
+            totalSteps: macro.steps.length,
+            attempt: attempt,
+            maxAttempts: maxHealAttempts,
+            macroName: macro.name || macro.id,
+            action: step
+          });
+          const healRes = agentRunner.healStep({
+            goal: macro.name || macro.id,
+            failedStep: step,
+            failureReason: execRes.reason || "step_failed",
+            adapter: adapter,
+            geminiClient: geminiClient,
+            visionCapture: opts.visionCapture || null,
+            confirmDialog: confirmDialog,
+            config: config,
+            vars: vars,
+            demonstration: linkedDemo,
+            aiGuidance: macro.aiGuidance || "",
+            remainingSteps: remainingSteps,
+            healAttempt: attempt,
+            maxHealAttempts: maxHealAttempts,
+            token: token,
+            settleOptions: settleOptions
+          });
 
-        if (healRes.ok) {
+          if (healRes.blocked || (healRes.execResult && healRes.execResult.stopExecution)) {
+            const stopObj = healRes.execResult || healRes;
+            stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
+            return buildSafetyStopResponse(stopObj, i, healedCount, vars, stepResults);
+          }
+
+          if (!healRes.ok) {
+            break;
+          }
+
           healedCount += 1;
+
+          if (healRes.replacesFailedStep) {
+            execRes = {
+              ok: true,
+              reason: "ai_healed_replaced",
+              detail: healRes.execResult
+            };
+            break;
+          }
+
+          if (healRes.continueHealing && attempt < maxHealAttempts) {
+            continue;
+          }
+
           currentDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
           execRes = agentRunner.executeDslAction(step, {
             adapter: adapter,
@@ -338,6 +653,7 @@ function playMacro(params) {
             confirmDialog: confirmDialog,
             token: token,
             currentDump: currentDump,
+            allowBoundsFallback: allowBoundsFallback,
             settleOptions: settleOptions,
             logger: logger
           });
@@ -417,6 +733,9 @@ function playMacro(params) {
 }
 
 module.exports = {
+  extractDumpAnchorTexts: extractDumpAnchorTexts,
+  matchScreenAnchors: matchScreenAnchors,
+  anchorsDiffer: anchorsDiffer,
   bindMacroParams: bindMacroParams,
   playMacro: playMacro
 };

@@ -1043,3 +1043,38 @@ test("autojs_adapter lowercase event fallback and demo_recorder boxed/numeric-st
     }
   }
 });
+
+test("demoToCompilerTrace preserves expectedScreenAnchors and expectedNextScreenAnchors", function () {
+  const demo = {
+    demoSchemaVersion: 1,
+    id: "demo_anchors",
+    title: "앵커 보존 테스트",
+    targetPackage: "com.example.shop",
+    steps: [
+      {
+        seq: 1,
+        eventType: "tap",
+        packageName: "com.example.shop",
+        screenAnchors: ["장바구니", "주문하기"],
+        nextScreenAnchors: ["결제수단", "총 결제금액"],
+        targetSnapshot: { id: "btn_order", text: "주문하기" }
+      }
+    ]
+  };
+  const trace = demoRecorderModule.demoToCompilerTrace(demo);
+  assert.equal(trace.length, 2);
+  assert.deepEqual(trace[1].expectedScreenAnchors, ["장바구니", "주문하기"]);
+  assert.deepEqual(trace[1].expectedNextScreenAnchors, ["결제수단", "총 결제금액"]);
+
+  const compiled = macroCompiler.compileTraceToMacro({
+    trace: trace,
+    name: "앵커 매크로",
+    sourceDemoId: demo.id,
+    aiGuidance: "테스트 지침",
+    now: 1700000099000
+  });
+  assert.equal(compiled.sourceDemoId, "demo_anchors");
+  assert.equal(compiled.aiGuidance, "테스트 지침");
+  assert.deepEqual(compiled.steps[1].expectedScreenAnchors, ["장바구니", "주문하기"]);
+  assert.deepEqual(compiled.steps[1].expectedNextScreenAnchors, ["결제수단", "총 결제금액"]);
+});

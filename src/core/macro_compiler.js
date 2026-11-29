@@ -144,6 +144,25 @@ function sanitizeOptionalSelectorField(step, fieldName, allowedActionTypes) {
   }
 }
 
+function sanitizeAnchorList(list) {
+  if (!Array.isArray(list) || list.length === 0) {
+    return undefined;
+  }
+  const clean = [];
+  const seen = {};
+  for (let i = 0; i < list.length && clean.length < 5; i += 1) {
+    if (typeof list[i] !== "string") {
+      continue;
+    }
+    const item = list[i].trim();
+    if (item && !seen[item]) {
+      seen[item] = true;
+      clean.push(item);
+    }
+  }
+  return clean.length > 0 ? clean : undefined;
+}
+
 function sanitizeCompiledStep(step) {
   if (!step || typeof step !== "object") {
     return;
@@ -189,6 +208,59 @@ function sanitizeCompiledStep(step) {
   }
   if (step.type === "finish" && (typeof step.resultMessage !== "string" || !step.resultMessage.trim())) {
     step.resultMessage = "완료";
+  }
+
+  if (step.expectedScreenAnchors !== undefined) {
+    const cleanAnchors = sanitizeAnchorList(step.expectedScreenAnchors);
+    if (cleanAnchors) {
+      step.expectedScreenAnchors = cleanAnchors;
+    } else {
+      delete step.expectedScreenAnchors;
+    }
+  }
+  if (step.expectedNextScreenAnchors !== undefined) {
+    const cleanNextAnchors = sanitizeAnchorList(step.expectedNextScreenAnchors);
+    if (cleanNextAnchors) {
+      step.expectedNextScreenAnchors = cleanNextAnchors;
+    } else {
+      delete step.expectedNextScreenAnchors;
+    }
+  }
+
+  if (step.type === "ai_step") {
+    step.instruction = typeof step.instruction === "string" ? step.instruction.trim() : "";
+    if (step.maxSteps !== undefined) {
+      const n = Math.floor(Number(step.maxSteps));
+      if (!isFinite(n) || n < 1) {
+        step.maxSteps = 8;
+      } else if (n > 20) {
+        step.maxSteps = 20;
+      } else {
+        step.maxSteps = n;
+      }
+    } else {
+      step.maxSteps = 8;
+    }
+    if (typeof step.stopCondition === "string") {
+      const sc = step.stopCondition.trim();
+      if (sc) {
+        step.stopCondition = sc;
+      } else {
+        delete step.stopCondition;
+      }
+    } else {
+      delete step.stopCondition;
+    }
+    if (typeof step.saveAs === "string") {
+      const sa = step.saveAs.trim();
+      if (sa) {
+        step.saveAs = sa;
+      } else {
+        delete step.saveAs;
+      }
+    } else {
+      delete step.saveAs;
+    }
   }
 }
 
@@ -280,6 +352,7 @@ function defaultOnFailureForAction(actionType, fallbackPolicy) {
     actionType === "compute" ||
     actionType === "confirm_user" ||
     actionType === "ask_user" ||
+    actionType === "ai_step" ||
     actionType === "finish"
   ) {
     return "abort";
@@ -383,6 +456,17 @@ function compileTraceToMacro(options) {
     // Strip any remaining volatile nodeIndex across nested fields
     step = stripVolatileNodeIndex(step);
 
+    const anchorSource = entry.expectedScreenAnchors || step.expectedScreenAnchors;
+    const cleanExpectedAnchors = sanitizeAnchorList(anchorSource);
+    if (cleanExpectedAnchors) {
+      step.expectedScreenAnchors = cleanExpectedAnchors;
+    }
+    const nextAnchorSource = entry.expectedNextScreenAnchors || step.expectedNextScreenAnchors;
+    const cleanNextAnchors = sanitizeAnchorList(nextAnchorSource);
+    if (cleanNextAnchors) {
+      step.expectedNextScreenAnchors = cleanNextAnchors;
+    }
+
     // Apply parameterization rules
     if (paramRules.length > 0) {
       step = applyParamRulesToValue(step, paramRules);
@@ -441,6 +525,12 @@ function compileTraceToMacro(options) {
     params: paramsList,
     steps: steps
   };
+  if (typeof opts.sourceDemoId === "string" && opts.sourceDemoId.trim()) {
+    macro.sourceDemoId = opts.sourceDemoId.trim();
+  }
+  if (typeof opts.aiGuidance === "string" && opts.aiGuidance.trim()) {
+    macro.aiGuidance = opts.aiGuidance.trim();
+  }
 
   const validation = schemas.validateMacroDefinition(macro);
   if (!validation.valid) {
@@ -454,10 +544,190 @@ function compileTraceToMacro(options) {
   return macro;
 }
 
+function countAiSteps(macro) {
+  if (!macro || !Array.isArray(macro.steps)) {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < macro.steps.length; i += 1) {
+    if (macro.steps[i] && macro.steps[i].type === "ai_step") {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function compileHybridMacroFromAiOutput(options) {
+  const opts = options || {};
+  const aiData = opts.aiData || {};
+  const demonstration = opts.demonstration || null;
+  const guidance = typeof opts.guidance === "string" ? opts.guidance.trim() : "";
+  const defaultTimeoutMs =
+    typeof opts.defaultTimeoutMs === "number" && opts.defaultTimeoutMs > 0
+      ? opts.defaultTimeoutMs
+      : 8000;
+  const defaultRetryPolicy = opts.defaultRetryPolicy || { maxRetries: 2, delayMs: 500 };
+  const nowMs = typeof opts.now === "number" ? opts.now : Date.now();
+
+  let rawSteps = null;
+  if (Array.isArray(aiData.steps)) {
+    rawSteps = aiData.steps;
+  } else if (typeof aiData.stepsJson === "string" && aiData.stepsJson.trim()) {
+    try {
+      rawSteps = JSON.parse(aiData.stepsJson);
+    } catch (parseErr) {
+      throw CompileError("INVALID_HYBRID_STEPS_JSON", "AI가 반환한 stepsJson 형식이 올바르지 않습니다.");
+    }
+  }
+
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+    throw CompileError("EMPTY_HYBRID_STEPS", "AI 간섭 매크로에 실행할 단계가 없습니다.");
+  }
+
+  const steps = [];
+  const saveAsVars = {};
+  const declaredParamsMap = {};
+  const paramsList = [];
+
+  function registerParam(def) {
+    if (!def || !def.name) {
+      return;
+    }
+    const name = String(def.name).trim();
+    if (!name || declaredParamsMap[name]) {
+      return;
+    }
+    declaredParamsMap[name] = true;
+    const paramEntry = {
+      name: name,
+      type: def.type || "string",
+      required: def.required !== undefined ? Boolean(def.required) : true
+    };
+    if (def.label) {
+      paramEntry.label = String(def.label);
+    }
+    if (def.default !== undefined && def.default !== null && def.default !== "") {
+      paramEntry.default = def.default;
+    }
+    paramsList.push(paramEntry);
+  }
+
+  if (Array.isArray(aiData.params)) {
+    for (let p = 0; p < aiData.params.length; p += 1) {
+      registerParam(aiData.params[p]);
+    }
+  }
+
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const raw = rawSteps[i];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      continue;
+    }
+
+    let step = deepClone(raw);
+    schemas.normalizeActionJsonFields(step);
+    step = stripVolatileNodeIndex(step);
+    sanitizeCompiledStep(step);
+
+    if (step.type === "ai_step") {
+      if (!step.instruction) {
+        throw CompileError("INVALID_AI_STEP", "ai_step requires non-empty instruction");
+      }
+    } else if (SELECTOR_ACTION_TYPES.indexOf(step.type) !== -1) {
+      if (!hasStableIdentity(step.selector)) {
+        if (step.type === "wait_for" || step.type === "assert") {
+          continue;
+        }
+        throw CompileError(
+          "UNSTABLE_SELECTOR",
+          `Hybrid macro step[${i}] (${step.type}) requires a stable selector without nodeIndex`
+        );
+      }
+    }
+
+    if (typeof step.saveAs === "string" && step.saveAs.trim()) {
+      saveAsVars[step.saveAs.trim()] = true;
+    }
+    if (step.type === "ask_user" && Array.isArray(step.fields)) {
+      for (let f = 0; f < step.fields.length; f += 1) {
+        const fld = step.fields[f];
+        const fName = typeof fld === "string" ? fld : fld && fld.name;
+        if (fName) {
+          saveAsVars[fName] = true;
+        }
+      }
+    }
+
+    if (step.timeoutMs === undefined) {
+      step.timeoutMs = defaultTimeoutMs;
+    }
+    if (step.retryPolicy === undefined) {
+      step.retryPolicy = {
+        maxRetries: defaultRetryPolicy.maxRetries,
+        delayMs: defaultRetryPolicy.delayMs
+      };
+    }
+    if (step.onFailure === undefined) {
+      step.onFailure = defaultOnFailureForAction(step.type, opts.defaultOnFailure);
+    }
+
+    steps.push(step);
+  }
+
+  if (steps.length === 0) {
+    throw CompileError("EMPTY_HYBRID_STEPS", "유효한 하이브리드 매크로 단계가 없습니다.");
+  }
+
+  const referencedParams = extractTemplateParamNames(steps);
+  for (let r = 0; r < referencedParams.length; r += 1) {
+    const pName = referencedParams[r];
+    if (!saveAsVars[pName]) {
+      registerParam({ name: pName, type: "string", required: true });
+    }
+  }
+
+  const macroName =
+    (typeof opts.name === "string" && opts.name.trim()) ||
+    (typeof aiData.name === "string" && aiData.name.trim()) ||
+    (demonstration && demonstration.title ? `${demonstration.title} (AI)` : "AI 간섭 매크로");
+  const targetPackage =
+    (typeof aiData.targetPackage === "string" && aiData.targetPackage.trim()) ||
+    (demonstration && typeof demonstration.targetPackage === "string" ? demonstration.targetPackage.trim() : "");
+
+  const macro = {
+    schemaVersion: schemas.MACRO_SCHEMA_VERSION,
+    id: opts.id ? String(opts.id).trim() : `hybrid_${nowMs}`,
+    name: macroName.slice(0, 40),
+    targetPackage: targetPackage,
+    createdAt: new Date(nowMs).toISOString(),
+    params: paramsList,
+    steps: steps
+  };
+  if (demonstration && typeof demonstration.id === "string" && demonstration.id.trim()) {
+    macro.sourceDemoId = demonstration.id.trim();
+  }
+  if (guidance) {
+    macro.aiGuidance = guidance;
+  }
+
+  const validation = schemas.validateMacroDefinition(macro);
+  if (!validation.valid) {
+    throw CompileError(
+      "INVALID_COMPILED_MACRO",
+      `Compiled hybrid macro failed schema validation: ${validation.errors.join("; ")}`,
+      { errors: validation.errors }
+    );
+  }
+
+  return macro;
+}
+
 module.exports = {
   CompileError: CompileError,
   normalizeSelectorFromSnapshot: normalizeSelectorFromSnapshot,
   stripVolatileNodeIndex: stripVolatileNodeIndex,
   extractTemplateParamNames: extractTemplateParamNames,
-  compileTraceToMacro: compileTraceToMacro
+  countAiSteps: countAiSteps,
+  compileTraceToMacro: compileTraceToMacro,
+  compileHybridMacroFromAiOutput: compileHybridMacroFromAiOutput
 };

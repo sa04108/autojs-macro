@@ -170,6 +170,10 @@ function createFloatingPanel(deps) {
     typeof options.onToggleRecord === "function" ? options.onToggleRecord : function () {};
   const onDeleteDemo =
     typeof options.onDeleteDemo === "function" ? options.onDeleteDemo : function () {};
+  const onCompileDemoWithAi =
+    typeof options.onCompileDemoWithAi === "function"
+      ? options.onCompileDemoWithAi
+      : function () {};
   const decisionAutoLogThresholdMs =
     typeof options.decisionAutoLogThresholdMs === "number" &&
     isFinite(options.decisionAutoLogThresholdMs) &&
@@ -211,6 +215,9 @@ function createFloatingPanel(deps) {
   let expandedMacroIds = {};
   let demosList = [];
   let expandedDemoIds = {};
+  let selectedDemoId = "";
+  let inputFeedback = "";
+  let inputFeedbackTimer = null;
   let recentPrompts = [];
   let contextInfo = {
     targetPackage: "",
@@ -565,6 +572,159 @@ function createFloatingPanel(deps) {
       clearTimeout(resultDismissTimer);
       resultDismissTimer = null;
     }
+  }
+
+  function clearInputFeedbackTimer() {
+    if (inputFeedbackTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(inputFeedbackTimer);
+      inputFeedbackTimer = null;
+    }
+  }
+
+  function findDemoById(demoId) {
+    const id = String(demoId || "").trim();
+    if (!id) {
+      return null;
+    }
+    for (let i = 0; i < demosList.length; i += 1) {
+      if (demosList[i] && String(demosList[i].id) === id) {
+        return demosList[i];
+      }
+    }
+    return null;
+  }
+
+  function renderSelectedDemoBanner() {
+    if (!floatWin) {
+      return;
+    }
+    const demo = findDemoById(selectedDemoId);
+    if (!demo) {
+      selectedDemoId = "";
+    }
+    runUi(function () {
+      try {
+        if (
+          floatWin.linkedDemoBar &&
+          typeof android !== "undefined" &&
+          android.view &&
+          android.view.View
+        ) {
+          floatWin.linkedDemoBar.setVisibility(
+            demo ? android.view.View.VISIBLE : android.view.View.GONE
+          );
+        }
+        if (floatWin.tvLinkedDemoLabel) {
+          if (demo) {
+            const stepCount = Array.isArray(demo.steps) ? demo.steps.length : 0;
+            floatWin.tvLinkedDemoLabel.setText(
+              `연결된 녹화: ${demo.title || demo.id} (${stepCount}단계)`
+            );
+          } else {
+            floatWin.tvLinkedDemoLabel.setText("");
+          }
+        }
+        if (floatWin.tvAiGuide) {
+          floatWin.tvAiGuide.setText(
+            demo
+              ? "연결된 녹화를 뼈대로 AI가 실행합니다 (비워두면 녹화 흐름 그대로 유연 실행)"
+              : "AI가 화면을 직접 조작 (토큰 사용 · 완료 시 매크로 저장)"
+          );
+        }
+        if (floatWin.cmdInput && typeof floatWin.cmdInput.setHint === "function") {
+          floatWin.cmdInput.setHint(
+            demo
+              ? "예: 이 녹화대로 하되 금액만 3만원으로 입력해줘 (비워두면 녹화 흐름대로 실행)"
+              : "무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)"
+          );
+        }
+      } catch (err) {
+        // Ignore linked demo banner render error
+      }
+    });
+  }
+
+  function renderInputFeedbackUi() {
+    if (!floatWin) {
+      return;
+    }
+    runUi(function () {
+      try {
+        const hasMsg = Boolean(inputFeedback);
+        if (
+          floatWin.tvCmdFeedback &&
+          typeof android !== "undefined" &&
+          android.view &&
+          android.view.View
+        ) {
+          floatWin.tvCmdFeedback.setVisibility(
+            hasMsg ? android.view.View.VISIBLE : android.view.View.GONE
+          );
+        }
+        if (floatWin.tvCmdFeedback) {
+          floatWin.tvCmdFeedback.setText(inputFeedback || "");
+        }
+        if (floatWin.cmdInput) {
+          applyBackgroundDrawable(
+            floatWin.cmdInput,
+            COLORS.inset,
+            10,
+            1,
+            hasMsg ? COLORS.warning : COLORS.border
+          );
+        }
+      } catch (err) {
+        // Ignore input feedback render error
+      }
+    });
+  }
+
+  function clearInputFeedback() {
+    clearInputFeedbackTimer();
+    if (!inputFeedback) {
+      return;
+    }
+    inputFeedback = "";
+    renderInputFeedbackUi();
+  }
+
+  function showInputFeedback(message, durationMs) {
+    const msg = String(message || "").trim();
+    if (!msg) {
+      clearInputFeedback();
+      return;
+    }
+    clearInputFeedbackTimer();
+    inputFeedback = msg;
+    renderInputFeedbackUi();
+    if (floatWin && floatWin.cmdInput && typeof floatWin.cmdInput.requestFocus === "function") {
+      runUi(function () {
+        try {
+          applyFocusFlag(true);
+          floatWin.cmdInput.requestFocus();
+        } catch (err) {
+          // Ignore focus error
+        }
+      });
+    }
+    const autoClearMs =
+      typeof durationMs === "number" && durationMs >= 0 ? durationMs : 3000;
+    if (autoClearMs > 0 && typeof setTimeout === "function") {
+      inputFeedbackTimer = setTimeout(function () {
+        inputFeedbackTimer = null;
+        inputFeedback = "";
+        renderInputFeedbackUi();
+      }, autoClearMs);
+    }
+  }
+
+  function setSelectedDemo(demoId) {
+    const cleanId = String(demoId || "").trim();
+    const matched = findDemoById(cleanId);
+    selectedDemoId = matched ? String(matched.id) : "";
+    clearInputFeedback();
+    renderSelectedDemoBanner();
+    return Boolean(matched);
   }
 
   function clearDecisionTimers() {
@@ -1376,6 +1536,7 @@ function createFloatingPanel(deps) {
           chip.setLayoutParams(lp);
           chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
           chip.setOnClickListener(function () {
+            clearInputFeedback();
             if (floatWin && floatWin.cmdInput) {
               floatWin.cmdInput.setText(item.prompt);
               if (typeof floatWin.cmdInput.requestFocus === "function") {
@@ -1517,10 +1678,57 @@ function createFloatingPanel(deps) {
       onDeleteDemo(demoId);
     });
 
+    const dActionRow = new android.widget.LinearLayout(context);
+    dActionRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+    dActionRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+    const dActionRowLp = new android.widget.LinearLayout.LayoutParams(
+      android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+    );
+    dActionRowLp.setMargins(0, dpToPx(6), 0, 0);
+    dActionRow.setLayoutParams(dActionRowLp);
+
+    const btnLinkDemoAi = new android.widget.TextView(context);
+    btnLinkDemoAi.setText("AI 연결");
+    btnLinkDemoAi.setTextSize(10);
+    btnLinkDemoAi.setTypeface(null, android.graphics.Typeface.BOLD);
+    btnLinkDemoAi.setSingleLine(true);
+    btnLinkDemoAi.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnLinkDemoAi, "#FFFFFF");
+    applyBackgroundDrawable(btnLinkDemoAi, COLORS.primary, 8);
+    const linkBtnLp = new android.widget.LinearLayout.LayoutParams(0, dpToPx(28), 1);
+    linkBtnLp.setMargins(0, 0, dpToPx(6), 0);
+    btnLinkDemoAi.setLayoutParams(linkBtnLp);
+    btnLinkDemoAi.setOnClickListener(function () {
+      setSelectedDemo(demoId);
+      setTab("ai");
+      if (floatWin && floatWin.cmdInput && typeof floatWin.cmdInput.requestFocus === "function") {
+        applyFocusFlag(true);
+        floatWin.cmdInput.requestFocus();
+      }
+    });
+
+    const btnBuildAiMacro = new android.widget.TextView(context);
+    btnBuildAiMacro.setText("AI 매크로 만들기");
+    btnBuildAiMacro.setTextSize(10);
+    btnBuildAiMacro.setTypeface(null, android.graphics.Typeface.BOLD);
+    btnBuildAiMacro.setSingleLine(true);
+    btnBuildAiMacro.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnBuildAiMacro, COLORS.textPrimary);
+    applyBackgroundDrawable(btnBuildAiMacro, COLORS.elevatedStrong, 8);
+    btnBuildAiMacro.setLayoutParams(new android.widget.LinearLayout.LayoutParams(0, dpToPx(28), 1));
+    btnBuildAiMacro.setOnClickListener(function () {
+      onCompileDemoWithAi(demoId);
+    });
+
+    dActionRow.addView(btnLinkDemoAi);
+    dActionRow.addView(btnBuildAiMacro);
+
     dTopRow.addView(dInfoCol);
     dTopRow.addView(btnDemoSteps);
     dTopRow.addView(btnDemoDel);
     dCard.addView(dTopRow);
+    dCard.addView(dActionRow);
     dCard.addView(dStepsBox);
     return dCard;
   }
@@ -1528,10 +1736,22 @@ function createFloatingPanel(deps) {
   function buildMacroCardView(macro, index) {
     const macroId = String((macro && macro.id) || index);
     const steps = macro && Array.isArray(macro.steps) ? macro.steps : [];
+    let aiStepCount = 0;
+    for (let stIdx = 0; stIdx < steps.length; stIdx += 1) {
+      if (steps[stIdx] && steps[stIdx].type === "ai_step") {
+        aiStepCount += 1;
+      }
+    }
 
     const card = new android.widget.LinearLayout(context);
     card.setOrientation(android.widget.LinearLayout.VERTICAL);
-    applyBackgroundDrawable(card, COLORS.elevated, 10, 1, COLORS.border);
+    applyBackgroundDrawable(
+      card,
+      COLORS.elevated,
+      10,
+      1,
+      aiStepCount > 0 ? COLORS.blueDot : COLORS.border
+    );
     card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
     const cardLp = new android.widget.LinearLayout.LayoutParams(
       android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1566,7 +1786,13 @@ function createFloatingPanel(deps) {
 
     const metaTv = new android.widget.TextView(context);
     const targetPkgLabel = macro && macro.targetPackage ? `${macro.targetPackage} · ` : "";
-    metaTv.setText(`${targetPkgLabel}${steps.length}단계 · 토큰 0 고속 재생`);
+    let modeSummary = "토큰 0 고속 재생";
+    if (aiStepCount > 0) {
+      modeSummary = `AI 간섭 ${aiStepCount}곳 포함`;
+    } else if (macro && macro.sourceDemoId) {
+      modeSummary = "녹화 연동 · 0-토큰 재생";
+    }
+    metaTv.setText(`${targetPkgLabel}${steps.length}단계 · ${modeSummary}`);
     metaTv.setTextSize(10);
     metaTv.setSingleLine(true);
     if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
@@ -2026,7 +2252,10 @@ function createFloatingPanel(deps) {
     applyFullscreenIconButton(created.btnToggleFullscreen, isFullscreen);
     applyBackgroundDrawable(created.btnCollapsePanel, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.tabBar, COLORS.inset, 10, 1, COLORS.border);
+    applyBackgroundDrawable(created.linkedDemoBar, COLORS.elevated, 8, 1, COLORS.blueDot);
+    applyBackgroundDrawable(created.btnClearLinkedDemo, COLORS.elevatedStrong, 6);
     applyBackgroundDrawable(created.cmdInput, COLORS.inset, 10, 1, COLORS.border);
+    applyBackgroundDrawable(created.tvCmdFeedback, COLORS.warningSoft, 8);
     applyBackgroundDrawable(created.btnClearCmd, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnRunAi, COLORS.primary, 10);
     applyBackgroundDrawable(created.btnRecordDemo, COLORS.elevatedStrong, 10);
@@ -2128,7 +2357,12 @@ function createFloatingPanel(deps) {
       "      </horizontal>" +
       '      <vertical id="tabContentAi" padding="12">' +
       '        <text id="tvAiGuide" text="AI가 화면을 직접 조작 (토큰 사용 · 완료 시 매크로 저장)" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginBottom="6"/>' +
+      '        <horizontal id="linkedDemoBar" visibility="gone" w="*" h="28" paddingLeft="8" paddingRight="6" marginBottom="6" gravity="center_vertical">' +
+      '          <text id="tvLinkedDemoLabel" text="" w="0" layout_weight="1" textColor="#93C5FD" textSize="10sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '          <text id="btnClearLinkedDemo" text="×" w="22" h="20" gravity="center" singleLine="true" clickable="true" textColor="#CBD5E1" textSize="11sp" textStyle="bold"/>' +
+      "        </horizontal>" +
       `        <input id="cmdInput" w="*" minHeight="${cmdInputMinHeightDp}" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>` +
+      '        <text id="tvCmdFeedback" visibility="gone" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" text="" textColor="#FDE68A" textSize="10sp"/>' +
       '        <horizontal id="recentChipsRow" w="*" marginTop="6" gravity="center_vertical"/>' +
       '        <text id="tvAiMeta" text="모델: gemini-4-hydrogen · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
       '        <horizontal w="*" h="38" marginTop="8" gravity="center_vertical">' +
@@ -2285,14 +2519,44 @@ function createFloatingPanel(deps) {
     // AI Tab buttons
     if (created.cmdInput && typeof created.cmdInput.on === "function") {
       created.cmdInput.on("click", function () {
+        clearInputFeedback();
         applyFocusFlag(true);
         if (typeof created.cmdInput.requestFocus === "function") {
           created.cmdInput.requestFocus();
         }
       });
     }
+    try {
+      if (
+        created.cmdInput &&
+        typeof created.cmdInput.addTextChangedListener === "function" &&
+        typeof android !== "undefined" &&
+        android.text &&
+        android.text.TextWatcher
+      ) {
+        created.cmdInput.addTextChangedListener(
+          new android.text.TextWatcher({
+            beforeTextChanged: function () {},
+            onTextChanged: function (s) {
+              if (s && String(s).trim()) {
+                clearInputFeedback();
+              }
+            },
+            afterTextChanged: function () {}
+          })
+        );
+      }
+    } catch (watcherErr) {
+      // Ignore optional TextWatcher error on unsupported runtimes
+    }
+    if (created.btnClearLinkedDemo && typeof created.btnClearLinkedDemo.on === "function") {
+      created.btnClearLinkedDemo.on("click", function () {
+        setSelectedDemo("");
+      });
+    }
     if (created.btnClearCmd && typeof created.btnClearCmd.on === "function") {
       created.btnClearCmd.on("click", function () {
+        clearInputFeedback();
         if (created.cmdInput && typeof created.cmdInput.setText === "function") {
           created.cmdInput.setText("");
         }
@@ -2304,7 +2568,10 @@ function createFloatingPanel(deps) {
           created.cmdInput && typeof created.cmdInput.text === "function"
             ? String(created.cmdInput.text() || "").trim()
             : "";
-        onCommand(cmdText);
+        if (cmdText || selectedDemoId) {
+          clearInputFeedback();
+        }
+        onCommand(cmdText, { demoId: selectedDemoId || "" });
       });
     }
     if (created.btnRecordDemo && typeof created.btnRecordDemo.on === "function") {
@@ -2451,6 +2718,8 @@ function createFloatingPanel(deps) {
     setMode(currentMode);
     setVisible(true);
     renderContextAndReadiness();
+    renderSelectedDemoBanner();
+    renderInputFeedbackUi();
     renderPromptChips();
     renderMacroList();
     renderTabs();
@@ -2613,8 +2882,11 @@ function createFloatingPanel(deps) {
         (evtOrInfo.phase === "think" || evtOrInfo.phase === "think_status")
       ) {
         startDecisionTracking(`agent:${evtOrInfo.step || 0}`);
-      } else if (evtOrInfo.source === "macro" && evtOrInfo.phase === "ai_heal") {
-        startDecisionTracking(`macro_heal:${evtOrInfo.step || 0}`);
+      } else if (
+        evtOrInfo.source === "macro" &&
+        (evtOrInfo.phase === "ai_heal" || evtOrInfo.phase === "ai_step")
+      ) {
+        startDecisionTracking(`macro:${evtOrInfo.phase}:${evtOrInfo.step || 0}`);
       } else if (evtOrInfo.phase) {
         stopDecisionTracking();
       }
@@ -2679,6 +2951,10 @@ function createFloatingPanel(deps) {
 
   function setDemos(demos) {
     demosList = Array.isArray(demos) ? demos.slice() : [];
+    if (selectedDemoId && !findDemoById(selectedDemoId)) {
+      selectedDemoId = "";
+    }
+    renderSelectedDemoBanner();
     renderMacroList();
   }
 
@@ -2736,6 +3012,7 @@ function createFloatingPanel(deps) {
   function destroy() {
     clearIdleDimTimer();
     clearResultTimer();
+    clearInputFeedbackTimer();
     stopDecisionTracking();
     cancelSnapAnimation();
     unregisterOrientationCallbacks();
@@ -2815,6 +3092,9 @@ function createFloatingPanel(deps) {
     setContextInfo: setContextInfo,
     setMacros: setMacros,
     setDemos: setDemos,
+    setSelectedDemo: setSelectedDemo,
+    showInputFeedback: showInputFeedback,
+    clearInputFeedback: clearInputFeedback,
     setRecentPrompts: setRecentPrompts,
     appendLog: appendLog,
     getLogs: function () {
@@ -2847,6 +3127,8 @@ function createFloatingPanel(deps) {
         logCount: executionLogs.length,
         macroCount: macrosList.length,
         demoCount: demosList.length,
+        selectedDemoId: selectedDemoId,
+        inputFeedback: inputFeedback,
         stopPending: stopPending,
         result: currentResult
       };
