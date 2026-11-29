@@ -10,8 +10,11 @@ const {
   computeDockPositionFromState,
   computePanelPosition,
   computeRunningHudPosition,
+  computeResponsiveOverlayLayout,
   interpolate,
+  formatClockTime,
   formatMacroStepLabel,
+  formatRunningLogEntry,
   formatProgressTicker
 } = require("../src/ui/floating_drag");
 
@@ -130,4 +133,70 @@ test("formatMacroStepLabel and formatProgressTicker format readable Korean descr
   });
   assert.equal(macroHeal.title, "매크로 2/4 · AI 예외 복구 중");
   assert.equal(macroHeal.dotState, "warning");
+});
+
+test("computeResponsiveOverlayLayout adapts HUD, panel, and scroll heights safely for portrait and landscape", () => {
+  // Portrait 1080x2400 @ 3x (360x800dp)
+  const portrait = computeResponsiveOverlayLayout(1080, 2400, 3, { top: 96, bottom: 114, left: 0, right: 0 });
+  assert.equal(portrait.isLandscape, false);
+  assert.equal(portrait.panelWidthDp, 320);
+  assert.equal(portrait.hudWidthDp, 328);
+  assert.equal(portrait.runningLogScrollHeightDp, 160);
+  assert.equal(portrait.cmdInputMinHeightDp, 66);
+
+  // Landscape 2400x1080 @ 3x (800x360dp)
+  const landscape = computeResponsiveOverlayLayout(2400, 1080, 3, { top: 96, bottom: 36, left: 24, right: 24 });
+  assert.equal(landscape.isLandscape, true);
+  assert.equal(landscape.panelWidthDp, 360);
+  assert.equal(landscape.hudWidthDp, 420);
+  assert.equal(landscape.cmdInputMinHeightDp, 44);
+  assert.ok(52 + 49 + landscape.runningLogScrollHeightDp <= landscape.usableHdp);
+
+  // Very short landscape 1600x720 @ 3x (533x240dp)
+  const shortLand = computeResponsiveOverlayLayout(1600, 720, 3, { top: 84, bottom: 36, left: 24, right: 24 });
+  assert.equal(shortLand.isLandscape, true);
+  assert.ok(shortLand.runningLogScrollHeightDp >= 72);
+  assert.ok(52 + 49 + shortLand.runningLogScrollHeightDp <= shortLand.usableHdp);
+});
+
+test("formatRunningLogEntry and formatProgressTicker handle AI decision and retry lifecycle events", () => {
+  const ts = new Date(2026, 0, 1, 9, 5, 3).getTime();
+  assert.equal(formatClockTime(ts), "09:05:03");
+
+  const obsLine = formatRunningLogEntry(
+    { source: "agent", phase: "observe", step: 1, maxSteps: 10, packageName: "com.app", nodeCount: 14 },
+    ts
+  );
+  assert.ok(obsLine.includes("[09:05:03] [AI 1/10]"));
+  assert.ok(obsLine.includes("요소 14개"));
+
+  const retryEvt = {
+    source: "agent",
+    phase: "think_status",
+    step: 1,
+    maxSteps: 10,
+    apiEvent: { type: "request_retry", model: "gemini-4-hydrogen", attempt: 1, maxAttempts: 4, code: "HTTP_429", delayMs: 2000 }
+  };
+  const retryLine = formatRunningLogEntry(retryEvt, ts);
+  assert.ok(retryLine.includes("API 재시도 대기 2.0초"));
+  assert.ok(retryLine.includes("HTTP_429"));
+  const retryTicker = formatProgressTicker(retryEvt);
+  assert.equal(retryTicker.dotState, "warning");
+  assert.ok(retryTicker.subtitle.includes("HTTP_429"));
+
+  const doneLine = formatRunningLogEntry(
+    {
+      source: "agent",
+      phase: "think_done",
+      step: 1,
+      maxSteps: 10,
+      durationMs: 4250,
+      valid: true,
+      thought: "확인 버튼을 누릅니다",
+      action: { type: "tap", selector: { text: "확인" } }
+    },
+    ts
+  );
+  assert.ok(doneLine.includes("판단 완료 (4.3초)"));
+  assert.ok(doneLine.includes('"확인" 탭'));
 });

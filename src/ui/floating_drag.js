@@ -274,6 +274,165 @@ function formatActionShort(action) {
   return type || "동작";
 }
 
+function computeResponsiveOverlayLayout(screenW, screenH, density, insets) {
+  const ins = normalizeInsets(insets);
+  const sw = Math.max(1, Number(screenW) || 1080);
+  const sh = Math.max(1, Number(screenH) || 2400);
+  const dens = typeof density === "number" && isFinite(density) && density > 0 ? density : 3;
+  const isLandscape = sw > sh;
+
+  const screenWdp = sw / dens;
+  const screenHdp = sh / dens;
+  const usableWdp = Math.max(200, (sw - ins.left - ins.right) / dens);
+  const usableHdp = Math.max(180, (sh - ins.top - ins.bottom) / dens);
+
+  const panelWidthDp = isLandscape
+    ? Math.min(360, Math.max(260, Math.floor(usableWdp) - 48))
+    : Math.min(320, Math.max(240, Math.floor(usableWdp) - 24));
+
+  const hudWidthDp = isLandscape
+    ? Math.min(420, Math.max(260, Math.floor(usableWdp) - 48))
+    : Math.min(328, Math.max(240, Math.floor(usableWdp) - 24));
+
+  const runningLogScrollHeightDp = Math.max(72, Math.min(160, Math.floor(usableHdp - 110)));
+  const macroScrollHeightDp = Math.max(68, Math.min(200, Math.floor(usableHdp - 170)));
+  const analysisScrollHeightDp = Math.max(68, Math.min(152, Math.floor(usableHdp - 200)));
+  const cmdInputMinHeightDp = isLandscape && usableHdp < 340 ? 44 : 66;
+
+  return {
+    isLandscape: isLandscape,
+    screenWdp: Math.round(screenWdp),
+    screenHdp: Math.round(screenHdp),
+    usableWdp: Math.round(usableWdp),
+    usableHdp: Math.round(usableHdp),
+    panelWidthDp: panelWidthDp,
+    hudWidthDp: hudWidthDp,
+    runningLogScrollHeightDp: runningLogScrollHeightDp,
+    macroScrollHeightDp: macroScrollHeightDp,
+    analysisScrollHeightDp: analysisScrollHeightDp,
+    cmdInputMinHeightDp: cmdInputMinHeightDp
+  };
+}
+
+function padTwo(n) {
+  const num = Math.floor(Number(n) || 0);
+  return num < 10 ? "0" + String(num) : String(num);
+}
+
+function formatClockTime(tsMs) {
+  const d = typeof tsMs === "number" && isFinite(tsMs) ? new Date(tsMs) : new Date();
+  return `${padTwo(d.getHours())}:${padTwo(d.getMinutes())}:${padTwo(d.getSeconds())}`;
+}
+
+function formatDurationSeconds(ms) {
+  const val = Number(ms);
+  if (!isFinite(val) || val < 0) {
+    return "0.0초";
+  }
+  return `${(val / 1000).toFixed(1)}초`;
+}
+
+function formatRunningLogEntry(evt, tsMs) {
+  if (!evt || typeof evt !== "object") {
+    return "";
+  }
+  const timeTag = `[${formatClockTime(tsMs)}]`;
+  const source = evt.source || "task";
+
+  if (source === "agent") {
+    const stepText = evt.step ? `${evt.step}${evt.maxSteps ? `/${evt.maxSteps}` : ""}` : "";
+    const prefix = stepText ? `[AI ${stepText}]` : "[AI]";
+
+    if (evt.phase === "observe") {
+      const pkg = evt.packageName ? `${evt.packageName} · ` : "";
+      const nodes = typeof evt.nodeCount === "number" ? `요소 ${evt.nodeCount}개` : "화면 구조 수집";
+      const loading = evt.hasLoadingIndicator ? " (로딩 감지)" : "";
+      return `${timeTag} ${prefix} 화면 분석 완료 (${pkg}${nodes}${loading})`;
+    }
+    if (evt.phase === "vision") {
+      return `${timeTag} ${prefix} 화면 이미지 캡처 시도 중...`;
+    }
+    if (evt.phase === "vision_done") {
+      return evt.ok
+        ? `${timeTag} ${prefix} 화면 이미지 캡처 완료`
+        : `${timeTag} ${prefix} 이미지 캡처 생략 (${evt.reason || "텍스트 모드 유지"})`;
+    }
+    if (evt.phase === "think") {
+      const modelLabel = evt.model ? evt.model : "Gemini";
+      const imgLabel = evt.hasImage ? " + 이미지" : "";
+      return `${timeTag} ${prefix} 동작 판단 시작 (${modelLabel}${imgLabel})`;
+    }
+    if (evt.phase === "think_status" && evt.apiEvent) {
+      const api = evt.apiEvent;
+      const attemptLabel =
+        api.attempt && api.maxAttempts ? `시도 ${api.attempt}/${api.maxAttempts}` : "요청";
+      if (api.type === "request_start") {
+        return `${timeTag} ${prefix} API 요청 전송 (${api.model || "Gemini"} · ${attemptLabel})`;
+      }
+      if (api.type === "request_retry") {
+        const waitSec = formatDurationSeconds(api.delayMs || 0);
+        const reason = api.code || (api.status ? `HTTP_${api.status}` : "네트워크 오류");
+        return `${timeTag} ${prefix} API 재시도 대기 ${waitSec} (${reason} · ${attemptLabel})`;
+      }
+      if (api.type === "request_done") {
+        return `${timeTag} ${prefix} API 응답 수신 (${formatDurationSeconds(api.durationMs)})`;
+      }
+      if (api.type === "request_error") {
+        const errCode = api.code || (api.status ? `HTTP_${api.status}` : "오류");
+        return `${timeTag} ${prefix} API 요청 실패 (${errCode} · ${formatDurationSeconds(api.durationMs)})`;
+      }
+      return "";
+    }
+    if (evt.phase === "think_done") {
+      const dur = formatDurationSeconds(evt.durationMs);
+      if (evt.valid === false) {
+        const errs = Array.isArray(evt.errors) ? evt.errors.join(", ") : "형식 오류";
+        return `${timeTag} ${prefix} 응답 형식 오류 (${dur}): ${errs}`;
+      }
+      const actionShort = formatActionShort(evt.action);
+      const thoughtText = evt.thought ? ` — ${String(evt.thought).slice(0, 80)}` : "";
+      return `${timeTag} ${prefix} 판단 완료 (${dur}): ${actionShort}${thoughtText}`;
+    }
+    if (evt.phase === "stuck") {
+      const actionShort = formatActionShort(evt.action);
+      return evt.shouldAbort
+        ? `${timeTag} ${prefix} 반복 정체 감지로 작업 중단 (${actionShort})`
+        : `${timeTag} ${prefix} 동일 화면 반복 감지, 다른 전략 재시도 (${actionShort})`;
+    }
+    if (evt.phase === "act") {
+      const actionShort = formatActionShort(evt.action);
+      return `${timeTag} ${prefix} 동작 실행: ${actionShort}`;
+    }
+    if (evt.phase === "step_done") {
+      const actionShort = formatActionShort(evt.action);
+      const dur = typeof evt.durationMs === "number" ? ` (${formatDurationSeconds(evt.durationMs)})` : "";
+      return evt.ok
+        ? `${timeTag} ${prefix} 단계 완료: ${actionShort}${dur}`
+        : `${timeTag} ${prefix} 단계 실패: ${actionShort} (${evt.reason || "확인 중"})${dur}`;
+    }
+  }
+
+  if (source === "macro") {
+    const stepText = evt.step ? `${evt.step}${evt.totalSteps ? `/${evt.totalSteps}` : ""}` : "";
+    const prefix = stepText ? `[매크로 ${stepText}]` : "[매크로]";
+    const actionShort = formatActionShort(evt.action);
+    if (evt.phase === "retry") {
+      return `${timeTag} ${prefix} 대상 재시도 (${evt.attempt || 1}회): ${actionShort}`;
+    }
+    if (evt.phase === "ai_heal") {
+      return `${timeTag} ${prefix} AI 예외 복구 요청: ${actionShort}`;
+    }
+    if (evt.phase === "step_done") {
+      return evt.ok
+        ? `${timeTag} ${prefix} 단계 완료: ${actionShort}`
+        : `${timeTag} ${prefix} 단계 실패: ${actionShort} (${evt.reason || "오류"})`;
+    }
+    return `${timeTag} ${prefix} 실행: ${actionShort}`;
+  }
+
+  return "";
+}
+
 function formatProgressTicker(evt) {
   if (!evt || typeof evt !== "object") {
     return {
@@ -309,11 +468,63 @@ function formatProgressTicker(evt) {
         dotState: "running"
       };
     }
+    if (evt.phase === "vision_done") {
+      return {
+        title: `${prefix} · 화면 분석 준비`,
+        subtitle: evt.ok ? "캡처 이미지로 판단을 준비합니다" : "UI 텍스트 기반으로 판단을 진행합니다",
+        dotState: "running"
+      };
+    }
     if (evt.phase === "think") {
       return {
         title: `${prefix} · 다음 동작 판단 중`,
         subtitle: "Gemini가 최적의 동작을 선택하고 있습니다",
         dotState: "running"
+      };
+    }
+    if (evt.phase === "think_status" && evt.apiEvent) {
+      const api = evt.apiEvent;
+      if (api.type === "request_retry") {
+        const waitSec = formatDurationSeconds(api.delayMs || 0);
+        return {
+          title: `${prefix} · API 재시도 대기`,
+          subtitle: `${api.code || "일시 오류"} · ${waitSec} 후 재시도 (${api.attempt || 1}/${api.maxAttempts || 1})`,
+          dotState: "warning"
+        };
+      }
+      if (api.type === "request_start" && api.attempt > 1) {
+        return {
+          title: `${prefix} · 다음 동작 판단 중`,
+          subtitle: `Gemini 재요청 중 (${api.attempt}/${api.maxAttempts})`,
+          dotState: "running"
+        };
+      }
+      return {
+        title: `${prefix} · 다음 동작 판단 중`,
+        subtitle: "Gemini 응답을 기다리고 있습니다",
+        dotState: "running"
+      };
+    }
+    if (evt.phase === "think_done") {
+      if (evt.valid === false) {
+        return {
+          title: `${prefix} · 응답 재확인`,
+          subtitle: "응답 형식을 보정해 다시 판단합니다",
+          dotState: "warning"
+        };
+      }
+      const actionShort = formatActionShort(evt.action);
+      return {
+        title: `${prefix} · 판단 완료`,
+        subtitle: evt.thought ? String(evt.thought).slice(0, 60) : `${actionShort} 준비 중`,
+        dotState: "running"
+      };
+    }
+    if (evt.phase === "stuck") {
+      return {
+        title: `${prefix} · 전략 변경 중`,
+        subtitle: "동일 화면 반복이 감지되어 다른 방법을 시도합니다",
+        dotState: "warning"
       };
     }
     if (evt.phase === "act") {
@@ -388,7 +599,10 @@ module.exports = {
   computeDockPositionFromState: computeDockPositionFromState,
   computePanelPosition: computePanelPosition,
   computeRunningHudPosition: computeRunningHudPosition,
+  computeResponsiveOverlayLayout: computeResponsiveOverlayLayout,
   interpolate: interpolate,
+  formatClockTime: formatClockTime,
   formatMacroStepLabel: formatMacroStepLabel,
+  formatRunningLogEntry: formatRunningLogEntry,
   formatProgressTicker: formatProgressTicker
 };

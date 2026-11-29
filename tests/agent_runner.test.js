@@ -532,7 +532,7 @@ test("healStep blocks blockedPackages before calling Gemini API", () => {
   assert.equal(gemini.promptsSeen.length, 0);
 });
 
-test("runAgentTask emits onProgress phases (observe, think, act, step_done)", () => {
+test("runAgentTask emits onProgress phases (observe, think, think_status, think_done, act, step_done)", () => {
   const events = [];
   const adapter = createAutoJsAdapter({
     getWindows: () => [
@@ -542,24 +542,37 @@ test("runAgentTask emits onProgress phases (observe, think, act, step_done)", ()
       }
     ]
   });
-  const gemini = makeScriptedGeminiClient([
+  const baseGemini = makeScriptedGeminiClient([
     { thought: "Finish immediately", action: { type: "finish", resultMessage: "done" } }
   ]);
+  const gemini = {
+    generateJson: (opts) => {
+      if (typeof opts.onStatus === "function") {
+        opts.onStatus({ type: "request_start", model: "gemini-4-hydrogen", attempt: 1, maxAttempts: 4 });
+        opts.onStatus({ type: "request_done", model: "gemini-4-hydrogen", attempt: 1, status: 200, durationMs: 320 });
+      }
+      return baseGemini.generateJson(opts);
+    }
+  };
 
   const res = runAgentTask({
     goal: "테스트",
     adapter,
     geminiClient: gemini,
-    config: { maxSteps: 5, maxApiCalls: 5 },
+    config: { maxSteps: 5, maxApiCalls: 5, model: "gemini-4-hydrogen" },
     onProgress: (evt) => events.push(evt)
   });
 
   assert.equal(res.ok, true);
   assert.deepEqual(
     events.map((e) => e.phase),
-    ["observe", "think", "act", "step_done"]
+    ["observe", "think", "think_status", "think_status", "think_done", "act", "step_done"]
   );
   assert.equal(events[0].source, "agent");
-  assert.equal(events[3].ok, true);
+  assert.equal(events[0].nodeCount, 1);
+  assert.equal(events[2].apiEvent.type, "request_start");
+  assert.equal(events[3].apiEvent.type, "request_done");
+  assert.equal(events[4].valid, true);
+  assert.equal(events[6].ok, true);
 });
 

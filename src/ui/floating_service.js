@@ -281,25 +281,46 @@ function createFloatingServiceController(adapter) {
   }
 
   function stopCurrentTask(reason) {
-    if (!activeToken && !activeWorker) {
-      return false;
-    }
     const cancelReason = reason || "user_stop";
-    if (activeToken) {
-      activeToken.cancel(cancelReason);
-    }
-    if (activeWorker) {
-      adapter.interruptThread(activeWorker);
-    }
-    activeToken = null;
-    activeWorker = null;
-    logger.info("task_cancelled", { reason: cancelReason });
-
     const isSilentCancel =
       cancelReason === "service_shutdown" || cancelReason.indexOf("superseded_by_") === 0;
+    const isPanelRunning = Boolean(
+      panel && typeof panel.getState === "function" && panel.getState().mode === "running"
+    );
+
+    if (!activeToken && !activeWorker) {
+      if (!isSilentCancel && isPanelRunning && panel) {
+        if (typeof panel.showResult === "function") {
+          panel.showResult({
+            type: "cancelled",
+            title: "작업이 중단되었습니다",
+            subtitle: "잠시 후 대기 탭으로 돌아갑니다",
+            autoDismissMs: 2500
+          });
+        } else {
+          panel.setStatus("대기 중", "idle");
+        }
+        return true;
+      }
+      return false;
+    }
+
+    const tokenToCancel = activeToken;
+    const workerToInterrupt = activeWorker;
+    activeToken = null;
+    activeWorker = null;
+
+    if (tokenToCancel) {
+      tokenToCancel.cancel(cancelReason);
+    }
+    if (workerToInterrupt) {
+      adapter.interruptThread(workerToInterrupt);
+    }
+
     if (!isSilentCancel && panel) {
       if (typeof panel.appendLog === "function") {
-        panel.appendLog("[중단] 사용자가 실행을 중단했습니다");
+        const timeTag = floatingDragModule.formatClockTime(adapter.now());
+        panel.appendLog(`[${timeTag}] [중단] 사용자가 실행을 중단했습니다`);
       }
       if (typeof panel.showResult === "function") {
         panel.showResult({
@@ -312,6 +333,8 @@ function createFloatingServiceController(adapter) {
         panel.setStatus("대기 중", "idle");
       }
     }
+
+    logger.info("task_cancelled", { reason: cancelReason });
     return true;
   }
 
@@ -546,15 +569,17 @@ function createFloatingServiceController(adapter) {
         logger: logger,
         token: token,
         onProgress: function (evt) {
-          if (!panel) {
+          if (!panel || token.isCancelled() || activeToken !== token) {
             return;
           }
-          const ticker = floatingDragModule.formatProgressTicker(evt);
           if (typeof panel.updateProgress === "function") {
-            panel.updateProgress(ticker);
+            panel.updateProgress(evt);
           }
-          if (evt && evt.phase === "step_done" && typeof panel.appendLog === "function") {
-            panel.appendLog(`[AI ${evt.step}] ${ticker.subtitle}`);
+          if (typeof panel.appendLog === "function") {
+            const logLine = floatingDragModule.formatRunningLogEntry(evt, adapter.now());
+            if (logLine) {
+              panel.appendLog(loggerModule.maskSensitiveText(logLine));
+            }
           }
         }
       });
@@ -707,19 +732,17 @@ function createFloatingServiceController(adapter) {
         logger: logger,
         token: token,
         onProgress: function (evt) {
-          if (!panel) {
+          if (!panel || token.isCancelled() || activeToken !== token) {
             return;
           }
-          const ticker = floatingDragModule.formatProgressTicker(evt);
           if (typeof panel.updateProgress === "function") {
-            panel.updateProgress(ticker);
+            panel.updateProgress(evt);
           }
-          if (
-            evt &&
-            (evt.phase === "step_done" || evt.phase === "ai_heal") &&
-            typeof panel.appendLog === "function"
-          ) {
-            panel.appendLog(`[매크로 ${evt.step}] ${ticker.subtitle}`);
+          if (typeof panel.appendLog === "function") {
+            const logLine = floatingDragModule.formatRunningLogEntry(evt, adapter.now());
+            if (logLine) {
+              panel.appendLog(loggerModule.maskSensitiveText(logLine));
+            }
           }
         }
       });
@@ -802,7 +825,7 @@ function createFloatingServiceController(adapter) {
       initialDockEdge: currentConfig.floatingDockEdge,
       initialDockYRatio: currentConfig.floatingDockYRatio,
       onStop: function () {
-        stopCurrentTask("floating_stop_button");
+        return stopCurrentTask("floating_stop_button");
       },
       onDump: function () {
         runScreenDump();

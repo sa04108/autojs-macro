@@ -265,3 +265,50 @@ test("createGeminiClient cancels in-flight Call via CancellationToken", () => {
   );
   assert.equal(callCancelled, true);
 });
+
+test("createGeminiClient emits onStatus events across request_start, request_retry, and request_done", () => {
+  const statusEvents = [];
+  let calls = 0;
+  let clock = 1000;
+  const adapter = createAutoJsAdapter({
+    now: () => clock,
+    sleep: (ms) => {
+      clock += ms;
+    }
+  });
+
+  const client = createGeminiClient({
+    adapter,
+    apiKey: "AIzaTestKey12345678901234567890",
+    baseDelayMs: 500,
+    transport: () => {
+      calls += 1;
+      clock += 200;
+      if (calls === 1) {
+        return { status: 429, body: '{"error":"rate limit"}', headers: {} };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }]
+        }),
+        headers: {}
+      };
+    }
+  });
+
+  const res = client.generateJson({
+    userPrompt: "test",
+    onStatus: (evt) => statusEvents.push(evt)
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    statusEvents.map((e) => e.type),
+    ["request_start", "request_retry", "request_start", "request_done"]
+  );
+  assert.equal(statusEvents[1].code, "HTTP_429");
+  assert.equal(statusEvents[1].delayMs, 500);
+  assert.equal(statusEvents[3].status, 200);
+  assert.equal(statusEvents[3].durationMs, 200);
+});

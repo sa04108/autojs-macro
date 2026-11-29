@@ -164,6 +164,13 @@ function createFloatingPanel(deps) {
       ? options.onDockPositionChange
       : function () {};
   const onCopyText = typeof options.onCopyText === "function" ? options.onCopyText : function () {};
+  const decisionAutoLogThresholdMs =
+    typeof options.decisionAutoLogThresholdMs === "number" &&
+    isFinite(options.decisionAutoLogThresholdMs) &&
+    options.decisionAutoLogThresholdMs > 0
+      ? options.decisionAutoLogThresholdMs
+      : 30000;
+  const maxExecutionLogs = 120;
 
   let floatWin = null;
   let currentMode = "dock";
@@ -174,7 +181,12 @@ function createFloatingPanel(deps) {
   let isFullscreen = false;
   let exitConfirmVisible = false;
   let panelBaseWidthDp = 320;
-  let hudBaseWidthDp = 304;
+  let hudBaseWidthDp = 328;
+  let runningLogScrollHeightDp = 160;
+  let macroScrollHeightDp = 200;
+  let analysisScrollHeightDp = 152;
+  let cmdInputMinHeightDp = 66;
+  let lastMetricsKey = "";
   let layoutPassSeq = 0;
   let lastStatus = "대기 중";
   let lastStatusState = "idle";
@@ -199,6 +211,8 @@ function createFloatingPanel(deps) {
   };
 
   let stopPending = false;
+  let runningLogExpanded = false;
+  let runningHudDragged = false;
   let currentResult = null;
   let runningTicker = {
     title: "작업 실행 중",
@@ -206,9 +220,16 @@ function createFloatingPanel(deps) {
     dotState: "running"
   };
 
+  let decisionStartedAt = null;
+  let decisionStepKey = null;
+  let decisionAutoLogTriggered = false;
+  let decisionAutoLogTimer = null;
+  let decisionTickTimer = null;
+
   let idleDimTimer = null;
   let resultDismissTimer = null;
   let snapAnimator = null;
+  let configCallbacks = null;
 
   function runUi(fn) {
     if (adapter && typeof adapter.runOnUi === "function") {
@@ -262,11 +283,15 @@ function createFloatingPanel(deps) {
   }
 
   function getSafeInsets() {
+    const metrics = getScreenMetrics();
+    const isLandscape = metrics.width > metrics.height;
+    const statusBarPx = readSystemDimenPx("status_bar_height", 28);
+    const navBarPx = readSystemDimenPx("navigation_bar_height", 32);
     return {
-      top: readSystemDimenPx("status_bar_height", 28) + dpToPx(4),
-      bottom: readSystemDimenPx("navigation_bar_height", 32) + dpToPx(6),
-      left: 0,
-      right: 0
+      top: statusBarPx + dpToPx(4),
+      bottom: isLandscape ? dpToPx(12) : navBarPx + dpToPx(6),
+      left: isLandscape ? dpToPx(8) : 0,
+      right: isLandscape ? dpToPx(8) : 0
     };
   }
 
@@ -532,6 +557,88 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function clearDecisionTimers() {
+    if (decisionAutoLogTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(decisionAutoLogTimer);
+      decisionAutoLogTimer = null;
+    }
+    if (decisionTickTimer !== null && typeof clearInterval === "function") {
+      clearInterval(decisionTickTimer);
+      decisionTickTimer = null;
+    }
+  }
+
+  function getDecisionElapsedSeconds() {
+    if (decisionStartedAt === null) {
+      return 0;
+    }
+    const now = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
+    return Math.max(0, Math.floor((now - decisionStartedAt) / 1000));
+  }
+
+  function stopDecisionTracking() {
+    const wasTracking = decisionStartedAt !== null;
+    decisionStartedAt = null;
+    decisionStepKey = null;
+    decisionAutoLogTriggered = false;
+    clearDecisionTimers();
+    if (wasTracking && currentMode === "running" && runningLogExpanded) {
+      renderRunningLogDrawer();
+    }
+  }
+
+  function startDecisionTracking(stepKey) {
+    const key = String(stepKey || "decision");
+    if (decisionStartedAt !== null && decisionStepKey === key) {
+      return;
+    }
+    clearDecisionTimers();
+    decisionStartedAt = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
+    decisionStepKey = key;
+    decisionAutoLogTriggered = false;
+
+    if (typeof setTimeout === "function") {
+      decisionAutoLogTimer = setTimeout(function () {
+        decisionAutoLogTimer = null;
+        if (currentMode !== "running" || decisionStartedAt === null || decisionStepKey !== key) {
+          return;
+        }
+        if (decisionAutoLogTriggered) {
+          return;
+        }
+        decisionAutoLogTriggered = true;
+        const secLabel = Math.max(1, Math.round(decisionAutoLogThresholdMs / 1000));
+        const timeTag = floatingDrag.formatClockTime(
+          adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()
+        );
+        appendLog(
+          `[${timeTag}] [지연] 동작 판단이 ${secLabel}초를 초과하여 로그 보기를 자동으로 열었습니다`
+        );
+        if (!runningLogExpanded) {
+          setRunningLogExpanded(true, { autoOpened: true });
+        } else {
+          renderRunningLogDrawer();
+        }
+      }, decisionAutoLogThresholdMs);
+    }
+
+    if (typeof setInterval === "function") {
+      decisionTickTimer = setInterval(function () {
+        if (currentMode !== "running" || decisionStartedAt === null) {
+          clearDecisionTimers();
+          return;
+        }
+        if (runningLogExpanded) {
+          renderRunningLogDrawer();
+        }
+      }, 1000);
+    }
+
+    if (runningLogExpanded) {
+      renderRunningLogDrawer();
+    }
+  }
+
   function cancelSnapAnimation() {
     if (snapAnimator) {
       try {
@@ -683,11 +790,96 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function computeCurrentResponsiveLayout() {
+    const metrics = getScreenMetrics();
+    const insets = getSafeInsets();
+    const layout = floatingDrag.computeResponsiveOverlayLayout(
+      metrics.width,
+      metrics.height,
+      getDensity(),
+      insets
+    );
+    panelBaseWidthDp = layout.panelWidthDp;
+    hudBaseWidthDp = layout.hudWidthDp;
+    runningLogScrollHeightDp = layout.runningLogScrollHeightDp;
+    macroScrollHeightDp = layout.macroScrollHeightDp;
+    analysisScrollHeightDp = layout.analysisScrollHeightDp;
+    cmdInputMinHeightDp = layout.cmdInputMinHeightDp;
+    lastMetricsKey = `${metrics.width}x${metrics.height}`;
+    return layout;
+  }
+
+  function syncResponsiveDimensions(force) {
+    const metrics = getScreenMetrics();
+    const key = `${metrics.width}x${metrics.height}`;
+    if (!force && key === lastMetricsKey && floatWin) {
+      return false;
+    }
+    computeCurrentResponsiveLayout();
+    if (!floatWin) {
+      return true;
+    }
+
+    const MATCH_PARENT =
+      typeof android !== "undefined" && android.view && android.view.ViewGroup
+        ? android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        : -1;
+    const WRAP_CONTENT =
+      typeof android !== "undefined" && android.view && android.view.ViewGroup
+        ? android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        : -2;
+
+    setLayoutDimsSafe(floatWin.viewRunning, dpToPx(hudBaseWidthDp), WRAP_CONTENT);
+    setLayoutDimsSafe(floatWin.viewResult, dpToPx(hudBaseWidthDp), WRAP_CONTENT);
+    setLayoutDimsSafe(floatWin.runningLogScroll, MATCH_PARENT, dpToPx(runningLogScrollHeightDp));
+
+    if (floatWin.cmdInput && typeof floatWin.cmdInput.setMinHeight === "function") {
+      try {
+        floatWin.cmdInput.setMinHeight(dpToPx(cmdInputMinHeightDp));
+      } catch (err) {
+        // Ignore minHeight error in mocks
+      }
+    }
+
+    if (!isFullscreen) {
+      setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), WRAP_CONTENT);
+      setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(macroScrollHeightDp), 0);
+      setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(analysisScrollHeightDp), 0);
+    }
+
+    requestLayoutSafe(floatWin.viewRunning);
+    requestLayoutSafe(floatWin.panelContainer);
+    requestLayoutSafe(floatWin.rootBox);
+    return true;
+  }
+
+  function handleConfigurationChange() {
+    if (!floatWin) {
+      computeCurrentResponsiveLayout();
+      return;
+    }
+    runUi(function () {
+      try {
+        syncResponsiveDimensions(true);
+        if (currentMode === "panel" && isFullscreen) {
+          applyFullscreenLayout(true);
+        } else {
+          placeWindowForCurrentMode({ useExpectedSize: true, preserveRunningPos: false });
+          schedulePostLayoutPlacement(currentMode, isFullscreen);
+        }
+      } catch (err) {
+        // Ignore configuration change error
+      }
+    });
+  }
+
   function placeWindowForCurrentMode(opts) {
     if (!floatWin || typeof floatWin.setPosition !== "function") {
       return;
     }
+    syncResponsiveDimensions(false);
     const useExpected = Boolean(opts && opts.useExpectedSize);
+    const preserveRunningPos = Boolean(opts && opts.preserveRunningPos);
     const metrics = getScreenMetrics();
     const insets = getSafeInsets();
 
@@ -717,7 +909,7 @@ function createFloatingPanel(deps) {
         return;
       }
       const panelW = Math.min(dpToPx(panelBaseWidthDp), Math.max(dpToPx(240), metrics.width - dpToPx(24)));
-      const maxCompactH = Math.max(dpToPx(260), metrics.height - insets.top - insets.bottom - dpToPx(16));
+      const maxCompactH = Math.max(dpToPx(220), metrics.height - insets.top - insets.bottom - dpToPx(16));
       let targetW = panelW;
       let targetH = Math.min(dpToPx(360), maxCompactH);
       if (!useExpected) {
@@ -738,9 +930,25 @@ function createFloatingPanel(deps) {
     }
 
     if (currentMode === "running") {
+      const expectedHdp = runningLogExpanded ? 52 + 44 + runningLogScrollHeightDp : 52;
       const hudSize = useExpected
-        ? { w: dpToPx(hudBaseWidthDp), h: dpToPx(52) }
-        : getViewSize(floatWin.viewRunning, hudBaseWidthDp, 52);
+        ? { w: dpToPx(hudBaseWidthDp), h: dpToPx(expectedHdp) }
+        : getViewSize(floatWin.viewRunning, hudBaseWidthDp, expectedHdp);
+      if (preserveRunningPos && runningHudDragged && typeof floatWin.getX === "function" && typeof floatWin.getY === "function") {
+        const curX = Number(floatWin.getX()) || 0;
+        const curY = Number(floatWin.getY()) || 0;
+        const clamped = floatingDrag.clampPosition(
+          curX,
+          curY,
+          hudSize.w,
+          hudSize.h,
+          metrics.width,
+          metrics.height,
+          insets
+        );
+        floatWin.setPosition(clamped.x, clamped.y);
+        return;
+      }
       const pos = floatingDrag.computeRunningHudPosition(
         hudSize.w,
         hudSize.h,
@@ -797,6 +1005,7 @@ function createFloatingPanel(deps) {
     if (!floatWin) {
       return;
     }
+    computeCurrentResponsiveLayout();
     const skipPlace = Boolean(opts && opts.skipPlace);
     const full = Boolean(enabled) && currentMode === "panel";
     const wasFull = isFullscreen;
@@ -822,7 +1031,7 @@ function createFloatingPanel(deps) {
         setLayoutDimsSafe(floatWin.panelContainer, MATCH_PARENT, MATCH_PARENT);
         setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, MATCH_PARENT);
         if (floatWin.viewPanel && typeof floatWin.viewPanel.setPadding === "function") {
-          floatWin.viewPanel.setPadding(0, insets.top, 0, insets.bottom);
+          floatWin.viewPanel.setPadding(insets.left, insets.top, insets.right, insets.bottom);
         }
         applyBackgroundDrawable(floatWin.viewPanel, COLORS.surfaceFullscreen, 0);
         applyBackgroundDrawable(floatWin.panelHeader, COLORS.elevated, 0);
@@ -845,8 +1054,8 @@ function createFloatingPanel(deps) {
         setLayoutDimsSafe(floatWin.tabContentAi, MATCH_PARENT, WRAP_CONTENT, 0);
         setLayoutDimsSafe(floatWin.tabContentMacro, MATCH_PARENT, WRAP_CONTENT, 0);
         setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, WRAP_CONTENT, 0);
-        setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(200), 0);
-        setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(152), 0);
+        setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(macroScrollHeightDp), 0);
+        setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(analysisScrollHeightDp), 0);
       }
 
       if (typeof floatWin.setSize === "function") {
@@ -1047,6 +1256,9 @@ function createFloatingPanel(deps) {
           );
           if (typeof floatWin.setPosition === "function") {
             floatWin.setPosition(clampedUp.x, clampedUp.y);
+          }
+          if (dragged && typeof cfg.onDragEnd === "function") {
+            cfg.onDragEnd(clampedUp);
           }
         }
         return true;
@@ -1426,6 +1638,114 @@ function createFloatingPanel(deps) {
     });
   }
 
+  function scrollRunningLogToBottom() {
+    if (!floatWin || !floatWin.runningLogScroll) {
+      return;
+    }
+    const scrollView = floatWin.runningLogScroll;
+    const doScroll = function () {
+      try {
+        if (
+          typeof android !== "undefined" &&
+          android.view &&
+          android.view.View &&
+          typeof scrollView.fullScroll === "function"
+        ) {
+          const FOCUS_DOWN =
+            typeof android.view.View.FOCUS_DOWN === "number" ? android.view.View.FOCUS_DOWN : 130;
+          scrollView.fullScroll(FOCUS_DOWN);
+        } else if (typeof scrollView.fullScroll === "function") {
+          scrollView.fullScroll(130);
+        }
+      } catch (err) {
+        // Ignore auto-scroll error
+      }
+    };
+    if (typeof scrollView.post === "function") {
+      try {
+        scrollView.post(doScroll);
+        return;
+      } catch (err2) {
+        // Fallback below
+      }
+    }
+    doScroll();
+  }
+
+  function renderRunningLogDrawer() {
+    if (!floatWin) {
+      return;
+    }
+    runUi(function () {
+      try {
+        if (floatWin.btnToggleRunLog) {
+          floatWin.btnToggleRunLog.setText(runningLogExpanded ? "로그 ▲" : "로그");
+          applyBackgroundDrawable(
+            floatWin.btnToggleRunLog,
+            runningLogExpanded ? COLORS.primary : COLORS.elevatedStrong,
+            8
+          );
+          setTextColorSafe(floatWin.btnToggleRunLog, runningLogExpanded ? "#FFFFFF" : "#E5E7EB");
+        }
+        if (
+          floatWin.runningLogDrawer &&
+          typeof android !== "undefined" &&
+          android.view &&
+          android.view.View
+        ) {
+          floatWin.runningLogDrawer.setVisibility(
+            runningLogExpanded ? android.view.View.VISIBLE : android.view.View.GONE
+          );
+        }
+        if (floatWin.tvRunLogMeta) {
+          let metaText = `AI 작업 로그 (${executionLogs.length}건)`;
+          if (decisionStartedAt !== null) {
+            metaText = `AI 작업 로그 · 판단 ${getDecisionElapsedSeconds()}초 (${executionLogs.length}건)`;
+          }
+          floatWin.tvRunLogMeta.setText(metaText);
+        }
+        if (floatWin.runningLogOutput) {
+          floatWin.runningLogOutput.setText(
+            executionLogs.length > 0
+              ? executionLogs.join("\n")
+              : "AI 작업 상태 로그가 여기에 실시간으로 표시됩니다."
+          );
+        }
+        if (runningLogExpanded) {
+          scrollRunningLogToBottom();
+        }
+      } catch (err) {
+        // Ignore running log drawer render error
+      }
+    });
+  }
+
+  function setRunningLogExpanded(expanded) {
+    const next = Boolean(expanded);
+    const changed = runningLogExpanded !== next;
+    runningLogExpanded = next;
+    if (!floatWin) {
+      return;
+    }
+    runUi(function () {
+      try {
+        syncResponsiveDimensions(false);
+        renderRunningLogDrawer();
+        if (changed && currentMode === "running") {
+          requestLayoutSafe(floatWin.viewRunning);
+          requestLayoutSafe(floatWin.rootBox);
+          placeWindowForCurrentMode({
+            useExpectedSize: true,
+            preserveRunningPos: true
+          });
+          schedulePostLayoutPlacement("running", false);
+        }
+      } catch (err) {
+        // Ignore running log toggle error
+      }
+    });
+  }
+
   function renderRunningView() {
     if (!floatWin) {
       return;
@@ -1444,12 +1764,13 @@ function createFloatingPanel(deps) {
         if (floatWin.btnStopRunning) {
           if (stopPending) {
             floatWin.btnStopRunning.setText("중단 중");
-            applyBackgroundDrawable(floatWin.btnStopRunning, COLORS.neutralChip, 10);
+            applyBackgroundDrawable(floatWin.btnStopRunning, COLORS.neutralChip, 8);
           } else {
             floatWin.btnStopRunning.setText("■ 중단");
-            applyBackgroundDrawable(floatWin.btnStopRunning, COLORS.danger, 10);
+            applyBackgroundDrawable(floatWin.btnStopRunning, COLORS.danger, 8);
           }
         }
+        renderRunningLogDrawer();
       } catch (err) {
         // Ignore running HUD render error
       }
@@ -1525,10 +1846,59 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnCancelExit, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnConfirmExit, COLORS.danger, 10);
     applyBackgroundDrawable(created.viewRunning, COLORS.surface, 14, 1, COLORS.border);
-    applyBackgroundDrawable(created.btnStopRunning, COLORS.danger, 10);
+    applyBackgroundDrawable(created.btnToggleRunLog, COLORS.elevatedStrong, 8);
+    applyBackgroundDrawable(created.btnStopRunning, COLORS.danger, 8);
+    applyBackgroundDrawable(created.btnCopyRunLog, COLORS.elevatedStrong, 6);
+    applyBackgroundDrawable(created.runningLogScroll, COLORS.inset, 8, 1, COLORS.border);
     applyBackgroundDrawable(created.viewResult, COLORS.surface, 14, 1, COLORS.border);
     applyBackgroundDrawable(created.btnResultAction, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.btnResultDismiss, COLORS.elevatedStrong, 8);
+  }
+
+  function registerOrientationCallbacks() {
+    if (configCallbacks) {
+      return;
+    }
+    try {
+      if (
+        typeof context !== "undefined" &&
+        context &&
+        typeof context.registerComponentCallbacks === "function" &&
+        typeof android !== "undefined" &&
+        android.content &&
+        android.content.ComponentCallbacks
+      ) {
+        const cb = new android.content.ComponentCallbacks({
+          onConfigurationChanged: function () {
+            handleConfigurationChange();
+          },
+          onLowMemory: function () {}
+        });
+        context.registerComponentCallbacks(cb);
+        configCallbacks = cb;
+      }
+    } catch (err) {
+      configCallbacks = null;
+    }
+  }
+
+  function unregisterOrientationCallbacks() {
+    if (!configCallbacks) {
+      return;
+    }
+    const cb = configCallbacks;
+    configCallbacks = null;
+    try {
+      if (
+        typeof context !== "undefined" &&
+        context &&
+        typeof context.unregisterComponentCallbacks === "function"
+      ) {
+        context.unregisterComponentCallbacks(cb);
+      }
+    } catch (err) {
+      // Ignore unregister error
+    }
   }
 
   function buildNativeWindow() {
@@ -1536,9 +1906,7 @@ function createFloatingPanel(deps) {
       return null;
     }
 
-    const metrics = getScreenMetrics();
-    panelBaseWidthDp = Math.min(320, Math.max(240, Math.round(metrics.width / getDensity()) - 24));
-    hudBaseWidthDp = Math.min(304, Math.max(240, Math.round(metrics.width / getDensity()) - 24));
+    computeCurrentResponsiveLayout();
     const hudWdp = hudBaseWidthDp;
 
     const xml =
@@ -1568,7 +1936,7 @@ function createFloatingPanel(deps) {
       "      </horizontal>" +
       '      <vertical id="tabContentAi" padding="12">' +
       '        <text id="tvAiGuide" text="AI가 화면을 직접 조작 (토큰 사용 · 완료 시 매크로 저장)" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginBottom="6"/>' +
-      '        <input id="cmdInput" w="*" minHeight="66" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>' +
+      `        <input id="cmdInput" w="*" minHeight="${cmdInputMinHeightDp}" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>` +
       '        <horizontal id="recentChipsRow" w="*" marginTop="6" gravity="center_vertical"/>' +
       '        <text id="tvAiMeta" text="모델: gemini-4-hydrogen · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
       '        <horizontal w="*" h="38" marginTop="8" gravity="center_vertical">' +
@@ -1582,7 +1950,7 @@ function createFloatingPanel(deps) {
       '          <text id="tvMacroGuide" text="저장된 매크로 재생 (토큰 0 · 오류 시에만 AI 복구)" w="0" layout_weight="1" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
       '          <text id="btnRefreshMacros" text="새로고침" h="26" paddingLeft="8" paddingRight="8" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
       "        </horizontal>" +
-      '        <scroll id="macroListScroll" w="*" h="200">' +
+      `        <scroll id="macroListScroll" w="*" h="${macroScrollHeightDp}">` +
       '          <vertical id="macroListBox" w="*"/>' +
       "        </scroll>" +
       "      </vertical>" +
@@ -1593,7 +1961,7 @@ function createFloatingPanel(deps) {
       '          <text id="btnCopyOutput" text="복사" w="0" layout_weight="3" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp"/>' +
       "        </horizontal>" +
       '        <text id="tvAnalysisMeta" text="화면 분석 버튼을 눌러 UI 요소를 확인하세요" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" textColor="#D1D5DB" textSize="10sp" singleLine="true" ellipsize="end"/>' +
-      '        <scroll id="analysisScroll" w="*" h="152" marginTop="6" padding="8">' +
+      `        <scroll id="analysisScroll" w="*" h="${analysisScrollHeightDp}" marginTop="6" padding="8">` +
       '          <text id="analysisOutput" text="현재 앱에서 AI가 읽을 수 있는 버튼과 텍스트를 분석해 보여줍니다." textColor="#E5E7EB" textSize="10sp"/>' +
       "        </scroll>" +
       "      </vertical>" +
@@ -1609,15 +1977,28 @@ function createFloatingPanel(deps) {
       "      </vertical>" +
       "    </frame>" +
       "  </frame>" +
-      `  <horizontal id="viewRunning" visibility="gone" w="${hudWdp}" h="52" paddingLeft="10" paddingRight="10" gravity="center_vertical">` +
-      '    <text id="runGrip" text="⋮⋮" textColor="#9CA3AF" textSize="12sp" marginRight="6"/>' +
-      '    <text id="runDot" text="●" textColor="#3B82F6" textSize="10sp" marginRight="8"/>' +
-      '    <vertical w="0" layout_weight="1" marginRight="8">' +
-      '      <text id="runTitle" text="작업 실행 중" textColor="#F9FAFB" textSize="11sp" textStyle="bold" singleLine="true" ellipsize="end"/>' +
-      '      <text id="runSubtitle" text="진행 중..." textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end"/>' +
+      `  <vertical id="viewRunning" visibility="gone" w="${hudWdp}">` +
+      '    <horizontal id="runningHeaderRow" w="*" h="52" paddingLeft="10" paddingRight="10" gravity="center_vertical">' +
+      '      <text id="runGrip" text="⋮⋮" textColor="#9CA3AF" textSize="12sp" marginRight="6"/>' +
+      '      <text id="runDot" text="●" textColor="#3B82F6" textSize="10sp" marginRight="6"/>' +
+      '      <vertical w="0" layout_weight="1" marginRight="6">' +
+      '        <text id="runTitle" text="작업 실행 중" textColor="#F9FAFB" textSize="11sp" textStyle="bold" singleLine="true" ellipsize="end"/>' +
+      '        <text id="runSubtitle" text="진행 중..." textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end"/>' +
+      "      </vertical>" +
+      '      <text id="btnToggleRunLog" text="로그" w="48" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp" textStyle="bold" marginRight="6"/>' +
+      '      <text id="btnStopRunning" text="■ 중단" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
+      "    </horizontal>" +
+      '    <vertical id="runningLogDrawer" visibility="gone" w="*" paddingLeft="10" paddingRight="10" paddingBottom="10">' +
+      '      <view id="runningLogDivider" w="*" h="1" bg="#26FFFFFF" marginBottom="6"/>' +
+      '      <horizontal id="runningLogHeader" w="*" h="26" gravity="center_vertical" marginBottom="6">' +
+      '        <text id="tvRunLogMeta" text="AI 작업 로그 (0건)" w="0" layout_weight="1" textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '        <text id="btnCopyRunLog" text="복사" w="44" h="24" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
+      "      </horizontal>" +
+      `      <scroll id="runningLogScroll" w="*" h="${runningLogScrollHeightDp}" padding="8">` +
+      '        <text id="runningLogOutput" w="*" text="AI 작업 상태 로그가 여기에 실시간으로 표시됩니다." textColor="#E5E7EB" textSize="10sp"/>' +
+      "      </scroll>" +
       "    </vertical>" +
-      '    <text id="btnStopRunning" text="■ 중단" w="66" h="34" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
-      "  </horizontal>" +
+      "  </vertical>" +
       `  <horizontal id="viewResult" visibility="gone" w="${hudWdp}" minHeight="46" paddingLeft="10" paddingRight="10" paddingTop="8" paddingBottom="8" gravity="center_vertical">` +
       '    <text id="resultIcon" text="✓" w="22" h="22" gravity="center" singleLine="true" textColor="#22C55E" textSize="12sp" textStyle="bold" marginRight="8"/>' +
       '    <vertical w="0" layout_weight="1" marginRight="6">' +
@@ -1632,6 +2013,7 @@ function createFloatingPanel(deps) {
     const created = floaty.rawWindow(xml);
     floatWin = created;
     applyStaticThemeDrawables(created);
+    registerOrientationCallbacks();
 
     // Drag & tap controllers
     attachTouchController(created.viewDock, {
@@ -1653,11 +2035,14 @@ function createFloatingPanel(deps) {
       fallbackHdp: 340
     });
 
-    attachTouchController(created.viewRunning, {
+    attachTouchController(created.runningHeaderRow || created.viewRunning, {
       isDock: false,
       measureView: created.viewRunning,
       fallbackWdp: hudWdp,
-      fallbackHdp: 52
+      fallbackHdp: 52,
+      onDragEnd: function () {
+        runningHudDragged = true;
+      }
     });
 
     // Header buttons: ⚙ Settings | ⛶ Fullscreen | ─ Minimize
@@ -1780,6 +2165,21 @@ function createFloatingPanel(deps) {
       });
     }
 
+    // Running HUD log toggle & copy buttons
+    if (created.btnToggleRunLog && typeof created.btnToggleRunLog.on === "function") {
+      created.btnToggleRunLog.on("click", function () {
+        if (currentMode !== "running") {
+          return;
+        }
+        setRunningLogExpanded(!runningLogExpanded);
+      });
+    }
+    if (created.btnCopyRunLog && typeof created.btnCopyRunLog.on === "function") {
+      created.btnCopyRunLog.on("click", function () {
+        onCopyText(executionLogs.join("\n"));
+      });
+    }
+
     // Running HUD stop button (ONLY visible in running mode)
     if (created.btnStopRunning && typeof created.btnStopRunning.on === "function") {
       created.btnStopRunning.on("click", function () {
@@ -1788,7 +2188,28 @@ function createFloatingPanel(deps) {
         }
         stopPending = true;
         renderRunningView();
-        onStop();
+        let stopResult;
+        try {
+          stopResult = onStop();
+        } catch (err) {
+          stopPending = false;
+          showResult({
+            type: "cancelled",
+            title: "작업이 중단되었습니다",
+            subtitle: "잠시 후 대기 탭으로 돌아갑니다",
+            autoDismissMs: 2500
+          });
+          return;
+        }
+        if (stopResult === false && currentMode === "running") {
+          stopPending = false;
+          showResult({
+            type: "cancelled",
+            title: "작업이 중단되었습니다",
+            subtitle: "잠시 후 대기 탭으로 돌아갑니다",
+            autoDismissMs: 2500
+          });
+        }
       });
     }
 
@@ -1866,6 +2287,11 @@ function createFloatingPanel(deps) {
     }
     if (nextMode !== "running") {
       stopPending = false;
+      runningLogExpanded = false;
+      runningHudDragged = false;
+      stopDecisionTracking();
+    } else if (prevMode !== "running") {
+      runningHudDragged = false;
     }
     if (nextMode !== "panel") {
       exitConfirmVisible = false;
@@ -1973,12 +2399,26 @@ function createFloatingPanel(deps) {
     } else {
       renderRunningView();
     }
+
+    if (evtOrInfo && typeof evtOrInfo === "object") {
+      if (
+        evtOrInfo.source === "agent" &&
+        (evtOrInfo.phase === "think" || evtOrInfo.phase === "think_status")
+      ) {
+        startDecisionTracking(`agent:${evtOrInfo.step || 0}`);
+      } else if (evtOrInfo.source === "macro" && evtOrInfo.phase === "ai_heal") {
+        startDecisionTracking(`macro_heal:${evtOrInfo.step || 0}`);
+      } else if (evtOrInfo.phase) {
+        stopDecisionTracking();
+      }
+    }
   }
 
   function showResult(info) {
     const data = info && typeof info === "object" ? info : {};
     clearResultTimer();
     stopPending = false;
+    stopDecisionTracking();
     currentResult = {
       type: data.type || "success",
       title: String(data.title || "작업 완료"),
@@ -2039,11 +2479,13 @@ function createFloatingPanel(deps) {
       return;
     }
     executionLogs.push(text);
-    if (executionLogs.length > 40) {
-      executionLogs = executionLogs.slice(executionLogs.length - 40);
+    if (executionLogs.length > maxExecutionLogs) {
+      executionLogs = executionLogs.slice(executionLogs.length - maxExecutionLogs);
     }
     if (currentMode === "panel" && currentTab === "analysis" && analysisSubView === "log") {
       renderAnalysisView();
+    } else if (currentMode === "running") {
+      renderRunningLogDrawer();
     }
   }
 
@@ -2080,10 +2522,14 @@ function createFloatingPanel(deps) {
   function destroy() {
     clearIdleDimTimer();
     clearResultTimer();
+    stopDecisionTracking();
     cancelSnapAnimation();
+    unregisterOrientationCallbacks();
     preferredFullscreen = false;
     isFullscreen = false;
     exitConfirmVisible = false;
+    runningLogExpanded = false;
+    runningHudDragged = false;
     if (!floatWin) {
       return;
     }
@@ -2109,6 +2555,8 @@ function createFloatingPanel(deps) {
     setTab: setTab,
     setFullscreen: setFullscreen,
     setExitConfirmVisible: setExitConfirmVisible,
+    setRunningLogExpanded: setRunningLogExpanded,
+    handleConfigurationChange: handleConfigurationChange,
     setStatus: setStatus,
     updateProgress: updateProgress,
     showResult: showResult,
@@ -2131,6 +2579,11 @@ function createFloatingPanel(deps) {
         preferredFullscreen: preferredFullscreen,
         fullscreen: isFullscreen,
         exitConfirmVisible: exitConfirmVisible,
+        runningLogExpanded: runningLogExpanded,
+        decisionTracking: decisionStartedAt !== null,
+        hudWidthDp: hudBaseWidthDp,
+        panelWidthDp: panelBaseWidthDp,
+        runningLogScrollHeightDp: runningLogScrollHeightDp,
         status: lastStatus,
         statusState: lastStatusState,
         dockEdge: dockEdge,
