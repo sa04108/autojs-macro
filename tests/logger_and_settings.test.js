@@ -118,6 +118,25 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   const invalidChannelCfg = store.updateConfig({ updateChannel: "canary" });
   assert.equal(invalidChannelCfg.updateChannel, "development");
 
+  // floatingDockEdge, floatingDockYRatio (float clamped 0..1), and recentPrompts (max 5 deduped)
+  assert.equal(devChannelCfg.floatingDockEdge, "left");
+  assert.equal(devChannelCfg.floatingDockYRatio, 0.22);
+  const dockUpdated = store.updateConfig({
+    floatingDockEdge: "RIGHT",
+    floatingDockYRatio: 0.735,
+    recentPrompts: ["cmd1", "cmd2", "cmd1", "cmd3", "cmd4", "cmd5", "cmd6"]
+  });
+  assert.equal(dockUpdated.floatingDockEdge, "right");
+  assert.equal(dockUpdated.floatingDockYRatio, 0.735);
+  assert.deepEqual(dockUpdated.recentPrompts, ["cmd1", "cmd2", "cmd3", "cmd4", "cmd5"]);
+
+  const clampedDock = store.updateConfig({
+    floatingDockEdge: "top",
+    floatingDockYRatio: 1.8
+  });
+  assert.equal(clampedDock.floatingDockEdge, "right");
+  assert.equal(clampedDock.floatingDockYRatio, 1);
+
   const reset = store.resetConfig();
   assert.equal(reset.updateChannel, "production");
   assert.equal(reset.model, "gemini-4-hydrogen");

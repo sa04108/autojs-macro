@@ -250,9 +250,10 @@ function renderMainUi() {
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
       `        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
-      `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="8"/>` +
+      `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="4"/>` +
+      `        <text text="시작 후 대상 앱에서 화면 가장자리의 [● AI] 탭을 눌러 사용하세요." textSize="11sp" textColor="${theme.subtle}" marginBottom="8"/>` +
       '        <button id="btnToggleService" w="*" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
-      '        <button id="btnRequestDump" w="*" text="현재 화면 분석 덤프"/>' +
+      '        <button id="btnRequestDump" w="*" text="현재 화면 분석"/>' +
       "      </vertical>" +
       "    </card>" +
       "" +
@@ -646,7 +647,7 @@ function renderMainUi() {
       return;
     }
     adapter.broadcastEmit(BROADCAST_EVENTS.DUMP_SCREEN, { source: "main_ui" });
-    adapter.toast("현재 화면 분석 덤프를 요청했습니다.");
+    adapter.toast("현재 화면 분석을 요청했습니다.");
   });
 
   let cachedMacros = [];

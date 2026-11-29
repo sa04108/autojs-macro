@@ -317,3 +317,26 @@ test("playMacro throws CancellationError when CancellationToken is cancelled", (
     (err) => err && err.isCancelledError === true && err.code === "CANCELLED"
   );
 });
+
+test("playMacro emits onProgress step and step_done events", () => {
+  const events = [];
+  const res = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "progress_test",
+      name: "진행률 테스트",
+      steps: [{ type: "finish", resultMessage: "ok" }]
+    },
+    adapter: createAutoJsAdapter({ getWindows: () => [] }),
+    onProgress: (evt) => events.push(evt)
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    events.map((e) => e.phase),
+    ["step", "step_done"]
+  );
+  assert.equal(events[0].source, "macro");
+  assert.equal(events[0].macroName, "진행률 테스트");
+  assert.equal(events[1].ok, true);
+});

@@ -604,6 +604,18 @@ function runAgentTask(params) {
   const logger = opts.logger || null;
   const token = opts.token || opts.cancellationToken || null;
   const settleOptions = opts.settleOptions || null;
+  const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+
+  function emitProgress(evt) {
+    if (!onProgress) {
+      return;
+    }
+    try {
+      onProgress(evt);
+    } catch (err) {
+      // Never allow progress listener error to interrupt execution
+    }
+  }
 
   const maxSteps = typeof config.maxSteps === "number" && config.maxSteps > 0 ? Math.floor(config.maxSteps) : 25;
   const maxApiCalls =
@@ -659,6 +671,14 @@ function runAgentTask(params) {
       };
     }
 
+    emitProgress({
+      source: "agent",
+      phase: "observe",
+      step: step,
+      maxSteps: maxSteps,
+      packageName: llmScreenDump.packageName || ""
+    });
+
     // 2. API call budget guard
     if (apiCalls >= maxApiCalls) {
       return {
@@ -681,6 +701,12 @@ function runAgentTask(params) {
       typeof visionCapture.captureScreenBase64 === "function" &&
       (requestVisionNext || visionCaptureModule.shouldUseVisionFallback(llmScreenDump))
     ) {
+      emitProgress({
+        source: "agent",
+        phase: "vision",
+        step: step,
+        maxSteps: maxSteps
+      });
       const cap = visionCapture.captureScreenBase64({ token: token });
       if (cap && cap.ok && cap.base64) {
         imageBase64 = cap.base64;
@@ -690,6 +716,13 @@ function runAgentTask(params) {
     }
 
     // 4. Think: call Gemini with sliding history prompt
+    emitProgress({
+      source: "agent",
+      phase: "think",
+      step: step,
+      maxSteps: maxSteps
+    });
+
     const promptObj = prompts.buildAgentStepPrompt({
       goal: goal,
       screenDump: llmScreenDump,
@@ -759,6 +792,15 @@ function runAgentTask(params) {
     }
 
     // 6. Act: execute DSL action on unmasked fresh dump (for accurate value/node matching)
+    emitProgress({
+      source: "agent",
+      phase: "act",
+      step: step,
+      maxSteps: maxSteps,
+      thought: agentOutput.thought || "",
+      action: agentOutput.action
+    });
+
     const execDump = piiMaskingEnabled
       ? uiDumper.dumpCurrentScreen(adapter, { maskPii: false })
       : llmScreenDump;
@@ -776,6 +818,17 @@ function runAgentTask(params) {
 
     const durationMs =
       (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - stepStart;
+
+    emitProgress({
+      source: "agent",
+      phase: "step_done",
+      step: step,
+      maxSteps: maxSteps,
+      action: agentOutput.action,
+      ok: Boolean(execRes.ok),
+      reason: execRes.reason,
+      durationMs: durationMs
+    });
 
     history.push({
       step: step,
