@@ -532,3 +532,34 @@ test("healStep blocks blockedPackages before calling Gemini API", () => {
   assert.equal(gemini.promptsSeen.length, 0);
 });
 
+test("runAgentTask emits onProgress phases (observe, think, act, step_done)", () => {
+  const events = [];
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [{ packageName: "com.example.meal", text: "완료" }]
+      }
+    ]
+  });
+  const gemini = makeScriptedGeminiClient([
+    { thought: "Finish immediately", action: { type: "finish", resultMessage: "done" } }
+  ]);
+
+  const res = runAgentTask({
+    goal: "테스트",
+    adapter,
+    geminiClient: gemini,
+    config: { maxSteps: 5, maxApiCalls: 5 },
+    onProgress: (evt) => events.push(evt)
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    events.map((e) => e.phase),
+    ["observe", "think", "act", "step_done"]
+  );
+  assert.equal(events[0].source, "agent");
+  assert.equal(events[3].ok, true);
+});
+

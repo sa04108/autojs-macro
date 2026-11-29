@@ -149,6 +149,18 @@ function playMacro(params) {
   const logger = opts.logger || null;
   const token = opts.token || opts.cancellationToken || null;
   const settleOptions = opts.settleOptions || null;
+  const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+
+  function emitProgress(evt) {
+    if (!onProgress) {
+      return;
+    }
+    try {
+      onProgress(evt);
+    } catch (err) {
+      // Never allow progress listener error to interrupt macro replay
+    }
+  }
 
   checkToken(token);
 
@@ -219,6 +231,15 @@ function playMacro(params) {
       };
     }
 
+    emitProgress({
+      source: "macro",
+      phase: "step",
+      step: i + 1,
+      totalSteps: macro.steps.length,
+      macroName: macro.name || macro.id,
+      action: step
+    });
+
     let execRes = agentRunner.executeDslAction(step, {
       adapter: adapter,
       vars: vars,
@@ -252,6 +273,15 @@ function playMacro(params) {
             : 500;
 
         for (let r = 0; r < maxRetries && !execRes.ok; r += 1) {
+          emitProgress({
+            source: "macro",
+            phase: "retry",
+            step: i + 1,
+            totalSteps: macro.steps.length,
+            attempt: r + 1,
+            macroName: macro.name || macro.id,
+            action: step
+          });
           sleepWithCancelCheck(adapter, delayMs, token);
           currentDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
           execRes = agentRunner.executeDslAction(step, {
@@ -271,6 +301,14 @@ function playMacro(params) {
         }
       } else if (policy === "ai_heal" && geminiClient) {
         checkToken(token);
+        emitProgress({
+          source: "macro",
+          phase: "ai_heal",
+          step: i + 1,
+          totalSteps: macro.steps.length,
+          macroName: macro.name || macro.id,
+          action: step
+        });
         const healRes = agentRunner.healStep({
           goal: macro.name || macro.id,
           failedStep: step,
@@ -317,6 +355,18 @@ function playMacro(params) {
     stepResults.push({
       stepIndex: i,
       type: step.type,
+      ok: Boolean(execRes.ok),
+      reason: execRes.reason,
+      durationMs: durationMs
+    });
+
+    emitProgress({
+      source: "macro",
+      phase: "step_done",
+      step: i + 1,
+      totalSteps: macro.steps.length,
+      macroName: macro.name || macro.id,
+      action: step,
       ok: Boolean(execRes.ok),
       reason: execRes.reason,
       durationMs: durationMs

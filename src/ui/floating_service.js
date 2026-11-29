@@ -47,6 +47,7 @@ const macroCompilerModule = requireProjectModule("../core/macro_compiler", "./sr
 const macroPlayerModule = requireProjectModule("../core/macro_player", "./src/core/macro_player");
 const macroRepoModule = requireProjectModule("../store/macro_repo", "./src/store/macro_repo");
 const confirmDialogModule = requireProjectModule("./confirm_dialog", "./src/ui/confirm_dialog");
+const floatingDragModule = requireProjectModule("./floating_drag", "./src/ui/floating_drag");
 const floatingPanelModule = requireProjectModule("./floating_panel", "./src/ui/floating_panel");
 
 const SERVICE_SCRIPT_NAME = "floating_service.js";
@@ -190,7 +191,96 @@ function createFloatingServiceController(adapter) {
   let activeWorker = null;
   let panel = null;
 
+  function detectTargetPackage() {
+    const selfPkg =
+      typeof adapter.getSelfPackageName === "function" ? adapter.getSelfPackageName() : "";
+    const curPkg =
+      typeof adapter.getCurrentPackage === "function" ? adapter.getCurrentPackage() : "";
+    if (curPkg && curPkg !== selfPkg && !uiDumperModule.isSystemUiPackage(curPkg)) {
+      return curPkg;
+    }
+
+    if (typeof adapter.getWindows === "function") {
+      const wins = adapter.getWindows() || [];
+      for (let i = 0; i < wins.length; i += 1) {
+        const w = wins[i];
+        if (!w) {
+          continue;
+        }
+        let root = null;
+        try {
+          root = typeof w.getRoot === "function" ? w.getRoot() : w.root || null;
+        } catch (err) {
+          root = null;
+        }
+        if (!root) {
+          continue;
+        }
+        let pkg = "";
+        try {
+          pkg =
+            typeof root.packageName === "function"
+              ? String(root.packageName() || "")
+              : String(root.packageName || "");
+        } catch (err2) {
+          pkg = "";
+        }
+        if (pkg && pkg !== selfPkg && !uiDumperModule.isSystemUiPackage(pkg)) {
+          return pkg;
+        }
+      }
+    }
+    return "";
+  }
+
+  function refreshPanelContext() {
+    currentConfig = settingsStore.getConfig();
+    if (!panel) {
+      return;
+    }
+    if (typeof panel.setContextInfo === "function") {
+      panel.setContextInfo({
+        targetPackage: detectTargetPackage(),
+        hasAccessibility:
+          typeof adapter.hasAccessibility === "function" ? adapter.hasAccessibility() : false,
+        hasApiKey: settingsStore.hasApiKey(),
+        stopBeforePay: Boolean(currentConfig.stopBeforePay),
+        model: currentConfig.model
+      });
+    }
+    if (typeof panel.setMacros === "function") {
+      panel.setMacros(macroRepo.list());
+    }
+    if (typeof panel.setRecentPrompts === "function") {
+      panel.setRecentPrompts(currentConfig.recentPrompts || []);
+    }
+  }
+
+  function recordRecentPrompt(cmdText) {
+    const text = String(cmdText || "").trim();
+    if (!text) {
+      return;
+    }
+    const existing = Array.isArray(currentConfig.recentPrompts) ? currentConfig.recentPrompts : [];
+    const next = [text];
+    for (let i = 0; i < existing.length; i += 1) {
+      if (existing[i] !== text) {
+        next.push(existing[i]);
+      }
+    }
+    const maxRecent = settingsModule.MAX_RECENT_PROMPTS || 5;
+    currentConfig = settingsStore.updateConfig({
+      recentPrompts: next.slice(0, maxRecent)
+    });
+    if (panel && typeof panel.setRecentPrompts === "function") {
+      panel.setRecentPrompts(currentConfig.recentPrompts || []);
+    }
+  }
+
   function stopCurrentTask(reason) {
+    if (!activeToken && !activeWorker) {
+      return false;
+    }
     const cancelReason = reason || "user_stop";
     if (activeToken) {
       activeToken.cancel(cancelReason);
@@ -200,10 +290,26 @@ function createFloatingServiceController(adapter) {
     }
     activeToken = null;
     activeWorker = null;
-    if (panel) {
-      panel.setStatus("중지됨", "stopped");
-    }
     logger.info("task_cancelled", { reason: cancelReason });
+
+    const isSilentCancel =
+      cancelReason === "service_shutdown" || cancelReason.indexOf("superseded_by_") === 0;
+    if (!isSilentCancel && panel) {
+      if (typeof panel.appendLog === "function") {
+        panel.appendLog("[중단] 사용자가 실행을 중단했습니다");
+      }
+      if (typeof panel.showResult === "function") {
+        panel.showResult({
+          type: "cancelled",
+          title: "작업이 중단되었습니다",
+          subtitle: "잠시 후 대기 탭으로 돌아갑니다",
+          autoDismissMs: 2500
+        });
+      } else {
+        panel.setStatus("대기 중", "idle");
+      }
+    }
+    return true;
   }
 
   function runInWorker(taskName, taskFn) {
@@ -215,7 +321,15 @@ function createFloatingServiceController(adapter) {
     activeToken = token;
 
     if (panel) {
-      panel.setStatus("실행 중: " + taskName, "running");
+      if (typeof panel.updateProgress === "function") {
+        panel.updateProgress({
+          title: taskName,
+          subtitle: "작업을 준비하고 있습니다...",
+          dotState: "running"
+        });
+      } else {
+        panel.setStatus("실행 중: " + taskName, "running");
+      }
     }
 
     const worker = adapter.startThread(function () {
@@ -224,7 +338,16 @@ function createFloatingServiceController(adapter) {
         token.throwIfCancelled();
         const taskResult = taskFn(token);
         if (!token.isCancelled() && panel && !(taskResult && taskResult.statusHandled)) {
-          panel.setStatus("완료: " + taskName, "idle");
+          if (typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "success",
+              title: (taskResult && taskResult.title) || "작업 완료",
+              subtitle: (taskResult && taskResult.subtitle) || taskName,
+              autoDismissMs: 3000
+            });
+          } else {
+            panel.setStatus("완료: " + taskName, "idle");
+          }
         }
       } catch (err) {
         if ((err && err.isCancelledError) || token.isCancelled()) {
@@ -237,10 +360,23 @@ function createFloatingServiceController(adapter) {
             task: taskName,
             error: err
           });
+          const errMsg = err && err.message ? err.message : String(err);
           if (panel) {
-            panel.setStatus("오류 발생", "error");
+            if (typeof panel.appendLog === "function") {
+              panel.appendLog(`[오류] ${taskName}: ${errMsg}`);
+            }
+            if (typeof panel.showResult === "function") {
+              panel.showResult({
+                type: "error",
+                title: "작업 오류",
+                subtitle: errMsg,
+                autoDismissMs: 0
+              });
+            } else {
+              panel.setStatus("오류 발생", "error");
+            }
           }
-          adapter.toast("작업 오류: " + (err && err.message ? err.message : String(err)));
+          adapter.toast("작업 오류: " + errMsg);
         }
       } finally {
         const durationMs = adapter.now() - startedAt;
@@ -264,21 +400,31 @@ function createFloatingServiceController(adapter) {
   }
 
   function runScreenDump() {
-    runInWorker("화면 분석 덤프", function (token) {
+    runInWorker("화면 분석", function (token) {
       if (!adapter.hasAccessibility()) {
         adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
-        if (panel) {
+        if (panel && typeof panel.showResult === "function") {
+          panel.showResult({
+            type: "error",
+            title: "접근성 권한 필요",
+            subtitle: "설정에서 AutoJs6 접근성을 켜주세요",
+            autoDismissMs: 0
+          });
+        } else if (panel) {
           panel.setStatus("접근성 필요", "warning");
         }
-        return;
+        return { statusHandled: true };
       }
 
       token.throwIfCancelled();
       currentConfig = settingsStore.getConfig();
 
-      // Switch to mini non-focusable mode briefly so target app view is active
-      if (panel) {
-        panel.setMode("mini");
+      if (panel && typeof panel.updateProgress === "function") {
+        panel.updateProgress({
+          title: "화면 분석 중",
+          subtitle: "현재 대상 앱의 UI 요소를 읽고 있습니다",
+          dotState: "running"
+        });
       }
       adapter.sleep(150);
       token.throwIfCancelled();
@@ -302,37 +448,58 @@ function createFloatingServiceController(adapter) {
       });
 
       if (panel) {
+        if (typeof panel.appendLog === "function") {
+          panel.appendLog(
+            `[화면 분석] ${dump.packageName || "알 수 없음"} · ${dump.nodes.length}개 요소`
+          );
+        }
         panel.showDumpResult(dump);
       }
+      return { statusHandled: true };
     });
   }
 
   function handleCommand(commandText) {
-    if (!commandText) {
+    const trimmed = String(commandText || "").trim();
+    if (!trimmed) {
       adapter.toast("명령어를 입력해 주세요.");
       return;
     }
     if (!adapter.hasAccessibility()) {
       adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
-      if (panel) {
-        panel.setStatus("접근성 필요", "warning");
+      refreshPanelContext();
+      if (panel && typeof panel.showResult === "function") {
+        panel.showResult({
+          type: "error",
+          title: "접근성 권한 필요",
+          subtitle: "설정에서 AutoJs6 접근성을 켜주세요",
+          autoDismissMs: 0
+        });
       }
       return;
     }
     if (!settingsStore.hasApiKey()) {
       adapter.toast("먼저 메인 설정에서 Gemini API 키를 저장해 주세요.");
-      if (panel) {
-        panel.setStatus("API 키 필요", "warning");
+      refreshPanelContext();
+      if (panel && typeof panel.showResult === "function") {
+        panel.showResult({
+          type: "error",
+          title: "API 키 필요",
+          subtitle: "메인 설정에서 Gemini API 키를 저장해 주세요",
+          autoDismissMs: 0
+        });
       }
       return;
     }
 
-    runInWorker("AI 에이전트 실행", function (token) {
+    recordRecentPrompt(trimmed);
+
+    runInWorker("AI 자동 실행", function (token) {
       token.throwIfCancelled();
       currentConfig = settingsStore.getConfig();
 
-      if (panel) {
-        panel.setMode("mini");
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[AI 시작] "${trimmed.slice(0, 36)}"`);
       }
       adapter.sleep(150);
       token.throwIfCancelled();
@@ -358,25 +525,39 @@ function createFloatingServiceController(adapter) {
       });
 
       const result = agentRunnerModule.runAgentTask({
-        goal: commandText,
+        goal: trimmed,
         adapter: adapter,
         geminiClient: geminiClient,
         visionCapture: visionCapture,
         confirmDialog: confirmDialog,
         config: currentConfig,
         logger: logger,
-        token: token
+        token: token,
+        onProgress: function (evt) {
+          if (!panel) {
+            return;
+          }
+          const ticker = floatingDragModule.formatProgressTicker(evt);
+          if (typeof panel.updateProgress === "function") {
+            panel.updateProgress(ticker);
+          }
+          if (evt && evt.phase === "step_done" && typeof panel.appendLog === "function") {
+            panel.appendLog(`[AI ${evt.step}] ${ticker.subtitle}`);
+          }
+        }
       });
 
       if (result.ok) {
+        let compiledSaved = false;
         if (Array.isArray(result.trace) && result.trace.length > 0) {
           try {
             const compiled = macroCompilerModule.compileTraceToMacro({
               trace: result.trace,
-              name: commandText.slice(0, 40),
+              name: trimmed.slice(0, 40),
               now: adapter.now()
             });
             macroRepo.save(compiled);
+            compiledSaved = true;
             logger.info("macro_auto_compiled", {
               macroId: compiled.id,
               steps: compiled.steps.length
@@ -387,18 +568,57 @@ function createFloatingServiceController(adapter) {
             });
           }
         }
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
+        if (panel && typeof panel.appendLog === "function") {
+          panel.appendLog(
+            `[AI 완료] ${compiledSaved ? "매크로 저장 완료" : result.resultMessage || "작업 완료"}`
+          );
+        }
         adapter.toast(result.resultMessage || "작업이 완료되었습니다.");
-        return { statusHandled: false };
+        return {
+          statusHandled: false,
+          title: "AI 작업 완료",
+          subtitle: compiledSaved
+            ? "매크로로 자동 저장되었습니다"
+            : result.resultMessage || "작업이 완료되었습니다"
+        };
       } else if (result.status === "stopped_before_pay") {
         adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");
         if (panel) {
-          panel.setStatus("결제 직전 정지", "warning");
+          if (typeof panel.appendLog === "function") {
+            panel.appendLog("[안전 정지] 결제/민감 액션 직전에서 정지했습니다");
+          }
+          if (typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "stopped_before_pay",
+              title: "결제 직전 안전 정지",
+              subtitle: "화면 내용을 직접 확인 후 진행해 주세요",
+              autoDismissMs: 0
+            });
+          } else {
+            panel.setStatus("결제 직전 정지", "warning");
+          }
         }
         return { statusHandled: true };
       } else {
-        adapter.toast("작업 종료: " + (result.reason || result.status));
+        const endReason = result.reason || result.status || "중단";
+        adapter.toast("작업 종료: " + endReason);
         if (panel) {
-          panel.setStatus("종료: " + (result.status || "중단"), "warning");
+          if (typeof panel.appendLog === "function") {
+            panel.appendLog(`[AI 종료] ${endReason}`);
+          }
+          if (typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "error",
+              title: "AI 작업 종료",
+              subtitle: endReason,
+              autoDismissMs: 0
+            });
+          } else {
+            panel.setStatus("종료: " + endReason, "warning");
+          }
         }
         return { statusHandled: true };
       }
@@ -412,27 +632,38 @@ function createFloatingServiceController(adapter) {
     }
     if (!adapter.hasAccessibility()) {
       adapter.toast("접근성 서비스가 비활성화되어 있습니다.");
-      if (panel) {
-        panel.setStatus("접근성 필요", "warning");
+      refreshPanelContext();
+      if (panel && typeof panel.showResult === "function") {
+        panel.showResult({
+          type: "error",
+          title: "접근성 권한 필요",
+          subtitle: "설정에서 AutoJs6 접근성을 켜주세요",
+          autoDismissMs: 0
+        });
       }
       return;
     }
 
-    runInWorker("매크로 고속 재생", function (token) {
+    runInWorker("매크로 재생", function (token) {
       token.throwIfCancelled();
       currentConfig = settingsStore.getConfig();
 
       const macro = macroRepo.get(String(macroId));
       if (!macro) {
         adapter.toast("저장된 매크로를 찾을 수 없습니다.");
-        if (panel) {
-          panel.setStatus("매크로 없음", "warning");
+        if (panel && typeof panel.showResult === "function") {
+          panel.showResult({
+            type: "error",
+            title: "매크로를 찾을 수 없음",
+            subtitle: String(macroId),
+            autoDismissMs: 0
+          });
         }
         return { statusHandled: true };
       }
 
-      if (panel) {
-        panel.setMode("mini");
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(`[매크로 시작] ${macro.name || macro.id}`);
       }
       adapter.sleep(150);
       token.throwIfCancelled();
@@ -462,22 +693,70 @@ function createFloatingServiceController(adapter) {
         confirmDialog: confirmDialog,
         config: currentConfig,
         logger: logger,
-        token: token
+        token: token,
+        onProgress: function (evt) {
+          if (!panel) {
+            return;
+          }
+          const ticker = floatingDragModule.formatProgressTicker(evt);
+          if (typeof panel.updateProgress === "function") {
+            panel.updateProgress(ticker);
+          }
+          if (
+            evt &&
+            (evt.phase === "step_done" || evt.phase === "ai_heal") &&
+            typeof panel.appendLog === "function"
+          ) {
+            panel.appendLog(`[매크로 ${evt.step}] ${ticker.subtitle}`);
+          }
+        }
       });
 
       if (playRes.ok) {
         adapter.toast(playRes.resultMessage || "매크로 실행 완료");
-        return { statusHandled: false };
+        if (panel && typeof panel.appendLog === "function") {
+          panel.appendLog(`[매크로 완료] ${macro.name || macro.id}`);
+        }
+        return {
+          statusHandled: false,
+          title: "매크로 실행 완료",
+          subtitle: playRes.resultMessage || macro.name || "완료"
+        };
       } else if (playRes.status === "stopped_before_pay") {
         adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");
         if (panel) {
-          panel.setStatus("결제 직전 정지", "warning");
+          if (typeof panel.appendLog === "function") {
+            panel.appendLog("[안전 정지] 결제/민감 액션 직전에서 정지했습니다");
+          }
+          if (typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "stopped_before_pay",
+              title: "결제 직전 안전 정지",
+              subtitle: "화면 내용을 직접 확인 후 진행해 주세요",
+              autoDismissMs: 0
+            });
+          } else {
+            panel.setStatus("결제 직전 정지", "warning");
+          }
         }
         return { statusHandled: true };
       } else {
-        adapter.toast("매크로 종료: " + (playRes.reason || playRes.status));
+        const failReason = playRes.reason || playRes.status || "실패";
+        adapter.toast("매크로 종료: " + failReason);
         if (panel) {
-          panel.setStatus("종료: " + (playRes.status || "실패"), "warning");
+          if (typeof panel.appendLog === "function") {
+            panel.appendLog(`[매크로 종료] ${failReason}`);
+          }
+          if (typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "error",
+              title: "매크로 실행 종료",
+              subtitle: failReason,
+              autoDismissMs: 0
+            });
+          } else {
+            panel.setStatus("종료: " + failReason, "warning");
+          }
         }
         return { statusHandled: true };
       }
@@ -504,8 +783,12 @@ function createFloatingServiceController(adapter) {
       return false;
     }
 
+    currentConfig = settingsStore.getConfig();
+
     panel = floatingPanelModule.createFloatingPanel({
       adapter: adapter,
+      initialDockEdge: currentConfig.floatingDockEdge,
+      initialDockYRatio: currentConfig.floatingDockYRatio,
       onStop: function () {
         stopCurrentTask("floating_stop_button");
       },
@@ -514,11 +797,43 @@ function createFloatingServiceController(adapter) {
       },
       onCommand: function (cmdText) {
         handleCommand(cmdText);
+      },
+      onRunMacro: function (macroId) {
+        runSavedMacro(macroId);
+      },
+      onCloseService: function () {
+        shutdownService();
+      },
+      onOpenSettings: function () {
+        if (panel && typeof panel.setMode === "function") {
+          panel.setMode("dock");
+        }
+        adapter.execScriptFile("main.js");
+      },
+      onPanelOpen: function () {
+        refreshPanelContext();
+      },
+      onDockPositionChange: function (pos) {
+        if (!pos || typeof pos !== "object") {
+          return;
+        }
+        currentConfig = settingsStore.updateConfig({
+          floatingDockEdge: pos.edge,
+          floatingDockYRatio: pos.yRatio
+        });
+      },
+      onCopyText: function (text) {
+        if (!text) {
+          adapter.toast("복사할 내용이 없습니다.");
+          return;
+        }
+        adapter.setClip(text);
+        adapter.toast("클립보드에 복사했습니다.");
       }
     });
 
     panel.show();
-    panel.setStatus("대기 중", "idle");
+    refreshPanelContext();
     adapter.keepAlive();
 
     adapter.broadcastOn(BROADCAST_EVENTS.SHOW, function () {
@@ -547,7 +862,7 @@ function createFloatingServiceController(adapter) {
     });
 
     adapter.broadcastOn(BROADCAST_EVENTS.RELOAD_CONFIG, function () {
-      currentConfig = settingsStore.getConfig();
+      refreshPanelContext();
       logger.info("config_reloaded", {
         model: currentConfig.model,
         piiMaskingEnabled: currentConfig.piiMaskingEnabled,
@@ -573,7 +888,9 @@ function createFloatingServiceController(adapter) {
     stopCurrentTask: stopCurrentTask,
     runInWorker: runInWorker,
     runScreenDump: runScreenDump,
+    handleCommand: handleCommand,
     runSavedMacro: runSavedMacro,
+    refreshPanelContext: refreshPanelContext,
     shutdownService: shutdownService
   };
 }
