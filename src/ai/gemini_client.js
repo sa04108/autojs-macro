@@ -337,7 +337,41 @@ function createOkHttpTransport() {
     if (opts.token && typeof opts.token.registerCancellable === "function") {
       unregister = opts.token.registerCancellable({
         cancel: function () {
-          call.cancel();
+          const doCancel = function () {
+            try {
+              call.cancel();
+            } catch (cancelErr) {
+              // Ignore OkHttp cancel errors
+            }
+          };
+          if (
+            typeof java !== "undefined" &&
+            java &&
+            java.lang &&
+            java.lang.Thread &&
+            java.lang.Runnable
+          ) {
+            try {
+              const t = new java.lang.Thread(
+                new java.lang.Runnable({
+                  run: doCancel
+                })
+              );
+              t.start();
+              return;
+            } catch (threadErr) {
+              // Fallback below
+            }
+          }
+          if (opts.adapter && typeof opts.adapter.startThread === "function") {
+            try {
+              opts.adapter.startThread(doCancel);
+              return;
+            } catch (adapterErr) {
+              // Fallback below
+            }
+          }
+          doCancel();
         }
       });
     }
@@ -422,10 +456,35 @@ function createGeminiClient(options) {
   function executeWithRetry(req, callOpts) {
     const cOpts = callOpts || {};
     const token = cOpts.token || cOpts.cancellationToken || null;
+    const onStatus =
+      typeof cOpts.onStatus === "function"
+        ? cOpts.onStatus
+        : typeof opts.onStatus === "function"
+          ? opts.onStatus
+          : null;
+    const modelName = normalizeModelId(cOpts.model || defaultModel);
     const retries =
       typeof cOpts.maxRetries === "number" && cOpts.maxRetries >= 0
         ? Math.floor(cOpts.maxRetries)
         : maxRetries;
+    const maxAttempts = retries + 1;
+    const nowFn =
+      adapter && typeof adapter.now === "function"
+        ? adapter.now
+        : function () {
+            return Date.now();
+          };
+
+    function emitStatus(evt) {
+      if (!onStatus) {
+        return;
+      }
+      try {
+        onStatus(evt);
+      } catch (statusErr) {
+        // Never allow status listener error to interrupt API request
+      }
+    }
 
     let lastError = null;
 
@@ -434,11 +493,22 @@ function createGeminiClient(options) {
         token.throwIfCancelled();
       }
 
+      const attemptStartedAt = nowFn();
+      emitStatus({
+        type: "request_start",
+        model: modelName,
+        attempt: attempt + 1,
+        maxAttempts: maxAttempts,
+        hasImage: Boolean(cOpts.imageBase64),
+        timeoutMs: cOpts.timeoutMs || timeoutMs
+      });
+
       try {
         const httpRes = transport(req, {
           timeoutMs: cOpts.timeoutMs || timeoutMs,
           token: token,
-          attempt: attempt
+          attempt: attempt,
+          adapter: adapter
         });
 
         if (token && typeof token.throwIfCancelled === "function") {
@@ -446,16 +516,36 @@ function createGeminiClient(options) {
         }
 
         const status = httpRes && typeof httpRes.status === "number" ? httpRes.status : 0;
+        const durationMs = Math.max(0, nowFn() - attemptStartedAt);
 
         if (status >= 200 && status < 300) {
+          emitStatus({
+            type: "request_done",
+            model: modelName,
+            attempt: attempt + 1,
+            maxAttempts: maxAttempts,
+            status: status,
+            durationMs: durationMs
+          });
           return {
             status: status,
             body: httpRes.body,
-            attempts: attempt + 1
+            attempts: attempt + 1,
+            durationMs: durationMs
           };
         }
 
         if (isNonRetryableClientStatus(status)) {
+          emitStatus({
+            type: "request_error",
+            model: modelName,
+            attempt: attempt + 1,
+            maxAttempts: maxAttempts,
+            status: status,
+            code: `HTTP_${status}`,
+            retryable: false,
+            durationMs: durationMs
+          });
           throw GeminiError(
             `HTTP_${status}`,
             `Gemini API request rejected with status ${status}`,
@@ -471,12 +561,42 @@ function createGeminiClient(options) {
           );
           if (attempt < retries) {
             const backoffMs = baseDelayMs * Math.pow(2, attempt);
+            emitStatus({
+              type: "request_retry",
+              model: modelName,
+              attempt: attempt + 1,
+              maxAttempts: maxAttempts,
+              status: status,
+              code: `HTTP_${status}`,
+              delayMs: backoffMs,
+              durationMs: durationMs
+            });
             sleepWithCancelCheck(adapter, backoffMs, token);
             continue;
           }
+          emitStatus({
+            type: "request_error",
+            model: modelName,
+            attempt: attempt + 1,
+            maxAttempts: maxAttempts,
+            status: status,
+            code: `HTTP_${status}`,
+            retryable: true,
+            durationMs: durationMs
+          });
           throw lastError;
         }
 
+        emitStatus({
+          type: "request_error",
+          model: modelName,
+          attempt: attempt + 1,
+          maxAttempts: maxAttempts,
+          status: status,
+          code: `HTTP_${status}`,
+          retryable: false,
+          durationMs: durationMs
+        });
         throw GeminiError(
           `HTTP_${status}`,
           `Gemini API unexpected status ${status}`,
@@ -493,6 +613,7 @@ function createGeminiClient(options) {
           throw err;
         }
 
+        const durationMs = Math.max(0, nowFn() - attemptStartedAt);
         lastError =
           err && err.name === "GeminiError"
             ? err
@@ -502,9 +623,31 @@ function createGeminiClient(options) {
 
         if (attempt < retries) {
           const delayMs = baseDelayMs * Math.pow(2, attempt);
+          emitStatus({
+            type: "request_retry",
+            model: modelName,
+            attempt: attempt + 1,
+            maxAttempts: maxAttempts,
+            status: lastError.status || 0,
+            code: lastError.code || "NETWORK_ERROR",
+            message: lastError.message,
+            delayMs: delayMs,
+            durationMs: durationMs
+          });
           sleepWithCancelCheck(adapter, delayMs, token);
           continue;
         }
+        emitStatus({
+          type: "request_error",
+          model: modelName,
+          attempt: attempt + 1,
+          maxAttempts: maxAttempts,
+          status: lastError.status || 0,
+          code: lastError.code || "NETWORK_ERROR",
+          message: lastError.message,
+          retryable: true,
+          durationMs: durationMs
+        });
         throw lastError;
       }
     }
@@ -541,7 +684,8 @@ function createGeminiClient(options) {
       ok: true,
       data: parsed,
       status: httpRes.status,
-      attempts: httpRes.attempts
+      attempts: httpRes.attempts,
+      durationMs: httpRes.durationMs
     };
   }
 

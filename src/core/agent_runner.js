@@ -676,7 +676,9 @@ function runAgentTask(params) {
       phase: "observe",
       step: step,
       maxSteps: maxSteps,
-      packageName: llmScreenDump.packageName || ""
+      packageName: llmScreenDump.packageName || "",
+      nodeCount: Array.isArray(llmScreenDump.nodes) ? llmScreenDump.nodes.length : 0,
+      hasLoadingIndicator: Boolean(llmScreenDump.hasLoadingIndicator)
     });
 
     // 2. API call budget guard
@@ -712,15 +714,27 @@ function runAgentTask(params) {
         imageBase64 = cap.base64;
         imageMimeType = cap.mimeType || "image/jpeg";
       }
+      emitProgress({
+        source: "agent",
+        phase: "vision_done",
+        step: step,
+        maxSteps: maxSteps,
+        ok: Boolean(cap && cap.ok && cap.base64),
+        reason: (cap && cap.reason) || (cap && cap.ok ? "ok" : "capture_failed")
+      });
       requestVisionNext = false;
     }
 
     // 4. Think: call Gemini with sliding history prompt
+    const thinkStart = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
     emitProgress({
       source: "agent",
       phase: "think",
       step: step,
-      maxSteps: maxSteps
+      maxSteps: maxSteps,
+      model: config.model || "",
+      hasImage: Boolean(imageBase64),
+      nodeCount: Array.isArray(llmScreenDump.nodes) ? llmScreenDump.nodes.length : 0
     });
 
     const promptObj = prompts.buildAgentStepPrompt({
@@ -743,12 +757,43 @@ function runAgentTask(params) {
       model: config.model,
       thinkingLevel: config.thinkingLevel,
       thinkingBudget: config.thinkingBudget,
-      token: token
+      token: token,
+      onStatus: function (apiEvt) {
+        emitProgress({
+          source: "agent",
+          phase: "think_status",
+          step: step,
+          maxSteps: maxSteps,
+          apiEvent: apiEvt
+        });
+      }
     });
     apiCalls += 1;
 
+    if (token && typeof token.throwIfCancelled === "function") {
+      token.throwIfCancelled();
+    }
+
+    const thinkDurationMs = Math.max(
+      0,
+      (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - thinkStart
+    );
+
     const agentOutput = apiRes.data;
     const validation = schemas.validateAgentResponse(agentOutput);
+    emitProgress({
+      source: "agent",
+      phase: "think_done",
+      step: step,
+      maxSteps: maxSteps,
+      durationMs: thinkDurationMs,
+      attempts: apiRes.attempts || 1,
+      valid: validation.valid,
+      errors: validation.valid ? [] : validation.errors,
+      thought: agentOutput && agentOutput.thought ? String(agentOutput.thought) : "",
+      action: agentOutput && agentOutput.action ? agentOutput.action : null
+    });
+
     if (!validation.valid) {
       history.push({
         step: step,
@@ -768,6 +813,14 @@ function runAgentTask(params) {
     // 5. Stuck Loop Detection
     const stuckCheck = stuckDetector.record(llmScreenDump.screenHash, agentOutput.action);
     if (stuckCheck.isStuck) {
+      emitProgress({
+        source: "agent",
+        phase: "stuck",
+        step: step,
+        maxSteps: maxSteps,
+        shouldAbort: Boolean(stuckCheck.shouldAbort),
+        action: agentOutput.action
+      });
       if (stuckCheck.shouldAbort) {
         return {
           ok: false,
@@ -804,6 +857,10 @@ function runAgentTask(params) {
     const execDump = piiMaskingEnabled
       ? uiDumper.dumpCurrentScreen(adapter, { maskPii: false })
       : llmScreenDump;
+
+    if (token && typeof token.throwIfCancelled === "function") {
+      token.throwIfCancelled();
+    }
 
     const execRes = executeDslAction(agentOutput.action, {
       adapter: adapter,

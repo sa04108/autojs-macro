@@ -496,6 +496,23 @@ function createAutoJsAdapter(overrides) {
     },
 
     getScreenMetrics: function () {
+      try {
+        if (
+          typeof context !== "undefined" &&
+          context &&
+          typeof context.getResources === "function"
+        ) {
+          const dm = context.getResources().getDisplayMetrics();
+          if (dm && Number(dm.widthPixels) > 0 && Number(dm.heightPixels) > 0) {
+            return {
+              width: Number(dm.widthPixels),
+              height: Number(dm.heightPixels)
+            };
+          }
+        }
+      } catch (err) {
+        // Fallback to device metrics below
+      }
       if (typeof device !== "undefined" && device) {
         return {
           width: Number(device.width) || 1080,

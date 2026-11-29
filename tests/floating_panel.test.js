@@ -134,13 +134,27 @@ function makeMockPanelRuntime() {
       tvExitConfirmSub: makeView("tvExitConfirmSub", 600, 60),
       btnCancelExit: makeView("btnCancelExit", 300, 108),
       btnConfirmExit: makeView("btnConfirmExit", 300, 108),
-      viewRunning: makeView("viewRunning", 912, 156),
+      viewRunning: makeView("viewRunning", 984, 156),
+      runningHeaderRow: makeView("runningHeaderRow", 984, 156),
       runGrip: makeView("runGrip", 30, 30),
       runDot: makeView("runDot", 20, 20),
       runTitle: makeView("runTitle", 500, 40),
       runSubtitle: makeView("runSubtitle", 500, 40),
-      btnStopRunning: makeView("btnStopRunning", 198, 102),
-      viewResult: makeView("viewResult", 912, 140),
+      btnToggleRunLog: makeView("btnToggleRunLog", 144, 96),
+      btnStopRunning: makeView("btnStopRunning", 186, 96),
+      runningLogDrawer: makeView("runningLogDrawer", 984, 540),
+      runningLogDivider: makeView("runningLogDivider", 984, 3),
+      runningLogHeader: makeView("runningLogHeader", 924, 78),
+      tvRunLogMeta: makeView("tvRunLogMeta", 600, 40),
+      btnCopyRunLog: makeView("btnCopyRunLog", 132, 72),
+      runningLogScroll: Object.assign(makeView("runningLogScroll", 924, 480), {
+        fullScrollCalls: [],
+        fullScroll(dir) {
+          this.fullScrollCalls.push(dir);
+        }
+      }),
+      runningLogOutput: makeView("runningLogOutput", 900, 460),
+      viewResult: makeView("viewResult", 984, 140),
       resultIcon: makeView("resultIcon", 66, 66),
       resultTitle: makeView("resultTitle", 400, 40),
       resultSub: makeView("resultSub", 400, 40),
@@ -578,6 +592,164 @@ test("floating_panel preserves fullscreen across screen analysis and task runs w
     panel.destroy();
     assert.equal(panel.getState().preferredFullscreen, false);
     assert.equal(panel.getState().fullscreen, false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel running log drawer: button alignment left of Stop, toggle/scroll/copy, 30s auto-expand, and stop recovery", async () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "floating_panel.js"), "utf8");
+  // Alignment & order invariants: btnToggleRunLog MUST be left of btnStopRunning with identical height & center alignment
+  const toggleIdx = src.indexOf('id="btnToggleRunLog"');
+  const stopIdx = src.indexOf('id="btnStopRunning"');
+  assert.ok(toggleIdx > 0 && stopIdx > toggleIdx, "btnToggleRunLog must precede btnStopRunning");
+  assert.equal(
+    src.includes('id="btnToggleRunLog" text="로그" w="48" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true"'),
+    true
+  );
+  assert.equal(
+    src.includes('id="btnStopRunning" text="■ 중단" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true"'),
+    true
+  );
+  assert.equal(src.includes('id="runningLogDrawer"'), true);
+  assert.equal(src.includes('id="runningLogScroll"'), true);
+  assert.equal(src.includes('id="btnCopyRunLog"'), true);
+
+  const mock = makeMockPanelRuntime();
+  let copiedText = "";
+  let stopReturnVal = undefined;
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 5000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      decisionAutoLogThresholdMs: 35,
+      onCopyText: (txt) => {
+        copiedText = txt;
+      },
+      onStop: () => stopReturnVal
+    });
+
+    panel.show();
+    // Drag controller attached to runningHeaderRow, NOT viewRunning, so drawer scroll/copy won't conflict
+    assert.equal(typeof mock.touchHandlers.runningHeaderRow, "function");
+    assert.equal(mock.touchHandlers.viewRunning, undefined);
+
+    // Enter running mode via think event -> starts auto-log timer
+    panel.appendLog("[10:00:00] [AI 1/5] 화면 분석 완료");
+    panel.updateProgress({
+      source: "agent",
+      phase: "think",
+      step: 1,
+      maxSteps: 5,
+      model: "gemini-4-hydrogen"
+    });
+    assert.equal(panel.getState().mode, "running");
+    assert.equal(panel.getState().runningLogExpanded, false);
+    assert.equal(panel.getState().decisionTracking, true);
+    assert.equal(mock.visibilityMap.runningLogDrawer, 8);
+    assert.equal(mock.textMap.btnToggleRunLog, "로그");
+
+    // Wait past 35ms threshold -> auto-expands log drawer
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(panel.getState().runningLogExpanded, true);
+    assert.equal(mock.visibilityMap.runningLogDrawer, 0);
+    assert.equal(mock.textMap.btnToggleRunLog, "로그 ▲");
+    assert.ok(mock.textMap.runningLogOutput.includes("초과하여 로그 보기를 자동으로 열었습니다"));
+    mock.flushPosts();
+    assert.ok(mock.views.runningLogScroll.fullScrollCalls.length > 0);
+
+    // Copy button copies live logs
+    mock.clickHandlers.btnCopyRunLog();
+    assert.ok(copiedText.includes("[10:00:00] [AI 1/5] 화면 분석 완료"));
+
+    // Manual toggle closes and reopens drawer
+    mock.clickHandlers.btnToggleRunLog();
+    assert.equal(panel.getState().runningLogExpanded, false);
+    assert.equal(mock.visibilityMap.runningLogDrawer, 8);
+    assert.equal(mock.textMap.btnToggleRunLog, "로그");
+
+    // Transition to act stops decision tracking; next fast think_done must NOT auto-open
+    panel.updateProgress({
+      source: "agent",
+      phase: "act",
+      step: 1,
+      maxSteps: 5,
+      action: { type: "tap", selector: { text: "확인" } }
+    });
+    assert.equal(panel.getState().decisionTracking, false);
+
+    panel.updateProgress({ source: "agent", phase: "think", step: 2, maxSteps: 5 });
+    panel.updateProgress({
+      source: "agent",
+      phase: "think_done",
+      step: 2,
+      maxSteps: 5,
+      durationMs: 100,
+      valid: true,
+      action: { type: "finish" }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    assert.equal(panel.getState().runningLogExpanded, false);
+
+    // If onStop returns false while HUD is running, panel recovers cleanly instead of locking in "중단 중"
+    stopReturnVal = false;
+    mock.clickHandlers.btnStopRunning();
+    assert.equal(panel.getState().mode, "result");
+    assert.equal(panel.getState().stopPending, false);
+    assert.equal(mock.textMap.resultTitle, "작업이 중단되었습니다");
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel adapts widths, scroll heights, and positions cleanly on landscape orientation change", () => {
+  const mock = makeMockPanelRuntime();
+  let screen = { width: 1080, height: 2400 };
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 6000,
+      getScreenMetrics: () => screen
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      initialDockEdge: "right",
+      initialDockYRatio: 0.5
+    });
+
+    panel.show();
+    assert.equal(panel.getState().hudWidthDp, 328);
+    assert.equal(panel.getState().panelWidthDp, 320);
+
+    // Rotate to Landscape 2400x1080 while in dock mode -> right edge snaps to 2400 - left/right inset - dockW
+    screen = { width: 2400, height: 1080 };
+    panel.handleConfigurationChange();
+    const dockLandscapePos = mock.positions[mock.positions.length - 1];
+    assert.ok(dockLandscapePos[0] > 2000, "dock should snap to right edge in landscape");
+    assert.ok(dockLandscapePos[1] >= 80 && dockLandscapePos[1] <= 1080 - 132);
+    assert.equal(panel.getState().hudWidthDp, 420);
+    assert.equal(panel.getState().panelWidthDp, 360);
+
+    // Running mode with expanded log drawer in short landscape 1600x720
+    screen = { width: 1600, height: 720 };
+    panel.updateProgress({ source: "agent", phase: "think", step: 1, maxSteps: 5 });
+    panel.setRunningLogExpanded(true);
+    panel.handleConfigurationChange();
+    assert.ok(panel.getState().runningLogScrollHeightDp >= 72);
+    assert.ok(panel.getState().runningLogScrollHeightDp < 160);
+    const hudPos = mock.positions[mock.positions.length - 1];
+    assert.ok(hudPos[0] >= 0 && hudPos[0] < 1600);
+    assert.ok(hudPos[1] >= 0 && hudPos[1] < 720);
+
+    panel.destroy();
   } finally {
     mock.restore();
   }
