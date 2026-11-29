@@ -731,7 +731,7 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
                 bounds: [10, 100, 200, 180],
                 click: () => {
                   tapAttempt += 1;
-                  if (tapAttempt >= 2) {
+                  if (tapAttempt >= 3) {
                     transitioned = true;
                   }
                   return true;
@@ -777,4 +777,183 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
 
   assert.equal(transitionRes.ok, true);
   assert.equal(transitionPrompt.includes("transition_mismatch"), true);
+});
+
+test("playMacro avoids false screen_mismatch on dynamic screens, retries locally before ai_heal, and taps icon buttons by bounds", () => {
+  // 1. Dynamic screen where expectedScreenAnchors changed, but strong target selector IS present -> runs with 0 heal calls
+  let healCalls1 = 0;
+  let strongBtnClicked = false;
+  const dynamicAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            text: "잔액 8,500원 (변경됨)",
+            bounds: [10, 10, 400, 60]
+          },
+          {
+            packageName: "com.example.meal",
+            id: "com.example.meal:id/btn_use_ticket",
+            text: "식권 사용",
+            clickable: true,
+            bounds: [100, 400, 500, 480],
+            click: () => {
+              strongBtnClicked = true;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const resDynamic = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "dynamic_anchor_ok",
+      name: "동적 화면 테스트",
+      steps: [
+        {
+          type: "tap",
+          selector: { id: "btn_use_ticket" },
+          expectedScreenAnchors: ["잔액 10,000원"],
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: dynamicAdapter,
+    geminiClient: {
+      generateJson: () => {
+        healCalls1 += 1;
+        return { ok: true, data: { thought: "unused", action: { type: "back" } } };
+      }
+    }
+  });
+  assert.equal(resDynamic.ok, true);
+  assert.equal(strongBtnClicked, true);
+  assert.equal(healCalls1, 0);
+
+  // 2. Transient node_not_found resolves on pre-heal local retry -> 0 Gemini ai_heal calls
+  let dumpSeq = 0;
+  let delayedBtnClicked = false;
+  let healCalls2 = 0;
+  const transientAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    getWindows: () => {
+      dumpSeq += 1;
+      if (dumpSeq === 1) {
+        return [{ packageName: "com.example.meal", children: [] }];
+      }
+      return [
+        {
+          packageName: "com.example.meal",
+          children: [
+            {
+              packageName: "com.example.meal",
+              id: "com.example.meal:id/btn_search_member",
+              text: "검색",
+              clickable: true,
+              bounds: [800, 100, 950, 180],
+              click: () => {
+                delayedBtnClicked = true;
+                return true;
+              }
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const resPreHeal = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "pre_heal_retry_ok",
+      name: "지연 재시도 테스트",
+      steps: [
+        {
+          type: "tap",
+          selector: { id: "btn_search_member" },
+          onFailure: "ai_heal",
+          retryPolicy: { maxRetries: 2, delayMs: 10 }
+        }
+      ]
+    },
+    adapter: transientAdapter,
+    geminiClient: {
+      generateJson: () => {
+        healCalls2 += 1;
+        return { ok: true, data: { thought: "unused", action: { type: "back" } } };
+      }
+    }
+  });
+  assert.equal(resPreHeal.ok, true);
+  assert.equal(delayedBtnClicked, true);
+  assert.equal(healCalls2, 0);
+  assert.equal(resPreHeal.healedCount, 0);
+
+  // 3. Unlabeled icon button ({ className: "ImageView", bounds: [...] }) taps right search icon
+  let wrongIconClicks = 0;
+  let rightIconClicks = 0;
+  const iconAdapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            text: "식권 사용",
+            bounds: [40, 40, 200, 90]
+          },
+          {
+            packageName: "com.example.meal",
+            className: "android.widget.ImageView",
+            clickable: true,
+            bounds: [20, 100, 100, 180],
+            click: () => {
+              wrongIconClicks += 1;
+              return true;
+            }
+          },
+          {
+            packageName: "com.example.meal",
+            className: "android.widget.ImageView",
+            clickable: true,
+            bounds: [900, 100, 980, 180],
+            click: () => {
+              rightIconClicks += 1;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const resIcon = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "icon_bounds_tap",
+      name: "검색 아이콘 탭",
+      steps: [
+        {
+          type: "tap",
+          selector: { className: "ImageView", clickable: true, bounds: [902, 102, 978, 178] },
+          expectedScreenAnchors: ["식권 사용"],
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: iconAdapter,
+    geminiClient: {
+      generateJson: () => {
+        throw new Error("Should not call heal for valid icon bounds tap");
+      }
+    }
+  });
+  assert.equal(resIcon.ok, true);
+  assert.equal(wrongIconClicks, 0);
+  assert.equal(rightIconClicks, 1);
 });

@@ -282,6 +282,8 @@ function executeDslAction(rawAction, runtime) {
       adapter,
       { packageName: action.packageName, appName: action.appName },
       {
+        currentPackage: currentPackage,
+        dump: currentDump,
         blockedPackages: blockedPackages,
         token: token,
         waitForSettle: rt.settleOptions || false
@@ -871,6 +873,7 @@ function runAgentTask(params) {
           apiCalls: apiCalls
         };
       }
+      requestVisionNext = true;
       stuckFeedback = activeDemo
         ? `${stuckCheck.feedback} If the Reference Demonstration selector failed or the app UI changed, ignore the demonstration selector and rely on the CURRENT screen UI tree.`
         : stuckCheck.feedback;
@@ -912,6 +915,17 @@ function runAgentTask(params) {
       settleOptions: settleOptions,
       logger: logger
     });
+
+    if (
+      !execRes.ok &&
+      !execRes.stopExecution &&
+      (execRes.reason === "node_not_found" ||
+        execRes.reason === "click_failed" ||
+        execRes.reason === "input_failed" ||
+        execRes.reason === "tap_failed")
+    ) {
+      requestVisionNext = true;
+    }
 
     const durationMs =
       (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - stepStart;
@@ -1026,12 +1040,22 @@ function healStep(params) {
     };
   }
 
+  const failureReasonStr = String(opts.failureReason || "");
+  const shouldForceVisionForHeal =
+    failureReasonStr === "node_not_found" ||
+    failureReasonStr === "screen_mismatch" ||
+    failureReasonStr === "transition_mismatch" ||
+    failureReasonStr === "click_failed" ||
+    failureReasonStr === "input_failed" ||
+    failureReasonStr === "tap_failed" ||
+    failureReasonStr === "step_failed";
+
   let imageBase64 = null;
   let imageMimeType = null;
   if (
     visionCapture &&
     typeof visionCapture.captureScreenBase64 === "function" &&
-    visionCaptureModule.shouldUseVisionFallback(screenDump)
+    (shouldForceVisionForHeal || visionCaptureModule.shouldUseVisionFallback(screenDump))
   ) {
     const cap = visionCapture.captureScreenBase64({ token: token });
     if (cap && cap.ok && cap.base64) {

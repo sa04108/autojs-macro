@@ -817,6 +817,25 @@ function launchApp(adapter, target, options) {
     };
   }
 
+  const skipIfAlreadyActive = opts.skipIfAlreadyActive !== false;
+  if (skipIfAlreadyActive && packageName) {
+    const activePkg = String(
+      opts.currentPackage ||
+        (opts.dump && opts.dump.packageName) ||
+        (typeof adapter.getCurrentPackage === "function" ? adapter.getCurrentPackage() : "") ||
+        ""
+    ).trim();
+    if (activePkg && activePkg.toLowerCase() === packageName.toLowerCase()) {
+      return {
+        ok: true,
+        alreadyActive: true,
+        packageName: packageName,
+        appName: appName,
+        settleResult: null
+      };
+    }
+  }
+
   let launched = false;
   if (packageName && typeof adapter.launchPackage === "function") {
     launched = Boolean(adapter.launchPackage(packageName));
