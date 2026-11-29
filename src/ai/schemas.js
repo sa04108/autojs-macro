@@ -58,6 +58,10 @@ function buildSelectorSchema() {
       desc: { type: "STRING" },
       descContains: { type: "STRING" },
       className: { type: "STRING" },
+      bounds: {
+        type: "ARRAY",
+        items: { type: "INTEGER" }
+      },
       nodeIndex: { type: "INTEGER" },
       clickable: { type: "BOOLEAN" },
       editable: { type: "BOOLEAN" },

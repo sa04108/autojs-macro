@@ -13,6 +13,7 @@ const {
 } = require("../src/ai/schemas");
 const {
   summarizeHistory,
+  summarizeDemonstration,
   buildAgentStepPrompt
 } = require("../src/ai/prompts");
 const { createConfirmDialog } = require("../src/ui/confirm_dialog");
@@ -658,5 +659,131 @@ test("ask_user schema, systemInstruction, and confirm_dialog multiple-choice dia
       global.dialogs = prevDialogs;
     }
   }
+});
+
+test("runAgentTask and healStep automatically escalate to vision capture after node_not_found even on labeled screens, and summarizeDemonstration includes bounds", () => {
+  let captureCalls = 0;
+  let step2ImageAttached = false;
+  const visionCapture = {
+    captureScreenBase64: () => {
+      captureCalls += 1;
+      return { ok: true, base64: "ZmFrZV9pbWFnZQ==", mimeType: "image/jpeg" };
+    }
+  };
+
+  let clickedSearch = false;
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          { packageName: "com.example.meal", text: "식권 목록", bounds: [20, 40, 200, 90] },
+          {
+            packageName: "com.example.meal",
+            className: "ImageView",
+            clickable: true,
+            bounds: [900, 40, 980, 100],
+            click: () => {
+              clickedSearch = true;
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  let turn = 0;
+  const geminiClient = {
+    generateJson: (req) => {
+      turn += 1;
+      if (turn === 1) {
+        assert.equal(Boolean(req.imageBase64), false);
+        return {
+          ok: true,
+          data: {
+            thought: "Try clicking text 검색 without needVision",
+            action: { type: "tap", selector: { text: "검색" } }
+          }
+        };
+      }
+      if (turn === 2) {
+        step2ImageAttached = Boolean(req.imageBase64);
+        return {
+          ok: true,
+          data: {
+            thought: "Saw search icon in screenshot, tap by bounds",
+            action: { type: "tap", selector: { className: "ImageView", bounds: [900, 40, 980, 100] } }
+          }
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          thought: "Done",
+          action: { type: "finish", resultMessage: "검색 진입 완료" }
+        }
+      };
+    }
+  };
+
+  const agentRes = runAgentTask({
+    goal: "검색 아이콘 누르기",
+    adapter,
+    geminiClient,
+    visionCapture,
+    demonstration: {
+      demoSchemaVersion: 1,
+      id: "demo_search_icon",
+      title: "검색 시범",
+      targetPackage: "com.example.meal",
+      steps: [
+        {
+          seq: 1,
+          eventType: "tap",
+          targetSnapshot: { className: "ImageView", bounds: [900, 40, 980, 100] }
+        }
+      ]
+    },
+    config: { maxSteps: 5, maxApiCalls: 5 }
+  });
+
+  assert.equal(agentRes.ok, true);
+  assert.equal(clickedSearch, true);
+  assert.equal(step2ImageAttached, true);
+  assert.equal(captureCalls >= 1, true);
+
+  // summarizeDemonstration includes bounds
+  const demoSummary = summarizeDemonstration({
+    title: "아이콘 시범",
+    steps: [{ seq: 1, eventType: "tap", targetSnapshot: { className: "ImageView", bounds: [10, 20, 50, 60] } }]
+  });
+  assert.equal(demoSummary.includes("bounds=[10,20,50,60]"), true);
+
+  // healStep also captures vision automatically on node_not_found even when screen has labeled text
+  let healImageAttached = false;
+  const healRes = healStep({
+    goal: "검색 아이콘 복구",
+    failedStep: { type: "tap", selector: { text: "검색" } },
+    failureReason: "node_not_found",
+    adapter,
+    visionCapture,
+    geminiClient: {
+      generateJson: (req) => {
+        healImageAttached = Boolean(req.imageBase64);
+        return {
+          ok: true,
+          data: {
+            thought: "Tap search icon via bounds",
+            replacesFailedStep: true,
+            continueHealing: false,
+            action: { type: "tap", selector: { className: "ImageView", bounds: [900, 40, 980, 100] } }
+          }
+        };
+      }
+    }
+  });
+  assert.equal(healRes.ok, true);
+  assert.equal(healImageAttached, true);
 });
 

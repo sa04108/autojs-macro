@@ -261,3 +261,43 @@ test("waitForScreenSettle normalizes InterruptedException thrown by sleep when t
   assert.equal(res.reason, "cancelled");
 });
 
+test("findMatchingNodes supports bounds-only/icon selectors with proximity matching and closest-distance sorting", () => {
+  const dump = {
+    nodes: [
+      {
+        nodeIndex: 1,
+        className: "ImageView",
+        clickable: true,
+        bounds: [50, 100, 150, 200]
+      },
+      {
+        nodeIndex: 2,
+        className: "ImageView",
+        clickable: true,
+        bounds: [870, 90, 970, 190]
+      },
+      {
+        nodeIndex: 3,
+        className: "ImageView",
+        clickable: true,
+        bounds: [905, 105, 995, 195]
+      }
+    ]
+  };
+
+  // className + bounds matches only nearby search icon (not left-side ImageView) and sorts closest first
+  const iconMatches = findMatchingNodes(dump, {
+    className: "ImageView",
+    clickable: true,
+    bounds: [904, 104, 996, 196]
+  });
+  assert.equal(iconMatches.length, 2);
+  assert.equal(iconMatches[0].nodeIndex, 3);
+  assert.equal(iconMatches[1].nodeIndex, 2);
+
+  // bounds-only selector also matches nearby node
+  const boundsOnly = findMatchingNodes(dump, { bounds: [45, 95, 155, 205] });
+  assert.equal(boundsOnly.length, 1);
+  assert.equal(boundsOnly[0].nodeIndex, 1);
+});
+

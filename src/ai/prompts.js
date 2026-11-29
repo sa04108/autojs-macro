@@ -143,6 +143,9 @@ function compactSnapshotDesc(snap) {
   if (parts.length === 0 && snap.className) {
     parts.push(`class="${snap.className}"`);
   }
+  if (Array.isArray(snap.bounds) && snap.bounds.length >= 4) {
+    parts.push(`bounds=[${snap.bounds.slice(0, 4).join(",")}]`);
+  }
   return parts.join(" ");
 }
 
@@ -216,12 +219,13 @@ function buildAgentStepPrompt(params) {
     "3. For math/settlement, ALWAYS use the whitelisted compute action (water_fill_equalize, equal_split, sum, diff). Never write JS code.",
     "4. Before any irreversible payment/transfer/delete action, use confirm_user with a clear summaryMessage.",
     "5. If required information (amount, target person, etc.) is missing or multiple UI choices are ambiguous, DO NOT guess — emit action.type = 'ask_user' with promptMessage, fields (include options array for multiple-choice selections), and askPurpose ('clarify_once' for one-time disambiguation during recording, or 'runtime_param' for values that change on every replay).",
-    "6. If the goal is achieved, emit action.type = 'finish' with resultMessage."
+    "6. If the goal is achieved, emit action.type = 'finish' with resultMessage.",
+    "7. If a needed icon/button (e.g. search magnifying glass, close X, or unlabeled ImageView) cannot be identified reliably from text/desc in the CURRENT screen tree, set needVision: true or target its bounds from the Reference Demonstration."
   ];
 
   if (demoText) {
     rules.push(
-      "7. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors, but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree. If the current screen package does not match TargetPackage, launch TargetPackage first."
+      "8. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors (including bounds for unlabeled icon buttons), but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree. If the current screen package does not match TargetPackage, launch TargetPackage first."
     );
   }
 
@@ -344,7 +348,7 @@ function buildHybridMacroPrompt(params) {
     "You are a hybrid macro architect converting a user's recorded Android demonstration + natural-language guidance into a reusable Hybrid Macro JSON (schemaVersion: 1).",
     "Return ONLY valid JSON matching { name, targetPackage, params, stepsJson, summary }.",
     "CRITICAL RULES:",
-    "1. Keep deterministic navigation and fixed clicks/inputs as fast 0-token steps (launch_app, tap, input, swipe, back, wait_for) using stable selectors (id, text, desc, className) from the demonstration. NEVER include 'nodeIndex'.",
+    "1. Keep deterministic navigation and fixed clicks/inputs as fast 0-token steps (launch_app, tap, input, swipe, back, wait_for) using stable selectors (id, text, desc, className) from the demonstration. NEVER include 'nodeIndex'. For unlabeled icon buttons (no id/text/desc), preserve className + bounds (or bounds) from the demonstration instead of inventing a nonexistent text selector.",
     "2. Wherever the user's guidance requires AI judgment, dynamic reading/calculation, selection among changing items, or screen adaptation, emit { \"type\": \"ai_step\", \"instruction\": \"...\", \"maxSteps\": 8, \"stopCondition\": \"...\", \"onFailure\": \"abort\" }.",
     "3. For values that change per run (e.g. amount, recipient, keyword), parameterize them with {{paramName}} in step values or ai_step.instruction and declare them in params.",
     "4. Preserve expectedScreenAnchors / expectedNextScreenAnchors arrays from the demonstration on deterministic tap/input/swipe steps when available so screen mismatches are detected immediately.",

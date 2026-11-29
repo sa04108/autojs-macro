@@ -437,3 +437,27 @@ test("tap walks getParent() and uses isClickable() + performAction(ACTION_CLICK)
   assert.equal(parentClicked, true);
 });
 
+test("launchApp skips redundant launchPackage when currentPackage already matches", () => {
+  let launchCalls = 0;
+  const adapter = createAutoJsAdapter({
+    getCurrentPackage: () => "com.example.meal",
+    launchPackage: () => {
+      launchCalls += 1;
+      return true;
+    }
+  });
+
+  const skippedRes = launchApp(adapter, { packageName: "com.example.meal" });
+  assert.equal(skippedRes.ok, true);
+  assert.equal(skippedRes.alreadyActive, true);
+  assert.equal(launchCalls, 0);
+
+  const forcedRes = launchApp(
+    adapter,
+    { packageName: "com.example.meal" },
+    { skipIfAlreadyActive: false }
+  );
+  assert.equal(forcedRes.ok, true);
+  assert.equal(launchCalls, 1);
+});
+

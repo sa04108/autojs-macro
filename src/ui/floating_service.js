@@ -876,6 +876,12 @@ function createFloatingServiceController(adapter, deps) {
         demoRepo: demoRepo,
         confirmDialog: confirmDialog,
         config: currentConfig,
+        settleOptions: {
+          intervalMs: 250,
+          minSettleMs: 350,
+          timeoutMs: 3500,
+          requiredStableCount: 2
+        },
         logger: logger,
         token: token,
         onProgress: function (evt) {

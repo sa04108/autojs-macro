@@ -37,6 +37,64 @@ function matchesClassName(nodeClass, selectorClass) {
   return actual.length >= suffix.length && actual.slice(-suffix.length) === suffix;
 }
 
+function boundsCenterDistance(a, b) {
+  if (!Array.isArray(a) || a.length < 4 || !Array.isArray(b) || b.length < 4) {
+    return Infinity;
+  }
+  const ax = (Number(a[0]) + Number(a[2])) / 2;
+  const ay = (Number(a[1]) + Number(a[3])) / 2;
+  const bx = (Number(b[0]) + Number(b[2])) / 2;
+  const by = (Number(b[1]) + Number(b[3])) / 2;
+  if (!isFinite(ax) || !isFinite(ay) || !isFinite(bx) || !isFinite(by)) {
+    return Infinity;
+  }
+  const dx = ax - bx;
+  const dy = ay - by;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function boundsOverlapOrNear(nodeBounds, targetBounds, tolerancePx) {
+  if (
+    !Array.isArray(nodeBounds) ||
+    nodeBounds.length < 4 ||
+    !Array.isArray(targetBounds) ||
+    targetBounds.length < 4
+  ) {
+    return false;
+  }
+  const nl = Number(nodeBounds[0]);
+  const nt = Number(nodeBounds[1]);
+  const nr = Number(nodeBounds[2]);
+  const nb = Number(nodeBounds[3]);
+  const tl = Number(targetBounds[0]);
+  const tt = Number(targetBounds[1]);
+  const tr = Number(targetBounds[2]);
+  const tb = Number(targetBounds[3]);
+  if (nr <= nl || nb <= nt || tr <= tl || tb <= tt) {
+    return false;
+  }
+  const tol = typeof tolerancePx === "number" && tolerancePx >= 0 ? tolerancePx : 60;
+  const overlaps = nl <= tr + tol && nr >= tl - tol && nt <= tb + tol && nb >= tt - tol;
+  if (overlaps) {
+    return true;
+  }
+  return boundsCenterDistance(nodeBounds, targetBounds) <= tol;
+}
+
+function hasStrongSelectorAttr(selector) {
+  if (!selector || typeof selector !== "object") {
+    return false;
+  }
+  return Boolean(
+    selector.nodeIndex !== undefined ||
+      (typeof selector.id === "string" && selector.id.trim()) ||
+      (typeof selector.text === "string" && selector.text.trim()) ||
+      (typeof selector.textContains === "string" && selector.textContains.trim()) ||
+      (typeof selector.desc === "string" && selector.desc.trim()) ||
+      (typeof selector.descContains === "string" && selector.descContains.trim())
+  );
+}
+
 function matchesSelector(node, selector) {
   if (!node || typeof node !== "object" || !selector || typeof selector !== "object") {
     return false;
@@ -129,6 +187,15 @@ function matchesSelector(node, selector) {
     }
   }
 
+  if (Array.isArray(selector.bounds) && selector.bounds.length >= 4) {
+    hasAnyCriterion = true;
+    if (!hasStrongSelectorAttr(selector)) {
+      if (!boundsOverlapOrNear(node.bounds, selector.bounds, 60)) {
+        return false;
+      }
+    }
+  }
+
   return hasAnyCriterion;
 }
 
@@ -167,6 +234,11 @@ function findMatchingNodes(dumpResult, selector) {
     if (matchesSelector(candidateNodes[i], selector)) {
       matched.push(candidateNodes[i]);
     }
+  }
+  if (Array.isArray(selector.bounds) && selector.bounds.length >= 4 && matched.length > 1) {
+    matched.sort(function (a, b) {
+      return boundsCenterDistance(a.bounds, selector.bounds) - boundsCenterDistance(b.bounds, selector.bounds);
+    });
   }
   return matched;
 }
@@ -460,6 +532,8 @@ function verifyPostCondition(adapter, condition, options) {
 }
 
 module.exports = {
+  boundsCenterDistance: boundsCenterDistance,
+  boundsOverlapOrNear: boundsOverlapOrNear,
   matchesSelector: matchesSelector,
   findMatchingNodes: findMatchingNodes,
   areBoundsEqual: areBoundsEqual,

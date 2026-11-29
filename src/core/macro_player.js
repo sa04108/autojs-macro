@@ -9,6 +9,7 @@
  */
 
 const uiDumper = require("../perception/ui_dumper");
+const waiter = require("../primitives/waiter");
 const guardrails = require("../safety/guardrails");
 const schemas = require("../ai/schemas");
 const agentRunner = require("./agent_runner");
@@ -193,7 +194,7 @@ function anchorsDiffer(beforeAnchors, afterAnchors) {
   return false;
 }
 
-function hasIdentifiableSelector(selector) {
+function hasStrongSelector(selector) {
   if (!selector || typeof selector !== "object") {
     return false;
   }
@@ -202,9 +203,87 @@ function hasIdentifiableSelector(selector) {
       (typeof selector.text === "string" && selector.text.trim()) ||
       (typeof selector.textContains === "string" && selector.textContains.trim()) ||
       (typeof selector.desc === "string" && selector.desc.trim()) ||
-      (typeof selector.descContains === "string" && selector.descContains.trim()) ||
-      (typeof selector.className === "string" && selector.className.trim())
+      (typeof selector.descContains === "string" && selector.descContains.trim())
   );
+}
+
+function isTransientUiFailureReason(reason) {
+  return (
+    reason === "node_not_found" ||
+    reason === "screen_mismatch" ||
+    reason === "transition_mismatch" ||
+    reason === "click_failed"
+  );
+}
+
+function runSingleStepWithChecks(step, ctx) {
+  const dump = ctx.currentDump;
+  const allowBoundsFallback = ctx.allowBoundsFallback;
+
+  // Only flag pre-step screen_mismatch if strong selector is NOT present on screen
+  // (or if selector has no strong identifier like className+bounds icon buttons).
+  if (
+    (step.type === "tap" || step.type === "input" || step.type === "swipe") &&
+    Array.isArray(step.expectedScreenAnchors) &&
+    step.expectedScreenAnchors.length > 0
+  ) {
+    const strongFound =
+      hasStrongSelector(step.selector) && waiter.findMatchingNodes(dump, step.selector).length > 0;
+    if (!strongFound) {
+      const anchorCheck = matchScreenAnchors(dump, step.expectedScreenAnchors);
+      if (anchorCheck.checked && !anchorCheck.matched) {
+        return {
+          ok: false,
+          reason: "screen_mismatch"
+        };
+      }
+    }
+  }
+
+  let execRes = agentRunner.executeDslAction(step, {
+    adapter: ctx.adapter,
+    vars: ctx.vars,
+    config: ctx.config,
+    confirmDialog: ctx.confirmDialog,
+    token: ctx.token,
+    currentDump: dump,
+    allowBoundsFallback: allowBoundsFallback,
+    settleOptions: ctx.settleOptions,
+    logger: ctx.logger
+  });
+
+  if (execRes.stopExecution) {
+    return execRes;
+  }
+
+  if (
+    execRes.ok &&
+    !execRes.finished &&
+    (step.type === "tap" || step.type === "swipe") &&
+    Array.isArray(step.expectedNextScreenAnchors) &&
+    step.expectedNextScreenAnchors.length > 0 &&
+    anchorsDiffer(step.expectedScreenAnchors, step.expectedNextScreenAnchors)
+  ) {
+    let afterDump = uiDumper.dumpCurrentScreen(ctx.adapter, { maskPii: false });
+    let nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
+    for (
+      let waitTry = 0;
+      waitTry < 3 && afterDump.screenHash === dump.screenHash && !nextMatch.matched;
+      waitTry += 1
+    ) {
+      sleepWithCancelCheck(ctx.adapter, 350, ctx.token);
+      afterDump = uiDumper.dumpCurrentScreen(ctx.adapter, { maskPii: false });
+      nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
+    }
+    if (afterDump.screenHash === dump.screenHash && !nextMatch.matched) {
+      return {
+        ok: false,
+        reason: "transition_mismatch"
+      };
+    }
+  }
+
+  return execRes;
 }
 
 function buildSafetyStopResponse(execRes, stepIndex, healedCount, vars, stepResults) {
@@ -477,66 +556,25 @@ function playMacro(params) {
       step.type === "tap" &&
       step.onFailure === "ai_heal" &&
       geminiClient &&
-      hasIdentifiableSelector(step.selector)
+      hasStrongSelector(step.selector)
     );
 
-    let execRes = null;
-    if (
-      (step.type === "tap" || step.type === "input" || step.type === "swipe") &&
-      Array.isArray(step.expectedScreenAnchors) &&
-      step.expectedScreenAnchors.length > 0
-    ) {
-      const anchorCheck = matchScreenAnchors(currentDump, step.expectedScreenAnchors);
-      if (anchorCheck.checked && !anchorCheck.matched) {
-        execRes = {
-          ok: false,
-          reason: "screen_mismatch"
-        };
-      }
-    }
-
-    if (!execRes) {
-      execRes = agentRunner.executeDslAction(step, {
-        adapter: adapter,
-        vars: vars,
-        config: config,
-        confirmDialog: confirmDialog,
-        token: token,
-        currentDump: currentDump,
-        allowBoundsFallback: allowBoundsFallback,
-        settleOptions: settleOptions,
-        logger: logger
-      });
-    }
+    let execRes = runSingleStepWithChecks(step, {
+      adapter: adapter,
+      vars: vars,
+      config: config,
+      confirmDialog: confirmDialog,
+      token: token,
+      currentDump: currentDump,
+      allowBoundsFallback: allowBoundsFallback,
+      settleOptions: settleOptions,
+      logger: logger
+    });
 
     // SAFETY FIRST: never retry or ai_heal past a safety stop (stop_before_pay / blocked / rejected)
     if (execRes.stopExecution) {
       stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
       return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
-    }
-
-    // Verify expected post-step screen transition when anchors differ
-    if (
-      execRes.ok &&
-      !execRes.finished &&
-      (step.type === "tap" || step.type === "swipe") &&
-      Array.isArray(step.expectedNextScreenAnchors) &&
-      step.expectedNextScreenAnchors.length > 0 &&
-      anchorsDiffer(step.expectedScreenAnchors, step.expectedNextScreenAnchors)
-    ) {
-      let afterDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
-      let nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
-      if (afterDump.screenHash === currentDump.screenHash && !nextMatch.matched) {
-        sleepWithCancelCheck(adapter, 250, token);
-        afterDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
-        nextMatch = matchScreenAnchors(afterDump, step.expectedNextScreenAnchors);
-      }
-      if (afterDump.screenHash === currentDump.screenHash && !nextMatch.matched) {
-        execRes = {
-          ok: false,
-          reason: "transition_mismatch"
-        };
-      }
     }
 
     // Handle normal execution failure according to step.onFailure policy
@@ -583,6 +621,49 @@ function playMacro(params) {
           }
         }
       } else if (policy === "ai_heal" && geminiClient) {
+        const retryPolicy = step.retryPolicy || {};
+        const preHealRetries =
+          typeof retryPolicy.maxRetries === "number" && retryPolicy.maxRetries >= 0
+            ? Math.min(2, Math.floor(retryPolicy.maxRetries))
+            : 1;
+        const preHealDelayMs =
+          typeof retryPolicy.delayMs === "number" && retryPolicy.delayMs >= 0
+            ? retryPolicy.delayMs
+            : 400;
+
+        for (
+          let pr = 0;
+          pr < preHealRetries && !execRes.ok && isTransientUiFailureReason(execRes.reason);
+          pr += 1
+        ) {
+          emitProgress({
+            source: "macro",
+            phase: "retry",
+            step: i + 1,
+            totalSteps: macro.steps.length,
+            attempt: pr + 1,
+            macroName: macro.name || macro.id,
+            action: step
+          });
+          sleepWithCancelCheck(adapter, preHealDelayMs, token);
+          currentDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
+          execRes = runSingleStepWithChecks(step, {
+            adapter: adapter,
+            vars: vars,
+            config: config,
+            confirmDialog: confirmDialog,
+            token: token,
+            currentDump: currentDump,
+            allowBoundsFallback: allowBoundsFallback,
+            settleOptions: settleOptions,
+            logger: logger
+          });
+          if (execRes.stopExecution) {
+            stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
+            return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+          }
+        }
+
         const maxHealAttempts =
           typeof config.maxHealAttempts === "number" && config.maxHealAttempts >= 1
             ? Math.floor(config.maxHealAttempts)
