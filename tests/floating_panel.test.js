@@ -17,6 +17,9 @@ function makeMockPanelRuntime() {
   const touchHandlers = {};
   const visibilityMap = {};
   const textMap = {};
+  const layoutParamsMap = {};
+  const postQueue = [];
+  const layoutRequests = [];
   const positions = [];
   const sizes = [];
   const focusEvents = [];
@@ -24,6 +27,7 @@ function makeMockPanelRuntime() {
 
   function makeView(name, defaultW, defaultH) {
     const lp = { width: defaultW || 0, height: defaultH || 0, weight: 0 };
+    layoutParamsMap[name] = lp;
     const v = {
       on: (evt, fn) => {
         if (evt === "click") {
@@ -36,6 +40,7 @@ function makeMockPanelRuntime() {
       setText: (txt) => {
         textMap[name] = String(txt);
       },
+      setContentDescription: () => {},
       text: () => textMap[name] || "",
       setTextColor: () => {},
       setBackground: () => {},
@@ -43,6 +48,12 @@ function makeMockPanelRuntime() {
       setPadding: () => {},
       getLayoutParams: () => lp,
       setLayoutParams: () => {},
+      requestLayout: () => {
+        layoutRequests.push(name);
+      },
+      post: (fn) => {
+        postQueue.push(fn);
+      },
       setVisibility: (vis) => {
         visibilityMap[name] = vis;
       },
@@ -176,6 +187,17 @@ function makeMockPanelRuntime() {
     touchHandlers,
     visibilityMap,
     textMap,
+    layoutParamsMap,
+    postQueue,
+    flushPosts: () => {
+      while (postQueue.length > 0) {
+        const fn = postQueue.shift();
+        if (typeof fn === "function") {
+          fn();
+        }
+      }
+    },
+    layoutRequests,
     positions,
     sizes,
     focusEvents,
@@ -239,6 +261,12 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(src.includes('text="⚙"'), true);
   assert.equal(src.includes('text="⛶"'), true);
   assert.equal(src.includes('text="─"'), true);
+  assert.equal(src.includes("⤡"), false, "tiny ⤡ glyph must not be used");
+  assert.equal(src.includes('id="exitConfirmCard" w="260" layout_gravity="center"'), true);
+  assert.equal(
+    src.includes('id="btnToggleFullscreen" text="⛶" w="36" h="34" padding="0" includeFontPadding="false"'),
+    true
+  );
 
   // Header close button & legacy jargon must NOT exist
   for (const forbidden of [
@@ -346,26 +374,39 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
     // Fullscreen toggle ON -> setSize(-1, -1) and (0, 0)
     mock.clickHandlers.btnToggleFullscreen();
     assert.equal(panel.getState().fullscreen, true);
-    assert.equal(mock.textMap.btnToggleFullscreen, "⤡");
+    assert.equal(panel.getState().preferredFullscreen, true);
+    assert.equal(mock.textMap.btnToggleFullscreen, "❐");
+    assert.equal(mock.layoutParamsMap.rootBox.width, -1);
+    assert.equal(mock.layoutParamsMap.rootBox.height, -1);
     assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-1, -1]);
     assert.deepEqual(mock.positions[mock.positions.length - 1], [0, 0]);
 
-    // Fullscreen toggle OFF -> setSize(-2, -2)
+    // Fullscreen toggle OFF -> setSize(-2, -2) & rootBox WRAP_CONTENT & non-0 centered position
     mock.clickHandlers.btnToggleFullscreen();
     assert.equal(panel.getState().fullscreen, false);
+    assert.equal(panel.getState().preferredFullscreen, false);
     assert.equal(mock.textMap.btnToggleFullscreen, "⛶");
+    assert.equal(mock.layoutParamsMap.rootBox.width, -2);
+    assert.equal(mock.layoutParamsMap.rootBox.height, -2);
     assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    assert.notEqual(mock.positions[mock.positions.length - 1][1], 0);
+    mock.flushPosts();
 
-    // Collapsing while fullscreen automatically restores non-fullscreen
+    // Collapsing while fullscreen suspends fullscreen in dock, and restoring panel brings fullscreen back
     mock.clickHandlers.btnToggleFullscreen();
     assert.equal(panel.getState().fullscreen, true);
     mock.clickHandlers.btnCollapsePanel();
     assert.equal(panel.getState().mode, "dock");
     assert.equal(panel.getState().fullscreen, false);
+    assert.equal(panel.getState().preferredFullscreen, true);
+    assert.equal(mock.layoutParamsMap.rootBox.width, -2);
     assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
 
-    // Re-open panel and verify macro refresh + AI command
+    // Re-open panel -> restores fullscreen automatically; turn off for compact checks
     panel.setMode("panel");
+    assert.equal(panel.getState().fullscreen, true);
+    mock.clickHandlers.btnToggleFullscreen();
+    assert.equal(panel.getState().fullscreen, false);
     panel.setTab("macro");
     mock.clickHandlers.btnRefreshMacros();
     assert.equal(refreshMacroCalls, 1);
@@ -419,6 +460,124 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
 
     panel.destroy();
     assert.equal(mock.isClosed(), true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel preserves fullscreen across screen analysis and task runs without stale snapping", async () => {
+  const mock = makeMockPanelRuntime();
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 2000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      initialDockEdge: "left",
+      initialDockYRatio: 0.3
+    });
+
+    panel.show();
+    // Simulate stale fullscreen measurements returned synchronously before Android layout pass finishes
+    mock.views.panelContainer.getWidth = () => 1080;
+    mock.views.panelContainer.getHeight = () => 2400;
+    panel.setMode("panel");
+    panel.setFullscreen(true);
+    assert.equal(panel.getState().fullscreen, true);
+    assert.equal(panel.getState().preferredFullscreen, true);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-1, -1]);
+    assert.deepEqual(mock.positions[mock.positions.length - 1], [0, 0]);
+
+    // Explicit exit fullscreen: even with stale 1080x2400 panelContainer size, position must NOT snap to (0, 0)
+    mock.clickHandlers.btnToggleFullscreen();
+    assert.equal(panel.getState().fullscreen, false);
+    assert.equal(panel.getState().preferredFullscreen, false);
+    assert.equal(mock.layoutParamsMap.rootBox.width, -2);
+    assert.equal(mock.layoutParamsMap.rootBox.height, -2);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    const exitedPos = mock.positions[mock.positions.length - 1];
+    assert.equal(exitedPos[0] > 0, true);
+    assert.equal(exitedPos[1] > 0, true);
+    assert.equal(mock.postQueue.length > 0, true);
+    mock.flushPosts();
+
+    // Re-enter fullscreen, then trigger 화면 분석 (running -> showDumpResult)
+    mock.clickHandlers.btnToggleFullscreen();
+    assert.equal(panel.getState().fullscreen, true);
+
+    panel.updateProgress({
+      title: "화면 분석 중",
+      subtitle: "UI 요소를 읽고 있습니다",
+      dotState: "running"
+    });
+    assert.equal(panel.getState().mode, "running");
+    assert.equal(panel.getState().fullscreen, false);
+    assert.equal(panel.getState().preferredFullscreen, true);
+    assert.equal(mock.visibilityMap.panelContainer, 8);
+    assert.equal(mock.visibilityMap.viewRunning, 0);
+    assert.equal(mock.layoutParamsMap.rootBox.width, -2);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    const hudPos = mock.positions[mock.positions.length - 1];
+    assert.equal(hudPos[0] > 0, true);
+    assert.equal(hudPos[1] > 0 && hudPos[1] < 400, true);
+
+    panel.showDumpResult({
+      packageName: "com.example.target",
+      screenHash: "abc123",
+      hasLoadingIndicator: false,
+      nodes: [{ nodeIndex: 0, className: "Button", text: "확인", clickable: true, bounds: [10, 10, 100, 60] }]
+    });
+    assert.equal(panel.getState().mode, "panel");
+    assert.equal(panel.getState().tab, "analysis");
+    assert.equal(panel.getState().fullscreen, true);
+    assert.equal(panel.getState().preferredFullscreen, true);
+    assert.equal(mock.layoutParamsMap.rootBox.width, -1);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-1, -1]);
+    assert.deepEqual(mock.positions[mock.positions.length - 1], [0, 0]);
+
+    // Running a macro / AI task from fullscreen -> running -> result -> dock -> panel restores fullscreen
+    panel.updateProgress({
+      source: "macro",
+      phase: "act",
+      step: 1,
+      maxSteps: 3,
+      action: { type: "tap", selector: { text: "확인" } }
+    });
+    assert.equal(panel.getState().mode, "running");
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    assert.equal(mock.layoutParamsMap.rootBox.width, -2);
+
+    panel.showResult({
+      type: "success",
+      title: "매크로 실행 완료",
+      subtitle: "완료",
+      autoDismissMs: 20
+    });
+    assert.equal(panel.getState().mode, "result");
+    assert.equal(panel.getState().fullscreen, false);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    const resPos = mock.positions[mock.positions.length - 1];
+    assert.equal(resPos[0] > 0, true);
+    assert.equal(resPos[1] > 0 && resPos[1] < 400, true);
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(panel.getState().mode, "dock");
+    assert.equal(panel.getState().fullscreen, false);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-2, -2]);
+    const dockPos = mock.positions[mock.positions.length - 1];
+    assert.equal(dockPos[0], 0);
+    assert.equal(dockPos[1] > 0, true);
+
+    panel.setMode("panel");
+    assert.equal(panel.getState().fullscreen, true);
+    assert.deepEqual(mock.sizes[mock.sizes.length - 1], [-1, -1]);
+    assert.deepEqual(mock.positions[mock.positions.length - 1], [0, 0]);
+
+    panel.destroy();
+    assert.equal(panel.getState().preferredFullscreen, false);
+    assert.equal(panel.getState().fullscreen, false);
   } finally {
     mock.restore();
   }
