@@ -30,6 +30,7 @@ const DEFAULT_MODEL_OPTIONS = [
 ];
 
 const DEFAULT_THINKING_LEVELS = ["", "low", "medium", "high", "xhigh"];
+const DEFAULT_UPDATE_CHANNELS = ["production", "development"];
 
 const DEFAULT_CONFIG = {
   model: "gemini-4-hydrogen",
@@ -37,6 +38,7 @@ const DEFAULT_CONFIG = {
   availableModels: DEFAULT_MODEL_OPTIONS.slice(),
   thinkingLevel: "",
   thinkingBudget: 0,
+  updateChannel: "production",
   piiMaskingEnabled: true,
   stopBeforePay: true,
   maxSteps: 25,
@@ -58,6 +60,7 @@ function buildDefaultConfig() {
     availableModels: cloneArray(DEFAULT_CONFIG.availableModels),
     thinkingLevel: DEFAULT_CONFIG.thinkingLevel,
     thinkingBudget: DEFAULT_CONFIG.thinkingBudget,
+    updateChannel: DEFAULT_CONFIG.updateChannel,
     piiMaskingEnabled: DEFAULT_CONFIG.piiMaskingEnabled,
     stopBeforePay: DEFAULT_CONFIG.stopBeforePay,
     maxSteps: DEFAULT_CONFIG.maxSteps,
@@ -192,6 +195,11 @@ function createSettingsStore(adapter) {
           if (DEFAULT_THINKING_LEVELS.indexOf(lower) !== -1) {
             configStorage.put(key, lower);
           }
+        } else if (key === "updateChannel") {
+          const lowerChannel = str.toLowerCase();
+          if (DEFAULT_UPDATE_CHANNELS.indexOf(lowerChannel) !== -1) {
+            configStorage.put(key, lowerChannel);
+          }
         } else if (str) {
           configStorage.put(key, str);
         }
@@ -223,6 +231,7 @@ module.exports = {
   DEFAULT_BLOCKED_PACKAGES: DEFAULT_BLOCKED_PACKAGES,
   DEFAULT_MODEL_OPTIONS: DEFAULT_MODEL_OPTIONS,
   DEFAULT_THINKING_LEVELS: DEFAULT_THINKING_LEVELS,
+  DEFAULT_UPDATE_CHANNELS: DEFAULT_UPDATE_CHANNELS,
   DEFAULT_CONFIG: DEFAULT_CONFIG,
   createSettingsStore: createSettingsStore
 };

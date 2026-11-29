@@ -1,0 +1,117 @@
+name: Development CI & Pre-release
+
+on:
+  push:
+    branches:
+      - devel
+  pull_request:
+    branches:
+      - devel
+
+concurrency:
+  group: development-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Verify (Node 26 LTS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Run Rhino compatibility & safety check
+        run: node scripts/check_rhino_compat.js
+
+      - name: Run unit test suite
+        run: node --test tests/*.test.js
+
+  publish-development:
+    name: Publish Development Rolling Pre-release
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devel'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Package runtime bundle
+        id: pkg
+        run: |
+          node scripts/package_release.js \
+            --channel development \
+            --tag development \
+            --commit "$GITHUB_SHA" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --out-dir dist \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify ZIP archive integrity
+        run: unzip -t "dist/${{ steps.pkg.outputs.zip_file }}"
+
+      - name: Update rolling development tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f development "$GITHUB_SHA"
+          git push -f origin refs/tags/development
+
+      - name: Publish rolling development pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZIP_FILE: ${{ steps.pkg.outputs.zip_file }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+        run: |
+          NOTES=$(cat <<EOF
+          Rolling development build from \`devel\`.
+
+          - **Version:** \`${VERSION}\`
+          - **Commit:** \`${GITHUB_SHA}\`
+          - **Workflow Run:** #${GITHUB_RUN_NUMBER}
+          - **Zip:** \`${ZIP_FILE}\`
+          - **SHA-256:** \`${SHA256}\`
+          EOF
+          )
+
+          if gh release view development >/dev/null 2>&1; then
+            OLD_ZIPS=$(gh release view development --json assets --jq '.assets[].name | select(startswith("autojs-macro-dev-") and endswith(".zip"))')
+            for asset in $OLD_ZIPS; do
+              if [ "$asset" != "$ZIP_FILE" ]; then
+                gh release delete-asset development "$asset" --yes
+              fi
+            done
+            gh release upload development \
+              "dist/${ZIP_FILE}" \
+              dist/manifest.json \
+              dist/SHA256SUMS.txt \
+              --clobber
+            gh release edit development \
+              --title "Development (devel)" \
+              --prerelease \
+              --latest=false \
+              --notes "$NOTES"
+          else
+            gh release create development \
+              "dist/${ZIP_FILE}" \
+              dist/manifest.json \
+              dist/SHA256SUMS.txt \
+              --title "Development (devel)" \
+              --prerelease \
+              --latest=false \
+              --notes "$NOTES"
+          fi

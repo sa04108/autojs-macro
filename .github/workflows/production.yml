@@ -1,0 +1,138 @@
+name: Production Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "SemVer bump for project.json (choose 'none' if already bumped)"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+      custom_version:
+        description: "Optional explicit X.Y.Z version (overrides bump)"
+        required: false
+        default: ""
+        type: string
+      release_notes:
+        description: "Optional summary prepended to GitHub auto-generated release notes"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify & Publish Production Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Enforce main branch execution
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Production Release must be dispatched from the 'main' branch (got '$GITHUB_REF')."
+            exit 1
+          fi
+
+      - name: Checkout main branch with tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Run Rhino compatibility & safety check
+        run: node scripts/check_rhino_compat.js
+
+      - name: Run unit test suite
+        run: node --test tests/*.test.js
+
+      - name: Compute and apply version bump
+        id: ver
+        run: |
+          node scripts/bump_version.js \
+            --bump "${{ inputs.bump }}" \
+            --custom-version "${{ inputs.custom_version }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify release tag does not already exist
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag ${TAG} already exists locally."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "::error::Tag ${TAG} already exists on origin."
+            exit 1
+          fi
+
+      - name: Commit version bump to main
+        if: steps.ver.outputs.changed == 'true'
+        run: |
+          node scripts/check_rhino_compat.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add project.json
+          git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
+          git push origin HEAD:main
+
+      - name: Create and push annotated release tag
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release ${TAG}"
+          git push origin "refs/tags/${TAG}"
+
+      - name: Package production runtime bundle
+        id: pkg
+        run: |
+          RELEASE_COMMIT=$(git rev-parse HEAD)
+          node scripts/package_release.js \
+            --channel production \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --commit "$RELEASE_COMMIT" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --out-dir dist \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify ZIP archive integrity
+        run: unzip -t "dist/${{ steps.pkg.outputs.zip_file }}"
+
+      - name: Publish official GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          ZIP_FILE: ${{ steps.pkg.outputs.zip_file }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [ -n "$CUSTOM_NOTES" ]; then
+            gh release create "$TAG" \
+              "dist/${ZIP_FILE}" \
+              dist/manifest.json \
+              dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --latest \
+              --notes "$CUSTOM_NOTES" \
+              --generate-release-notes
+          else
+            gh release create "$TAG" \
+              "dist/${ZIP_FILE}" \
+              dist/manifest.json \
+              dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --latest \
+              --generate-release-notes
+          fi

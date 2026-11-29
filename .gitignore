@@ -39,6 +39,9 @@ dist/
 out/
 .autojs/
 .autojs6/
+.update_tmp/
+.update_backup/
+build_info.json
 
 # Runtime logs, UI dumps, captures & local user macros (may contain PII)
 logs/
