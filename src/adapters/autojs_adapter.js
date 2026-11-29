@@ -147,6 +147,94 @@ function createAutoJsAdapter(overrides) {
       return null;
     },
 
+    startAccessibilityEventListener: function (onEvent) {
+      if (typeof onEvent !== "function") {
+        return null;
+      }
+      const wrapped = function (rawEvent) {
+        try {
+          onEvent(rawEvent);
+        } catch (err) {
+          // Isolate listener errors from AutoJs6 accessibility callback thread
+        }
+      };
+
+      if (typeof auto !== "undefined" && auto && typeof auto.registerEvent === "function") {
+        try {
+          const handle = auto.registerEvent("accessibility_event", wrapped);
+          return {
+            type: "auto_register",
+            handle: handle,
+            listener: wrapped
+          };
+        } catch (err) {
+          // Fall through to events.observeAccessibility
+        }
+      }
+
+      if (typeof events !== "undefined" && events) {
+        try {
+          if (typeof events.observeAccessibility === "function") {
+            events.observeAccessibility();
+          }
+          if (typeof events.on === "function") {
+            events.on("accessibility_event", wrapped);
+            return {
+              type: "events_on",
+              listener: wrapped
+            };
+          }
+        } catch (err2) {
+          return null;
+        }
+      }
+
+      return null;
+    },
+
+    stopAccessibilityEventListener: function (subscription) {
+      if (!subscription) {
+        return false;
+      }
+      if (typeof subscription === "function") {
+        try {
+          subscription();
+          return true;
+        } catch (err) {
+          return false;
+        }
+      }
+      if (subscription.type === "auto_register") {
+        try {
+          if (typeof auto !== "undefined" && auto && typeof auto.unregisterEvent === "function") {
+            auto.unregisterEvent(subscription.handle || subscription.listener);
+            return true;
+          }
+          if (subscription.handle && typeof subscription.handle.unregister === "function") {
+            subscription.handle.unregister();
+            return true;
+          }
+        } catch (err2) {
+          return false;
+        }
+      }
+      if (subscription.type === "events_on" && typeof events !== "undefined" && events) {
+        try {
+          if (typeof events.removeListener === "function") {
+            events.removeListener("accessibility_event", subscription.listener);
+            return true;
+          }
+          if (typeof events.off === "function") {
+            events.off("accessibility_event", subscription.listener);
+            return true;
+          }
+        } catch (err3) {
+          return false;
+        }
+      }
+      return false;
+    },
+
     // --- Actions / Gestures ---
     clickCoord: function (x, y) {
       if (typeof click === "function") {

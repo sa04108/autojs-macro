@@ -639,6 +639,24 @@ function runAgentTask(params) {
   });
   const responseSchema = schemas.buildAgentStepResponseSchema();
 
+  const demoRepo = opts.demoRepo || null;
+  const explicitDemo = opts.demonstration || null;
+  let activeDemo = explicitDemo;
+  let lastDemoLookupPkg = "";
+
+  function isTransientSystemPackage(pkg) {
+    const lower = String(pkg || "").trim().toLowerCase();
+    return (
+      lower === "android" ||
+      lower === "com.android.permissioncontroller" ||
+      lower === "com.google.android.permissioncontroller" ||
+      lower === "com.android.documentsui" ||
+      lower === "com.google.android.documentsui" ||
+      lower === "com.google.android.packageinstaller" ||
+      lower === "com.android.packageinstaller"
+    );
+  }
+
   let apiCalls = 0;
   let stepsExecuted = 0;
   let stuckFeedback = null;
@@ -671,6 +689,20 @@ function runAgentTask(params) {
       };
     }
 
+    // Dynamically match/hot-swap a relevant recorded demonstration for the active app package
+    if (!explicitDemo && demoRepo && typeof demoRepo.findRelevant === "function") {
+      const observedPkg = String(llmScreenDump.packageName || "").trim();
+      if (observedPkg && observedPkg !== lastDemoLookupPkg && !isTransientSystemPackage(observedPkg)) {
+        lastDemoLookupPkg = observedPkg;
+        try {
+          const matchedDemos = demoRepo.findRelevant(observedPkg, goal, 1);
+          activeDemo = Array.isArray(matchedDemos) && matchedDemos.length > 0 ? matchedDemos[0] : null;
+        } catch (demoLookupErr) {
+          activeDemo = null;
+        }
+      }
+    }
+
     emitProgress({
       source: "agent",
       phase: "observe",
@@ -678,7 +710,8 @@ function runAgentTask(params) {
       maxSteps: maxSteps,
       packageName: llmScreenDump.packageName || "",
       nodeCount: Array.isArray(llmScreenDump.nodes) ? llmScreenDump.nodes.length : 0,
-      hasLoadingIndicator: Boolean(llmScreenDump.hasLoadingIndicator)
+      hasLoadingIndicator: Boolean(llmScreenDump.hasLoadingIndicator),
+      activeDemoId: activeDemo && activeDemo.id ? activeDemo.id : ""
     });
 
     // 2. API call budget guard
@@ -742,6 +775,7 @@ function runAgentTask(params) {
       screenDump: llmScreenDump,
       history: history,
       vars: vars,
+      demonstration: activeDemo,
       stuckFeedback: stuckFeedback,
       stepNumber: step,
       maxSteps: maxSteps
@@ -833,7 +867,9 @@ function runAgentTask(params) {
           apiCalls: apiCalls
         };
       }
-      stuckFeedback = stuckCheck.feedback;
+      stuckFeedback = activeDemo
+        ? `${stuckCheck.feedback} If the Reference Demonstration selector failed or the app UI changed, ignore the demonstration selector and rely on the CURRENT screen UI tree.`
+        : stuckCheck.feedback;
       history.push({
         step: step,
         action: agentOutput.action,

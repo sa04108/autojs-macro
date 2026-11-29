@@ -147,6 +147,23 @@ function buildAgentStepResponseSchema() {
   };
 }
 
+function buildDemoSummaryResponseSchema() {
+  return {
+    type: "OBJECT",
+    properties: {
+      title: {
+        type: "STRING",
+        description: "Short descriptive Korean title for the recorded demonstration (under 30 characters)"
+      },
+      userNote: {
+        type: "STRING",
+        description: "Concise one-line Korean summary of the user's intent and what inputs may vary on future runs"
+      }
+    },
+    required: ["title", "userNote"]
+  };
+}
+
 function normalizeActionJsonFields(action) {
   const errors = [];
   if (!action || typeof action !== "object" || Array.isArray(action)) {
@@ -464,6 +481,7 @@ module.exports = {
   ACTION_TYPES: ACTION_TYPES,
   ON_FAILURE_POLICIES: ON_FAILURE_POLICIES,
   buildAgentStepResponseSchema: buildAgentStepResponseSchema,
+  buildDemoSummaryResponseSchema: buildDemoSummaryResponseSchema,
   normalizeActionJsonFields: normalizeActionJsonFields,
   validateSelector: validateSelector,
   validateAction: validateAction,
