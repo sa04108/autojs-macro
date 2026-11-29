@@ -15,6 +15,7 @@ const ACCESSIBILITY_ACTIONS = {
   ACTION_FOCUS: 1,
   ACTION_CLEAR_FOCUS: 2,
   ACTION_CLICK: 16,
+  ACTION_LONG_CLICK: 32,
   ACTION_SCROLL_FORWARD: 4096,
   ACTION_SCROLL_BACKWARD: 8192,
   ACTION_PASTE: 32768,
@@ -102,6 +103,31 @@ function readParentNode(rawNode) {
     }
   }
   return null;
+}
+
+function tryLongClickRawNode(rawNode) {
+  if (!rawNode || typeof rawNode !== "object") {
+    return false;
+  }
+  if (typeof rawNode.longClick === "function") {
+    try {
+      if (rawNode.longClick()) {
+        return true;
+      }
+    } catch (err) {
+      // Fall through to performAction
+    }
+  }
+  if (typeof rawNode.performAction === "function") {
+    try {
+      if (rawNode.performAction(ACCESSIBILITY_ACTIONS.ACTION_LONG_CLICK)) {
+        return true;
+      }
+    } catch (err2) {
+      return false;
+    }
+  }
+  return false;
 }
 
 function tryClickRawNode(rawNode) {
@@ -309,7 +335,50 @@ function tap(adapter, selector, options) {
     }
   }
 
+  const isLongClick = Boolean(opts.longClick);
+
+  function invokeCoordFallback(boundsVal, methodName) {
+    const center = getBoundsCenter(boundsVal);
+    if (!center) {
+      return null;
+    }
+    if (isLongClick && typeof adapter.longClickCoord === "function") {
+      const ok = Boolean(adapter.longClickCoord(center.x, center.y, opts.longClickDurationMs));
+      if (ok) {
+        const settle = runOptionalSettle(adapter, opts);
+        return {
+          ok: true,
+          method: methodName + "_long_coord",
+          coords: center,
+          node: resolved.node || null,
+          settleResult: settle
+        };
+      }
+      return null;
+    }
+    if (typeof adapter.clickCoord === "function") {
+      const ok2 = Boolean(adapter.clickCoord(center.x, center.y));
+      if (ok2) {
+        const settle2 = runOptionalSettle(adapter, opts);
+        return {
+          ok: true,
+          method: methodName,
+          coords: center,
+          node: resolved.node || null,
+          settleResult: settle2
+        };
+      }
+    }
+    return null;
+  }
+
   if (!resolved.found) {
+    if (selector && selector.bounds) {
+      const fb = invokeCoordFallback(selector.bounds, "bounds_fallback_coord");
+      if (fb) {
+        return fb;
+      }
+    }
     return {
       ok: false,
       reason: "node_not_found",
@@ -323,13 +392,14 @@ function tap(adapter, selector, options) {
   const node = resolved.node;
   const rawNode = resolved.rawNode;
 
-  // 1. Direct node click
-  if (rawNode && (node.clickable || readBoolProp(rawNode, "clickable"))) {
-    if (tryClickRawNode(rawNode)) {
+  // 1. Direct node click / longClick
+  if (rawNode && (node.clickable || readBoolProp(rawNode, "clickable") || isLongClick)) {
+    const didDirect = isLongClick ? tryLongClickRawNode(rawNode) : tryClickRawNode(rawNode);
+    if (didDirect) {
       const settle1 = runOptionalSettle(adapter, opts);
       return {
         ok: true,
-        method: "node_click",
+        method: isLongClick ? "node_long_click" : "node_click",
         node: node,
         settleResult: settle1
       };
@@ -341,33 +411,29 @@ function tap(adapter, selector, options) {
   let depth = 0;
   while (parent && depth < maxParentDepth) {
     depth += 1;
-    if (readBoolProp(parent, "clickable") && tryClickRawNode(parent)) {
-      const settle2 = runOptionalSettle(adapter, opts);
-      return {
-        ok: true,
-        method: "parent_click",
-        parentDepth: depth,
-        node: node,
-        settleResult: settle2
-      };
+    const canAct = isLongClick
+      ? readBoolProp(parent, "longClickable") || readBoolProp(parent, "clickable")
+      : readBoolProp(parent, "clickable");
+    if (canAct) {
+      const didParent = isLongClick ? tryLongClickRawNode(parent) : tryClickRawNode(parent);
+      if (didParent) {
+        const settle2 = runOptionalSettle(adapter, opts);
+        return {
+          ok: true,
+          method: isLongClick ? "parent_long_click" : "parent_click",
+          parentDepth: depth,
+          node: node,
+          settleResult: settle2
+        };
+      }
     }
     parent = readParentNode(parent);
   }
 
   // 3. Coordinate center fallback
-  const center = getBoundsCenter(node.bounds);
-  if (center && typeof adapter.clickCoord === "function") {
-    const clicked = Boolean(adapter.clickCoord(center.x, center.y));
-    if (clicked) {
-      const settle3 = runOptionalSettle(adapter, opts);
-      return {
-        ok: true,
-        method: "coord_fallback",
-        coords: center,
-        node: node,
-        settleResult: settle3
-      };
-    }
+  const coordRes = invokeCoordFallback(node.bounds, "coord_fallback");
+  if (coordRes) {
+    return coordRes;
   }
 
   return {

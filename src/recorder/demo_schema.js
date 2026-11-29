@@ -11,6 +11,7 @@ const DEMO_SCHEMA_VERSION = 1;
 const DEMO_EVENT_TYPES = [
   "launch_app",
   "tap",
+  "long_tap",
   "input",
   "swipe",
   "back",

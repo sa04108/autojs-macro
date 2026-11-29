@@ -1439,7 +1439,7 @@ function createFloatingPanel(deps) {
         if (macrosList.length === 0 && demosList.length === 0) {
           const emptyTv = new android.widget.TextView(context);
           emptyTv.setText(
-            "저장된 매크로나 학습된 시범이 없습니다.\n[AI 명령] 탭에서 시범 녹화하거나 작업을 완료하면 이곳에 표시됩니다."
+            "저장된 매크로나 직접 녹화 기록이 없습니다.\n[AI 명령] 탭에서 직접 녹화하거나 작업을 완료하면 이곳에 표시됩니다."
           );
           emptyTv.setTextSize(11);
           setTextColorSafe(emptyTv, COLORS.textSecondary);
@@ -1451,7 +1451,7 @@ function createFloatingPanel(deps) {
 
         if (demosList.length > 0) {
           const demoHeader = new android.widget.TextView(context);
-          demoHeader.setText(`● 학습된 시범 (AI 자동 참고 · ${demosList.length}건)`);
+          demoHeader.setText(`● 직접 녹화 기록 (AI 자동 참고 · ${demosList.length}건)`);
           demoHeader.setTextSize(10);
           demoHeader.setTypeface(null, android.graphics.Typeface.BOLD);
           setTextColorSafe(demoHeader, COLORS.textSecondary);
@@ -1500,7 +1500,7 @@ function createFloatingPanel(deps) {
 
             const dMetaTv = new android.widget.TextView(context);
             const dPkgLabel = demo.targetPackage ? `${demo.targetPackage} · ` : "";
-            dMetaTv.setText(`${dPkgLabel}${demoSteps.length}단계 학습됨`);
+            dMetaTv.setText(`${dPkgLabel}${demoSteps.length}단계 기록됨`);
             dMetaTv.setTextSize(10);
             dMetaTv.setSingleLine(true);
             if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
@@ -1515,7 +1515,7 @@ function createFloatingPanel(deps) {
               const dNoteTv = new android.widget.TextView(context);
               dNoteTv.setText(`메모: ${demo.userNote}`);
               dNoteTv.setTextSize(10);
-              dNoteTv.setMaxLines(2);
+              dNoteTv.setMaxLines(3);
               setTextColorSafe(dNoteTv, COLORS.textPrimary);
               dNoteTv.setPadding(0, dpToPx(2), 0, 0);
               dInfoCol.addView(dNoteTv);
@@ -1535,7 +1535,7 @@ function createFloatingPanel(deps) {
             );
 
             const btnDemoSteps = new android.widget.TextView(context);
-            btnDemoSteps.setText(expandedDemoIds[demoId] ? "접기" : "학습내용");
+            btnDemoSteps.setText(expandedDemoIds[demoId] ? "접기" : "기록보기");
             btnDemoSteps.setTextSize(10);
             btnDemoSteps.setSingleLine(true);
             btnDemoSteps.setGravity(android.view.Gravity.CENTER);
@@ -2109,7 +2109,7 @@ function createFloatingPanel(deps) {
       '          <text id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
       '          <text id="btnExitApp" text="종료" w="58" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
       "        </horizontal>" +
-      '        <text id="btnRecordDemo" text="● 시범 녹화 (먼저 보여주고 학습)" w="*" h="34" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
+      '        <text id="btnRecordDemo" text="● 직접 녹화 (조작 기록 · AI 없이도 재생)" w="*" h="34" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
       "      </vertical>" +
       '      <vertical id="tabContentMacro" visibility="gone" padding="12">' +
       '        <horizontal w="*" marginBottom="6" gravity="center_vertical">' +
@@ -2746,7 +2746,7 @@ function createFloatingPanel(deps) {
             floatWin.btnRecordDemo.setText(
               isRecordingDemo
                 ? `■ 녹화 종료 (${recordingStepCount}단계 기록됨)`
-                : "● 시범 녹화 (먼저 보여주고 학습)"
+                : "● 직접 녹화 (조작 기록 · AI 없이도 재생)"
             );
           }
           applyBackgroundDrawable(
