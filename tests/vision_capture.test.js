@@ -7,6 +7,8 @@ const { createAutoJsAdapter } = require("../src/adapters/autojs_adapter");
 const {
   DEFAULT_MAX_WIDTH,
   DEFAULT_JPEG_QUALITY,
+  WINDOW_CAPTURE_MIN_SDK,
+  selectTargetApplicationWindow,
   shouldUseVisionFallback,
   createVisionCapture
 } = require("../src/perception/vision_capture");
@@ -140,5 +142,273 @@ test("createVisionCapture propagates CancellationError when sleep throws Interru
     (err) => err && err.isCancelledError === true && err.code === "CANCELLED"
   );
   assert.deepEqual(visibilityHistory, [false, true]);
+});
+
+test("selectTargetApplicationWindow filters self/system/overlay windows and ranks active highest-layer app window", () => {
+  assert.equal(WINDOW_CAPTURE_MIN_SDK, 34);
+
+  const windows = [
+    { id: 10, type: 4, layer: 10, active: true, packageName: "io.github.sa04108.autojsmacro", bounds: [0, 0, 1080, 2400] },
+    { id: 11, type: 3, layer: 9, active: false, packageName: "com.android.systemui", bounds: [0, 0, 1080, 100] },
+    { id: 12, type: 1, layer: 8, active: true, packageName: "io.github.sa04108.autojsmacro", bounds: [10, 10, 400, 400] },
+    { id: 13, type: 1, layer: 2, active: false, packageName: "com.example.bg", bounds: [0, 0, 1080, 2400] },
+    { id: 14, type: 1, layer: 5, active: true, packageName: "com.example.target", bounds: [0, 100, 1080, 2300] },
+    { id: 15, type: 1, layer: 6, active: true, packageName: "com.google.android.inputmethod.latin", bounds: [0, 1500, 1080, 2400] }
+  ];
+
+  const selected = selectTargetApplicationWindow(windows, "io.github.sa04108.autojsmacro");
+  assert.deepEqual(selected, {
+    id: 14,
+    packageName: "com.example.target",
+    layer: 5,
+    active: true,
+    bounds: [0, 100, 1080, 2300]
+  });
+
+  // Also works with Java AccessibilityWindowInfo-like method objects
+  const javaSelected = selectTargetApplicationWindow(
+    [
+      {
+        getId: () => 22,
+        getType: () => 1,
+        getLayer: () => 3,
+        isActive: () => true,
+        isFocused: () => true,
+        getRoot: () => ({ getPackageName: () => "com.example.javaapp" }),
+        bounds: [0, 0, 1080, 2200]
+      }
+    ],
+    "io.github.sa04108.autojsmacro"
+  );
+  assert.equal(javaSelected.id, 22);
+  assert.equal(javaSelected.packageName, "com.example.javaapp");
+});
+
+test("createVisionCapture uses AccessibilityService window capture on API 34+ without hiding overlay or prompting MediaProjection", () => {
+  const events = [];
+  let recycledCount = 0;
+
+  const adapter = createAutoJsAdapter({
+    getAndroidSdkInt: () => 34,
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getAccessibilityWindows: () => [
+      { id: 77, type: 1, layer: 2, active: true, packageName: "com.example.app", bounds: [0, 100, 1080, 2300] }
+    ],
+    takeScreenshotOfWindow: (winId) => {
+      events.push(`window_capture:${winId}`);
+      return {
+        ok: true,
+        bitmap: {
+          tag: "mock_soft_bitmap",
+          recycle: () => {
+            recycledCount += 1;
+          }
+        }
+      };
+    },
+    sleep: (ms) => events.push(`sleep:${ms}`)
+  });
+
+  const vision = createVisionCapture({
+    adapter,
+    overlayController: {
+      setVisible: (v) => events.push(`visible:${v}`)
+    },
+    requestPermissionFn: () => {
+      events.push("request_perm");
+      return true;
+    },
+    captureRawFn: () => {
+      events.push("media_projection");
+      return { base64: "FALLBACK" };
+    },
+    encodeBitmapFn: (raw) => {
+      assert.equal(raw.tag, "mock_soft_bitmap");
+      return { base64: "WIN_B64", mimeType: "image/jpeg", width: 720, height: 1466 };
+    }
+  });
+
+  const res = vision.captureScreenBase64();
+  assert.equal(res.ok, true);
+  assert.equal(res.base64, "WIN_B64");
+  assert.equal(res.method, "accessibility_window");
+  assert.equal(res.windowId, 77);
+  assert.deepEqual(res.windowBounds, [0, 100, 1080, 2300]);
+  assert.equal(recycledCount, 1);
+  assert.deepEqual(events, ["window_capture:77"]);
+});
+
+test("createVisionCapture returns flag_secure immediately without MediaProjection fallback when API 34+ window capture reports FLAG_SECURE", () => {
+  const events = [];
+
+  const adapter = createAutoJsAdapter({
+    getAndroidSdkInt: () => 35,
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getAccessibilityWindows: () => [
+      { id: 88, type: 1, layer: 1, active: true, packageName: "com.bank.secure", bounds: [0, 0, 1080, 2400] }
+    ],
+    takeScreenshotOfWindow: () => {
+      events.push("window_capture");
+      return { ok: false, errorCode: 6, reason: "flag_secure" };
+    }
+  });
+
+  const vision = createVisionCapture({
+    adapter,
+    overlayController: {
+      setVisible: (v) => events.push(`visible:${v}`)
+    },
+    requestPermissionFn: () => {
+      events.push("request_perm");
+      return true;
+    },
+    captureRawFn: () => {
+      events.push("media_projection");
+      return { base64: "SHOULD_NOT_HAPPEN" };
+    }
+  });
+
+  const res = vision.captureScreenBase64();
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "flag_secure");
+  assert.equal(res.fallbackToUiTreeOnly, true);
+  assert.equal(res.method, "accessibility_window");
+  assert.deepEqual(events, ["window_capture"]);
+});
+
+test("createVisionCapture falls back to overlay-hide + MediaProjection when API 34+ window capture fails transiently or finds no target window", () => {
+  const events = [];
+  let attempt = 0;
+
+  const adapter = createAutoJsAdapter({
+    getAndroidSdkInt: () => 34,
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getAccessibilityWindows: () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return [{ id: 91, type: 1, layer: 1, active: true, packageName: "com.example.app", bounds: [0, 0, 1080, 2400] }];
+      }
+      return [];
+    },
+    takeScreenshotOfWindow: () => {
+      events.push("window_timeout");
+      return { ok: false, errorCode: -2, reason: "timeout" };
+    },
+    sleep: (ms) => events.push(`sleep:${ms}`)
+  });
+
+  const vision = createVisionCapture({
+    adapter,
+    overlayController: {
+      setVisible: (v) => events.push(`visible:${v}`)
+    },
+    hideDelayMs: 60,
+    requestPermissionFn: () => {
+      events.push("request_perm");
+      return true;
+    },
+    captureRawFn: () => {
+      events.push("capture");
+      return { base64: "MP_B64", width: 720, height: 1600 };
+    }
+  });
+
+  const res1 = vision.captureScreenBase64();
+  assert.equal(res1.ok, true);
+  assert.equal(res1.base64, "MP_B64");
+  assert.equal(res1.method, "media_projection");
+
+  const res2 = vision.captureScreenBase64();
+  assert.equal(res2.ok, true);
+  assert.equal(res2.method, "media_projection");
+
+  assert.deepEqual(events, [
+    "window_timeout",
+    "request_perm",
+    "visible:false",
+    "sleep:60",
+    "capture",
+    "visible:true",
+    "visible:false",
+    "sleep:60",
+    "capture",
+    "visible:true"
+  ]);
+});
+
+test("createVisionCapture caches no_accessibility_access on API 34+ and resetPermissionCache clears it", () => {
+  let windowCalls = 0;
+
+  const adapter = createAutoJsAdapter({
+    getAndroidSdkInt: () => 34,
+    getSelfPackageName: () => "io.github.sa04108.autojsmacro",
+    getAccessibilityWindows: () => [
+      { id: 55, type: 1, layer: 1, active: true, packageName: "com.example.app", bounds: [0, 0, 1080, 2400] }
+    ],
+    takeScreenshotOfWindow: () => {
+      windowCalls += 1;
+      return { ok: false, errorCode: 2, reason: "no_accessibility_access" };
+    },
+    sleep: () => {}
+  });
+
+  const vision = createVisionCapture({
+    adapter,
+    requestPermissionFn: () => true,
+    captureRawFn: () => ({ base64: "MP_OK", width: 720, height: 1280 })
+  });
+
+  const r1 = vision.captureScreenBase64();
+  const r2 = vision.captureScreenBase64();
+  assert.equal(r1.ok, true);
+  assert.equal(r1.method, "media_projection");
+  assert.equal(r2.ok, true);
+  assert.equal(windowCalls, 1);
+
+  vision.resetPermissionCache();
+  const r3 = vision.captureScreenBase64();
+  assert.equal(r3.ok, true);
+  assert.equal(windowCalls, 2);
+});
+
+test("createVisionCapture skips window capture on Android 13 (API 33) and uses MediaProjection directly", () => {
+  let windowCaptureCalled = false;
+  const events = [];
+
+  const adapter = createAutoJsAdapter({
+    getAndroidSdkInt: () => 33,
+    getAccessibilityWindows: () => {
+      windowCaptureCalled = true;
+      return [{ id: 1, type: 1, layer: 1, active: true, packageName: "com.example.app" }];
+    },
+    takeScreenshotOfWindow: () => {
+      windowCaptureCalled = true;
+      return { ok: true };
+    },
+    sleep: (ms) => events.push(`sleep:${ms}`)
+  });
+
+  const vision = createVisionCapture({
+    adapter,
+    overlayController: {
+      setVisible: (v) => events.push(`visible:${v}`)
+    },
+    hideDelayMs: 50,
+    requestPermissionFn: () => {
+      events.push("request_perm");
+      return true;
+    },
+    captureRawFn: () => {
+      events.push("capture");
+      return { base64: "API33_OK", width: 720, height: 1280 };
+    }
+  });
+
+  const res = vision.captureScreenBase64();
+  assert.equal(windowCaptureCalled, false);
+  assert.equal(res.ok, true);
+  assert.equal(res.base64, "API33_OK");
+  assert.equal(res.method, "media_projection");
+  assert.deepEqual(events, ["request_perm", "visible:false", "sleep:50", "capture", "visible:true"]);
 });
 

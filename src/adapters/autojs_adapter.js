@@ -153,6 +153,190 @@ function createAutoJsAdapter(overrides) {
     },
 
     // --- Accessibility / UI Tree ---
+    getAndroidSdkInt: function () {
+      try {
+        if (
+          typeof android !== "undefined" &&
+          android &&
+          android.os &&
+          android.os.Build &&
+          android.os.Build.VERSION &&
+          android.os.Build.VERSION.SDK_INT !== undefined
+        ) {
+          return Number(android.os.Build.VERSION.SDK_INT) || 0;
+        }
+      } catch (err) {
+        return 0;
+      }
+      return 0;
+    },
+
+    getAccessibilityWindows: function () {
+      if (typeof auto !== "undefined" && auto) {
+        if (auto.service && typeof auto.service.getWindows === "function") {
+          try {
+            const serviceWins = javaListToArray(auto.service.getWindows());
+            if (serviceWins.length > 0) {
+              return serviceWins;
+            }
+          } catch (err) {
+            // Fall back to auto.windows
+          }
+        }
+        if (auto.windows) {
+          const wins = javaListToArray(auto.windows);
+          if (wins.length > 0) {
+            return wins;
+          }
+        }
+      }
+      return [];
+    },
+
+    takeScreenshotOfWindow: function (windowId, options) {
+      const opts = options || {};
+      const timeoutMs =
+        typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? Math.floor(opts.timeoutMs) : 3000;
+      const sdkInt = adapter.getAndroidSdkInt();
+
+      if (
+        sdkInt < 34 ||
+        typeof auto === "undefined" ||
+        !auto ||
+        !auto.service ||
+        typeof auto.service.takeScreenshotOfWindow !== "function" ||
+        typeof android === "undefined" ||
+        !android.accessibilityservice ||
+        !android.accessibilityservice.AccessibilityService ||
+        !android.accessibilityservice.AccessibilityService.TakeScreenshotCallback ||
+        !android.graphics ||
+        !android.graphics.Bitmap ||
+        typeof java === "undefined" ||
+        !java.util ||
+        !java.util.concurrent ||
+        !java.util.concurrent.CountDownLatch
+      ) {
+        return { ok: false, errorCode: -1, reason: "unsupported" };
+      }
+
+      if (typeof windowId !== "number" || !isFinite(windowId) || windowId < 0) {
+        return { ok: false, errorCode: -1, reason: "invalid_window_id" };
+      }
+
+      const AccessibilityService = android.accessibilityservice.AccessibilityService;
+      const secureErrorCode =
+        AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW !== undefined
+          ? Number(AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW)
+          : 6;
+      const noAccessErrorCode =
+        AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS !== undefined
+          ? Number(AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS)
+          : 2;
+
+      const latch = new java.util.concurrent.CountDownLatch(1);
+      let timedOut = false;
+      let outcome = { ok: false, errorCode: -1, reason: "window_capture_failed" };
+
+      const executor = new java.util.concurrent.Executor({
+        execute: function (runnable) {
+          runnable.run();
+        }
+      });
+
+      const callback = new AccessibilityService.TakeScreenshotCallback({
+        onSuccess: function (screenshotResult) {
+          let hardwareBuffer = null;
+          let wrapped = null;
+          try {
+            hardwareBuffer =
+              screenshotResult && typeof screenshotResult.getHardwareBuffer === "function"
+                ? screenshotResult.getHardwareBuffer()
+                : null;
+            if (timedOut) {
+              return;
+            }
+            const colorSpace =
+              screenshotResult && typeof screenshotResult.getColorSpace === "function"
+                ? screenshotResult.getColorSpace()
+                : null;
+            if (!hardwareBuffer) {
+              outcome = { ok: false, errorCode: -3, reason: "bitmap_copy_failed" };
+              return;
+            }
+            wrapped = android.graphics.Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace);
+            if (!wrapped) {
+              outcome = { ok: false, errorCode: -3, reason: "bitmap_copy_failed" };
+              return;
+            }
+            const softBitmap = wrapped.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+            if (!softBitmap) {
+              outcome = { ok: false, errorCode: -3, reason: "bitmap_copy_failed" };
+              return;
+            }
+            outcome = { ok: true, bitmap: softBitmap };
+          } catch (err) {
+            outcome = {
+              ok: false,
+              errorCode: -3,
+              reason: "bitmap_copy_failed",
+              error: (err && err.message) || String(err)
+            };
+          } finally {
+            if (wrapped && typeof wrapped.recycle === "function") {
+              try {
+                wrapped.recycle();
+              } catch (recErr) {
+                // Ignore recycle error
+              }
+            }
+            if (hardwareBuffer && typeof hardwareBuffer.close === "function") {
+              try {
+                hardwareBuffer.close();
+              } catch (closeErr) {
+                // Ignore HardwareBuffer close error
+              }
+            }
+            latch.countDown();
+          }
+        },
+        onFailure: function (errorCode) {
+          const code = Number(errorCode);
+          let reason = "window_capture_failed";
+          if (code === secureErrorCode) {
+            reason = "flag_secure";
+          } else if (code === noAccessErrorCode) {
+            reason = "no_accessibility_access";
+          }
+          outcome = { ok: false, errorCode: code, reason: reason };
+          latch.countDown();
+        }
+      });
+
+      try {
+        auto.service.takeScreenshotOfWindow(Math.floor(windowId), executor, callback);
+        const completed = latch["await"](timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        if (!completed) {
+          timedOut = true;
+          if (outcome.ok && outcome.bitmap && typeof outcome.bitmap.recycle === "function") {
+            try {
+              outcome.bitmap.recycle();
+            } catch (lateRecErr) {
+              // Ignore late bitmap recycle error
+            }
+          }
+          return { ok: false, errorCode: -2, reason: "timeout" };
+        }
+        return outcome;
+      } catch (err2) {
+        return {
+          ok: false,
+          errorCode: -1,
+          reason: "window_capture_failed",
+          error: (err2 && err2.message) || String(err2)
+        };
+      }
+    },
+
     getWindows: function () {
       if (typeof auto !== "undefined" && auto) {
         if (auto.windowRoots) {
