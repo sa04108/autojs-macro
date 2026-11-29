@@ -136,7 +136,7 @@ function normalizeTab(tab) {
   if (tab === "macro") {
     return "macro";
   }
-  if (tab === "analysis") {
+  if (tab === "analysis" || tab === "log") {
     return "analysis";
   }
   return "ai";
@@ -170,10 +170,6 @@ function createFloatingPanel(deps) {
     typeof options.onToggleRecord === "function" ? options.onToggleRecord : function () {};
   const onDeleteDemo =
     typeof options.onDeleteDemo === "function" ? options.onDeleteDemo : function () {};
-  const onCompileDemoWithAi =
-    typeof options.onCompileDemoWithAi === "function"
-      ? options.onCompileDemoWithAi
-      : function () {};
   const decisionAutoLogThresholdMs =
     typeof options.decisionAutoLogThresholdMs === "number" &&
     isFinite(options.decisionAutoLogThresholdMs) &&
@@ -185,7 +181,7 @@ function createFloatingPanel(deps) {
   let floatWin = null;
   let currentMode = "dock";
   let currentTab = "ai";
-  let analysisSubView = "analysis"; // "analysis" | "log"
+  let analysisSubView = "log"; // "log" | "analysis"
   let isVisible = false;
   let preferredFullscreen = false;
   let isFullscreen = false;
@@ -194,6 +190,8 @@ function createFloatingPanel(deps) {
   let recordingStepCount = 0;
   let panelBaseWidthDp = 320;
   let hudBaseWidthDp = 328;
+  let panelWindowHeightDp = 360;
+  let compactPanelMode = false;
   let runningLogScrollHeightDp = 160;
   let macroScrollHeightDp = 200;
   let analysisScrollHeightDp = 152;
@@ -209,7 +207,7 @@ function createFloatingPanel(deps) {
       : 0.22;
 
   let lastDumpText = "";
-  let lastDumpMeta = "화면 분석 버튼을 눌러 UI 요소를 확인하세요";
+  let lastDumpMeta = "하단의 [화면 분석] 버튼을 눌러 UI 요소를 확인하세요";
   let executionLogs = [];
   let macrosList = [];
   let expandedMacroIds = {};
@@ -971,12 +969,85 @@ function createFloatingPanel(deps) {
     );
     panelBaseWidthDp = layout.panelWidthDp;
     hudBaseWidthDp = layout.hudWidthDp;
+    panelWindowHeightDp = layout.panelWindowHeightDp;
+    compactPanelMode = Boolean(layout.compactPanelMode);
     runningLogScrollHeightDp = layout.runningLogScrollHeightDp;
     macroScrollHeightDp = layout.macroScrollHeightDp;
     analysisScrollHeightDp = layout.analysisScrollHeightDp;
     cmdInputMinHeightDp = layout.cmdInputMinHeightDp;
     lastMetricsKey = `${metrics.width}x${metrics.height}`;
     return layout;
+  }
+
+  function applyPanelChromeDensity(compact) {
+    if (!floatWin) {
+      return;
+    }
+    const isCompact = Boolean(compact);
+    const MATCH_PARENT =
+      typeof android !== "undefined" && android.view && android.view.ViewGroup
+        ? android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        : -1;
+    const VISIBLE =
+      typeof android !== "undefined" && android.view && android.view.View
+        ? android.view.View.VISIBLE
+        : 0;
+    const GONE =
+      typeof android !== "undefined" && android.view && android.view.View
+        ? android.view.View.GONE
+        : 8;
+
+    setLayoutDimsSafe(floatWin.panelHeader, MATCH_PARENT, dpToPx(isCompact ? 32 : 44));
+    setLayoutDimsSafe(floatWin.btnOpenSettings, dpToPx(isCompact ? 32 : 36), dpToPx(isCompact ? 26 : 34));
+    setLayoutDimsSafe(floatWin.btnToggleFullscreen, dpToPx(isCompact ? 32 : 36), dpToPx(isCompact ? 26 : 34));
+    setLayoutDimsSafe(floatWin.btnCollapsePanel, dpToPx(isCompact ? 32 : 36), dpToPx(isCompact ? 26 : 34));
+
+    if (floatWin.contextStrip && typeof floatWin.contextStrip.setVisibility === "function") {
+      floatWin.contextStrip.setVisibility(isCompact ? GONE : VISIBLE);
+    }
+    setLayoutDimsSafe(floatWin.contextStrip, MATCH_PARENT, dpToPx(30));
+
+    setLayoutDimsSafe(floatWin.tabBar, MATCH_PARENT, dpToPx(isCompact ? 26 : 34));
+    setLayoutDimsSafe(floatWin.tabAi, undefined, dpToPx(isCompact ? 22 : 28), undefined);
+    setLayoutDimsSafe(floatWin.tabMacro, undefined, dpToPx(isCompact ? 22 : 28), undefined);
+    setLayoutDimsSafe(floatWin.tabAnalysis, undefined, dpToPx(isCompact ? 22 : 28), undefined);
+
+    const padX = dpToPx(isCompact ? 10 : 12);
+    const padY = dpToPx(isCompact ? 6 : 12);
+    const padTargets = [floatWin.aiContentInner, floatWin.tabContentMacro, floatWin.tabContentAnalysis];
+    for (let i = 0; i < padTargets.length; i += 1) {
+      const target = padTargets[i];
+      if (target && typeof target.setPadding === "function") {
+        try {
+          target.setPadding(padX, padY, padX, padY);
+        } catch (err) {
+          // Ignore padding error in mock environments
+        }
+      }
+    }
+
+    setLayoutDimsSafe(floatWin.analysisSubBar, MATCH_PARENT, dpToPx(isCompact ? 26 : 34));
+    setLayoutDimsSafe(floatWin.btnToggleLogs, undefined, dpToPx(isCompact ? 26 : 34), undefined);
+    setLayoutDimsSafe(floatWin.btnTestSubTab, undefined, dpToPx(isCompact ? 26 : 34), undefined);
+    setLayoutDimsSafe(floatWin.btnCopyOutput, undefined, dpToPx(isCompact ? 26 : 34), undefined);
+
+    if (floatWin.tvAnalysisMeta && typeof floatWin.tvAnalysisMeta.setVisibility === "function") {
+      floatWin.tvAnalysisMeta.setVisibility(isCompact ? GONE : VISIBLE);
+    }
+    setLayoutDimsSafe(floatWin.btnScanScreen, MATCH_PARENT, dpToPx(isCompact ? 28 : 36));
+
+    if (floatWin.exitConfirmCard && typeof floatWin.exitConfirmCard.setPadding === "function") {
+      try {
+        floatWin.exitConfirmCard.setPadding(
+          dpToPx(isCompact ? 12 : 16),
+          dpToPx(isCompact ? 10 : 16),
+          dpToPx(isCompact ? 12 : 16),
+          dpToPx(isCompact ? 10 : 16)
+        );
+      } catch (err2) {
+        // Ignore padding error in mock environments
+      }
+    }
   }
 
   function syncResponsiveDimensions(force) {
@@ -1012,9 +1083,17 @@ function createFloatingPanel(deps) {
     }
 
     if (!isFullscreen) {
-      setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), WRAP_CONTENT);
-      setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(macroScrollHeightDp), 0);
-      setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(analysisScrollHeightDp), 0);
+      setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), dpToPx(panelWindowHeightDp));
+      setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, MATCH_PARENT);
+      setLayoutDimsSafe(floatWin.tabContentAi, MATCH_PARENT, 0, 1);
+      setLayoutDimsSafe(floatWin.tabContentMacro, MATCH_PARENT, 0, 1);
+      setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, 0, 1);
+      setLayoutDimsSafe(floatWin.aiContentScroll, MATCH_PARENT, 0, 1);
+      setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, 0, 1);
+      setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, 0, 1);
+      applyPanelChromeDensity(compactPanelMode);
+    } else {
+      applyPanelChromeDensity(false);
     }
 
     requestLayoutSafe(floatWin.viewRunning);
@@ -1079,11 +1158,21 @@ function createFloatingPanel(deps) {
         return;
       }
       const panelW = Math.min(dpToPx(panelBaseWidthDp), Math.max(dpToPx(240), metrics.width - dpToPx(24)));
-      const maxCompactH = Math.max(dpToPx(220), metrics.height - insets.top - insets.bottom - dpToPx(16));
+      const maxCompactH = Math.max(
+        dpToPx(120),
+        Math.min(
+          Math.floor(metrics.height / 2),
+          metrics.height - insets.top - insets.bottom - dpToPx(16)
+        )
+      );
       let targetW = panelW;
-      let targetH = Math.min(dpToPx(360), maxCompactH);
+      let targetH = Math.min(dpToPx(panelWindowHeightDp), maxCompactH);
       if (!useExpected) {
-        const panelSize = getViewSize(floatWin.panelContainer || floatWin.viewPanel, panelBaseWidthDp, 360);
+        const panelSize = getViewSize(
+          floatWin.panelContainer || floatWin.viewPanel,
+          panelBaseWidthDp,
+          panelWindowHeightDp
+        );
         targetW = Math.min(panelW, panelSize.w);
         targetH = Math.min(panelSize.h, maxCompactH);
       }
@@ -1209,23 +1298,27 @@ function createFloatingPanel(deps) {
         setLayoutDimsSafe(floatWin.tabContentAi, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.tabContentMacro, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.aiContentScroll, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, 0, 1);
         setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, 0, 1);
+        applyPanelChromeDensity(false);
       } else {
         setLayoutDimsSafe(floatWin.rootBox, WRAP_CONTENT, WRAP_CONTENT);
-        setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), WRAP_CONTENT);
-        setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, WRAP_CONTENT);
+        setLayoutDimsSafe(floatWin.panelContainer, dpToPx(panelBaseWidthDp), dpToPx(panelWindowHeightDp));
+        setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, MATCH_PARENT);
         if (floatWin.viewPanel && typeof floatWin.viewPanel.setPadding === "function") {
           floatWin.viewPanel.setPadding(0, 0, 0, 0);
         }
         applyBackgroundDrawable(floatWin.viewPanel, COLORS.surface, 16, 1, COLORS.border);
         applyBackgroundDrawable(floatWin.panelHeader, COLORS.elevated, [16, 16, 16, 16, 0, 0, 0, 0]);
 
-        setLayoutDimsSafe(floatWin.tabContentAi, MATCH_PARENT, WRAP_CONTENT, 0);
-        setLayoutDimsSafe(floatWin.tabContentMacro, MATCH_PARENT, WRAP_CONTENT, 0);
-        setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, WRAP_CONTENT, 0);
-        setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, dpToPx(macroScrollHeightDp), 0);
-        setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, dpToPx(analysisScrollHeightDp), 0);
+        setLayoutDimsSafe(floatWin.tabContentAi, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.tabContentMacro, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.tabContentAnalysis, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.aiContentScroll, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.macroListScroll, MATCH_PARENT, 0, 1);
+        setLayoutDimsSafe(floatWin.analysisScroll, MATCH_PARENT, 0, 1);
+        applyPanelChromeDensity(compactPanelMode);
       }
 
       if (typeof floatWin.setSize === "function") {
@@ -1696,9 +1789,12 @@ function createFloatingPanel(deps) {
     btnLinkDemoAi.setGravity(android.view.Gravity.CENTER);
     setTextColorSafe(btnLinkDemoAi, "#FFFFFF");
     applyBackgroundDrawable(btnLinkDemoAi, COLORS.primary, 8);
-    const linkBtnLp = new android.widget.LinearLayout.LayoutParams(0, dpToPx(28), 1);
-    linkBtnLp.setMargins(0, 0, dpToPx(6), 0);
-    btnLinkDemoAi.setLayoutParams(linkBtnLp);
+    btnLinkDemoAi.setLayoutParams(
+      new android.widget.LinearLayout.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        dpToPx(28)
+      )
+    );
     btnLinkDemoAi.setOnClickListener(function () {
       setSelectedDemo(demoId);
       setTab("ai");
@@ -1708,21 +1804,7 @@ function createFloatingPanel(deps) {
       }
     });
 
-    const btnBuildAiMacro = new android.widget.TextView(context);
-    btnBuildAiMacro.setText("AI 매크로 만들기");
-    btnBuildAiMacro.setTextSize(10);
-    btnBuildAiMacro.setTypeface(null, android.graphics.Typeface.BOLD);
-    btnBuildAiMacro.setSingleLine(true);
-    btnBuildAiMacro.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnBuildAiMacro, COLORS.textPrimary);
-    applyBackgroundDrawable(btnBuildAiMacro, COLORS.elevatedStrong, 8);
-    btnBuildAiMacro.setLayoutParams(new android.widget.LinearLayout.LayoutParams(0, dpToPx(28), 1));
-    btnBuildAiMacro.setOnClickListener(function () {
-      onCompileDemoWithAi(demoId);
-    });
-
     dActionRow.addView(btnLinkDemoAi);
-    dActionRow.addView(btnBuildAiMacro);
 
     dTopRow.addView(dInfoCol);
     dTopRow.addView(btnDemoSteps);
@@ -1960,20 +2042,37 @@ function createFloatingPanel(deps) {
     runUi(function () {
       try {
         const isLog = analysisSubView === "log";
-        if (floatWin.btnScanScreen) {
-          applyBackgroundDrawable(floatWin.btnScanScreen, COLORS.primary, 8);
-        }
         if (floatWin.btnToggleLogs) {
           applyBackgroundDrawable(
             floatWin.btnToggleLogs,
-            isLog ? COLORS.neutralChip : COLORS.elevatedStrong,
-            8,
-            isLog ? 1 : 0,
-            isLog ? COLORS.blueDot : null
+            isLog ? COLORS.primary : COLORS.elevatedStrong,
+            8
           );
+          setTextColorSafe(floatWin.btnToggleLogs, isLog ? "#FFFFFF" : COLORS.textPrimary);
+        }
+        if (floatWin.btnTestSubTab) {
+          applyBackgroundDrawable(
+            floatWin.btnTestSubTab,
+            isLog ? COLORS.elevatedStrong : COLORS.primary,
+            8
+          );
+          setTextColorSafe(floatWin.btnTestSubTab, isLog ? COLORS.textPrimary : "#FFFFFF");
         }
         if (floatWin.btnCopyOutput) {
           applyBackgroundDrawable(floatWin.btnCopyOutput, COLORS.elevatedStrong, 8);
+        }
+        if (floatWin.btnScanScreen) {
+          applyBackgroundDrawable(floatWin.btnScanScreen, COLORS.primary, 8);
+          if (
+            typeof android !== "undefined" &&
+            android.view &&
+            android.view.View &&
+            typeof floatWin.btnScanScreen.setVisibility === "function"
+          ) {
+            floatWin.btnScanScreen.setVisibility(
+              isLog ? android.view.View.GONE : android.view.View.VISIBLE
+            );
+          }
         }
 
         if (isLog) {
@@ -1994,10 +2093,11 @@ function createFloatingPanel(deps) {
           if (floatWin.analysisOutput) {
             floatWin.analysisOutput.setText(
               lastDumpText ||
-                "상단의 [화면 분석] 버튼을 눌러 현재 대상 앱에서 읽을 수 있는 버튼과 텍스트를 확인하세요."
+                "하단의 [화면 분석] 버튼을 눌러 현재 대상 앱에서 읽을 수 있는 버튼과 텍스트를 확인하세요."
             );
           }
         }
+        requestLayoutSafe(floatWin.tabContentAnalysis);
       } catch (err) {
         // Ignore analysis view render error
       }
@@ -2336,8 +2436,8 @@ function createFloatingPanel(deps) {
       '    <text id="dockDot" text="●" textColor="#22C55E" textSize="11sp" marginRight="6"/>' +
       '    <text id="dockLabel" text="AI" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true"/>' +
       "  </horizontal>" +
-      `  <frame id="panelContainer" visibility="gone" w="${panelBaseWidthDp}">` +
-      '    <vertical id="viewPanel" w="*">' +
+      `  <frame id="panelContainer" visibility="gone" w="${panelBaseWidthDp}" h="${panelWindowHeightDp}">` +
+      '    <vertical id="viewPanel" w="*" h="*">' +
       '      <horizontal id="panelHeader" h="44" paddingLeft="12" paddingRight="10" gravity="center_vertical">' +
       '        <text id="panelGrip" text="⋮⋮" textColor="#9CA3AF" textSize="13sp" marginRight="6"/>' +
       '        <text id="panelStatusDot" text="●" textColor="#22C55E" textSize="10sp" marginRight="6"/>' +
@@ -2353,47 +2453,52 @@ function createFloatingPanel(deps) {
       '      <horizontal id="tabBar" w="*" h="34" marginLeft="12" marginRight="12" marginTop="6" padding="3" gravity="center_vertical">' +
       '        <text id="tabAi" text="AI 명령" w="0" layout_weight="1" h="28" gravity="center" singleLine="true" ellipsize="end" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="4"/>' +
       '        <text id="tabMacro" text="매크로 (0)" w="0" layout_weight="1" h="28" gravity="center" singleLine="true" ellipsize="end" clickable="true" textColor="#CBD5E1" textSize="11sp" marginRight="4"/>' +
-      '        <text id="tabAnalysis" text="화면 분석" w="0" layout_weight="1" h="28" gravity="center" singleLine="true" ellipsize="end" clickable="true" textColor="#CBD5E1" textSize="11sp"/>' +
+      '        <text id="tabAnalysis" text="로그" w="0" layout_weight="1" h="28" gravity="center" singleLine="true" ellipsize="end" clickable="true" textColor="#CBD5E1" textSize="11sp"/>' +
       "      </horizontal>" +
-      '      <vertical id="tabContentAi" padding="12">' +
-      '        <text id="tvAiGuide" text="AI가 화면을 직접 조작 (토큰 사용 · 완료 시 매크로 저장)" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginBottom="6"/>' +
-      '        <horizontal id="linkedDemoBar" visibility="gone" w="*" h="28" paddingLeft="8" paddingRight="6" marginBottom="6" gravity="center_vertical">' +
-      '          <text id="tvLinkedDemoLabel" text="" w="0" layout_weight="1" textColor="#93C5FD" textSize="10sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
-      '          <text id="btnClearLinkedDemo" text="×" w="22" h="20" gravity="center" singleLine="true" clickable="true" textColor="#CBD5E1" textSize="11sp" textStyle="bold"/>' +
-      "        </horizontal>" +
-      `        <input id="cmdInput" w="*" minHeight="${cmdInputMinHeightDp}" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>` +
-      '        <text id="tvCmdFeedback" visibility="gone" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" text="" textColor="#FDE68A" textSize="10sp"/>' +
-      '        <horizontal id="recentChipsRow" w="*" marginTop="6" gravity="center_vertical"/>' +
-      '        <text id="tvAiMeta" text="모델: gemini-2.5-flash · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
-      '        <horizontal w="*" h="38" marginTop="8" gravity="center_vertical">' +
-      '          <text id="btnClearCmd" text="지우기" w="54" h="38" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
-      '          <text id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
-      '          <text id="btnExitApp" text="종료" w="58" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
-      "        </horizontal>" +
-      '        <text id="btnRecordDemo" text="● 직접 녹화 (조작 기록 · AI 없이도 재생)" w="*" h="34" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
+      '      <vertical id="tabContentAi" w="*" h="0" layout_weight="1">' +
+      '        <scroll id="aiContentScroll" w="*" h="0" layout_weight="1">' +
+      '          <vertical id="aiContentInner" w="*" padding="12">' +
+      '            <text id="tvAiGuide" text="AI가 화면을 직접 조작 (토큰 사용 · 완료 시 매크로 저장)" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginBottom="6"/>' +
+      '            <horizontal id="linkedDemoBar" visibility="gone" w="*" h="28" paddingLeft="8" paddingRight="6" marginBottom="6" gravity="center_vertical">' +
+      '              <text id="tvLinkedDemoLabel" text="" w="0" layout_weight="1" textColor="#93C5FD" textSize="10sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '              <text id="btnClearLinkedDemo" text="×" w="22" h="20" gravity="center" singleLine="true" clickable="true" textColor="#CBD5E1" textSize="11sp" textStyle="bold"/>' +
+      "            </horizontal>" +
+      `            <input id="cmdInput" w="*" minHeight="${cmdInputMinHeightDp}" maxLines="3" gravity="top|left" padding="10" hint="무엇을 자동화할까요? (예: 참여자 잔액 읽고 5만원 균등 정산)" textColor="#F9FAFB" textColorHint="#9CA3AF" textSize="12sp"/>` +
+      '            <text id="tvCmdFeedback" visibility="gone" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" text="" textColor="#FDE68A" textSize="10sp"/>' +
+      '            <horizontal id="recentChipsRow" w="*" marginTop="6" gravity="center_vertical"/>' +
+      '            <text id="tvAiMeta" text="모델: gemini-2.5-flash · 결제 직전 정지 ON" w="*" marginTop="6" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end"/>' +
+      '            <horizontal w="*" h="38" marginTop="8" gravity="center_vertical">' +
+      '              <text id="btnClearCmd" text="지우기" w="54" h="38" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
+      '              <text id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
+      '              <text id="btnExitApp" text="종료" w="58" h="38" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
+      "            </horizontal>" +
+      '            <text id="btnRecordDemo" text="● 직접 녹화 (조작 기록 · AI 없이도 재생)" w="*" h="34" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
+      "          </vertical>" +
+      "        </scroll>" +
       "      </vertical>" +
-      '      <vertical id="tabContentMacro" visibility="gone" padding="12">' +
+      '      <vertical id="tabContentMacro" visibility="gone" w="*" h="0" layout_weight="1" padding="12">' +
       '        <horizontal w="*" marginBottom="6" gravity="center_vertical">' +
       '          <text id="tvMacroGuide" text="저장된 매크로 재생 (토큰 0 · 오류 시에만 AI 복구)" w="0" layout_weight="1" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
       '          <text id="btnRefreshMacros" text="새로고침" h="26" paddingLeft="8" paddingRight="8" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
       "        </horizontal>" +
-      `        <scroll id="macroListScroll" w="*" h="${macroScrollHeightDp}">` +
+      '        <scroll id="macroListScroll" w="*" h="0" layout_weight="1">' +
       '          <vertical id="macroListBox" w="*"/>' +
       "        </scroll>" +
       "      </vertical>" +
-      '      <vertical id="tabContentAnalysis" visibility="gone" padding="12">' +
-      '        <horizontal w="*" h="34" gravity="center_vertical">' +
-      '          <text id="btnScanScreen" text="화면 분석" w="0" layout_weight="5" h="34" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
-      '          <text id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
+      '      <vertical id="tabContentAnalysis" visibility="gone" w="*" h="0" layout_weight="1" padding="12">' +
+      '        <horizontal id="analysisSubBar" w="*" h="34" gravity="center_vertical">' +
+      '          <text id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
+      '          <text id="btnTestSubTab" text="테스트" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
       '          <text id="btnCopyOutput" text="복사" w="0" layout_weight="3" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp"/>' +
       "        </horizontal>" +
-      '        <text id="tvAnalysisMeta" text="화면 분석 버튼을 눌러 UI 요소를 확인하세요" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" textColor="#D1D5DB" textSize="10sp" singleLine="true" ellipsize="end"/>' +
-      `        <scroll id="analysisScroll" w="*" h="${analysisScrollHeightDp}" marginTop="6" padding="8">` +
-      '          <text id="analysisOutput" text="현재 앱에서 AI가 읽을 수 있는 버튼과 텍스트를 분석해 보여줍니다." textColor="#E5E7EB" textSize="10sp"/>' +
+      '        <text id="tvAnalysisMeta" text="최근 실행 기록 (0건)" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" textColor="#D1D5DB" textSize="10sp" singleLine="true" ellipsize="end"/>' +
+      '        <scroll id="analysisScroll" w="*" h="0" layout_weight="1" marginTop="6" padding="8">' +
+      '          <text id="analysisOutput" w="*" text="아직 실행 기록이 없습니다. AI 명령이나 매크로를 실행하면 단계별 로그가 기록됩니다." textColor="#E5E7EB" textSize="10sp"/>' +
       "        </scroll>" +
+      '        <text id="btnScanScreen" text="화면 분석" visibility="gone" w="*" h="36" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "      </vertical>" +
       "    </vertical>" +
-      '    <frame id="exitConfirmOverlay" visibility="gone" w="*" h="*" bg="#B3000000" clickable="true" gravity="center" padding="20">' +
+      '    <frame id="exitConfirmOverlay" visibility="gone" w="*" h="*" bg="#B3000000" clickable="true" gravity="center" padding="10">' +
       '      <vertical id="exitConfirmCard" w="260" layout_gravity="center" padding="16" gravity="center_horizontal">' +
       '        <text id="tvExitConfirmTitle" text="종료하시겠습니까?" textColor="#F9FAFB" textSize="14sp" textStyle="bold" gravity="center"/>' +
       '        <text id="tvExitConfirmSub" text="실행 중인 작업이 있다면 안전하게 중단됩니다." textColor="#9CA3AF" textSize="11sp" gravity="center" marginTop="6"/>' +
@@ -2439,6 +2544,13 @@ function createFloatingPanel(deps) {
 
     const created = floaty.rawWindow(xml);
     floatWin = created;
+    if (created.aiContentScroll && typeof created.aiContentScroll.setFillViewport === "function") {
+      try {
+        created.aiContentScroll.setFillViewport(true);
+      } catch (err) {
+        // Ignore setFillViewport error in mock environments
+      }
+    }
     applyStaticThemeDrawables(created);
     registerOrientationCallbacks();
 
@@ -2459,7 +2571,7 @@ function createFloatingPanel(deps) {
       disableWhenFullscreen: true,
       measureView: created.panelContainer || created.viewPanel,
       fallbackWdp: panelBaseWidthDp,
-      fallbackHdp: 340
+      fallbackHdp: panelWindowHeightDp
     });
 
     attachTouchController(created.runningHeaderRow || created.viewRunning, {
@@ -2611,17 +2723,23 @@ function createFloatingPanel(deps) {
       });
     }
 
-    // Screen Analysis Tab buttons
+    // Log / Test Tab buttons
+    if (created.btnToggleLogs && typeof created.btnToggleLogs.on === "function") {
+      created.btnToggleLogs.on("click", function () {
+        analysisSubView = "log";
+        renderAnalysisView();
+      });
+    }
+    if (created.btnTestSubTab && typeof created.btnTestSubTab.on === "function") {
+      created.btnTestSubTab.on("click", function () {
+        analysisSubView = "analysis";
+        renderAnalysisView();
+      });
+    }
     if (created.btnScanScreen && typeof created.btnScanScreen.on === "function") {
       created.btnScanScreen.on("click", function () {
         analysisSubView = "analysis";
         onDump();
-      });
-    }
-    if (created.btnToggleLogs && typeof created.btnToggleLogs.on === "function") {
-      created.btnToggleLogs.on("click", function () {
-        analysisSubView = analysisSubView === "log" ? "analysis" : "log";
-        renderAnalysisView();
       });
     }
     if (created.btnCopyOutput && typeof created.btnCopyOutput.on === "function") {
@@ -3116,6 +3234,8 @@ function createFloatingPanel(deps) {
         decisionTracking: decisionStartedAt !== null,
         hudWidthDp: hudBaseWidthDp,
         panelWidthDp: panelBaseWidthDp,
+        panelWindowHeightDp: panelWindowHeightDp,
+        compactPanelMode: compactPanelMode,
         runningLogScrollHeightDp: runningLogScrollHeightDp,
         status: lastStatus,
         statusState: lastStatusState,
