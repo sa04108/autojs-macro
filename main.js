@@ -21,6 +21,7 @@ const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
 const DEFAULT_MODEL_OPTIONS = settingsModule.DEFAULT_MODEL_OPTIONS;
 const THINKING_LEVEL_OPTIONS = settingsModule.DEFAULT_THINKING_LEVELS;
 const UPDATE_CHANNEL_OPTIONS = settingsModule.DEFAULT_UPDATE_CHANNELS;
+const SERVICE_START_FALLBACK_BG_COLOR = "#2196F3";
 const SERVICE_STOP_BG_COLOR = "#6B7280";
 const SERVICE_STOP_TEXT_COLOR = "#FFFFFF";
 
@@ -52,99 +53,232 @@ function openAndroidIntent(actionName, withPackageUri) {
   }
 }
 
+function isDarkThemeActive() {
+  try {
+    if (
+      typeof activity !== "undefined" &&
+      activity &&
+      typeof activity.getResources === "function" &&
+      typeof android !== "undefined" &&
+      android.content &&
+      android.content.res &&
+      android.content.res.Configuration
+    ) {
+      const cfg = activity.getResources().getConfiguration();
+      const nightMask = android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+      const nightYes = android.content.res.Configuration.UI_MODE_NIGHT_YES;
+      return (cfg.uiMode & nightMask) === nightYes;
+    }
+  } catch (err) {
+    // Ignore theme detection error
+  }
+  return false;
+}
+
+function getUiPalette(isDark) {
+  if (isDark) {
+    return {
+      pageBg: "#121212",
+      cardBg: "#1E1E1E",
+      title: "#F9FAFB",
+      body: "#E5E7EB",
+      muted: "#D1D5DB",
+      subtle: "#9CA3AF",
+      warnBg: "#3B2F0B",
+      warnText: "#FDE68A",
+      ok: "#4ADE80",
+      err: "#F87171",
+      warnStatus: "#FBBF24"
+    };
+  }
+  return {
+    pageBg: "#F3F4F6",
+    cardBg: "#FFFFFF",
+    title: "#111827",
+    body: "#1F2937",
+    muted: "#4B5563",
+    subtle: "#6B7280",
+    warnBg: "#FEF3C7",
+    warnText: "#92400E",
+    ok: "#15803D",
+    err: "#DC2626",
+    warnStatus: "#B45309"
+  };
+}
+
+function parseColorInt(hex) {
+  if (typeof android !== "undefined" && android.graphics && android.graphics.Color) {
+    return android.graphics.Color.parseColor(hex);
+  }
+  if (typeof colors !== "undefined" && colors && typeof colors.parseColor === "function") {
+    return colors.parseColor(hex);
+  }
+  return null;
+}
+
+function setTextColorSafe(view, hex) {
+  if (!view || typeof view.setTextColor !== "function" || !hex) {
+    return;
+  }
+  try {
+    const colorInt = parseColorInt(hex);
+    if (colorInt !== null) {
+      view.setTextColor(colorInt);
+    }
+  } catch (err) {
+    // Ignore text color error
+  }
+}
+
+function resolveThemeAccentColorInt() {
+  try {
+    if (
+      typeof activity !== "undefined" &&
+      activity &&
+      typeof activity.getTheme === "function" &&
+      typeof android !== "undefined" &&
+      android.util &&
+      android.util.TypedValue
+    ) {
+      const themeObj = activity.getTheme();
+      const tv = new android.util.TypedValue();
+      const attrIds = [];
+      if (typeof activity.getResources === "function") {
+        const res = activity.getResources();
+        const pkgName = typeof activity.getPackageName === "function" ? activity.getPackageName() : "";
+        const appAccentId = res && pkgName ? res.getIdentifier("colorAccent", "attr", pkgName) : 0;
+        if (appAccentId) {
+          attrIds.push(appAccentId);
+        }
+      }
+      if (android.R && android.R.attr) {
+        if (android.R.attr.colorAccent) {
+          attrIds.push(android.R.attr.colorAccent);
+        }
+        if (android.R.attr.colorPrimary) {
+          attrIds.push(android.R.attr.colorPrimary);
+        }
+      }
+      const TYPE_FIRST_COLOR_INT = android.util.TypedValue.TYPE_FIRST_COLOR_INT;
+      const TYPE_LAST_COLOR_INT = android.util.TypedValue.TYPE_LAST_COLOR_INT;
+      for (let i = 0; i < attrIds.length; i += 1) {
+        if (themeObj.resolveAttribute(attrIds[i], tv, true)) {
+          if (tv.resourceId) {
+            if (typeof activity.getColor === "function") {
+              return activity.getColor(tv.resourceId);
+            }
+            if (typeof activity.getResources === "function") {
+              return activity.getResources().getColor(tv.resourceId);
+            }
+          }
+          if (tv.type >= TYPE_FIRST_COLOR_INT && tv.type <= TYPE_LAST_COLOR_INT) {
+            return tv.data;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    // Fall back to default blue accent
+  }
+  return parseColorInt(SERVICE_START_FALLBACK_BG_COLOR);
+}
+
 function renderMainUi() {
   if (typeof ui === "undefined" || !ui || typeof ui.layout !== "function") {
     return;
   }
 
+  const theme = getUiPalette(isDarkThemeActive());
+
   ui.layout(
-    '<scroll>' +
+    `<scroll bg="${theme.pageBg}">` +
       '  <vertical padding="16">' +
-      '    <text text="autojs-macro 설정" textSize="22sp" textStyle="bold" textColor="#111827" marginBottom="4"/>' +
-      '    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 · 플로팅 서비스" textSize="12sp" textColor="#6B7280" marginBottom="16"/>' +
+      `    <text text="autojs-macro 설정" textSize="22sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
+      `    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 · 플로팅 서비스" textSize="12sp" textColor="${theme.subtle}" marginBottom="16"/>` +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      '        <text text="1. 필수 권한 체크" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
+      `        <text text="1. 필수 권한 체크" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
       '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      '          <text id="tvAccessStatus" text="접근성 서비스: 확인 중..." layout_weight="1" textSize="13sp"/>' +
+      `          <text id="tvAccessStatus" text="접근성 서비스: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
       '          <button id="btnAccessSettings" text="설정 열기" style="Widget.AppCompat.Button.Colored"/>' +
       "        </horizontal>" +
-      '        <text text="※ Android 13+ 안내: 접근성이 차단된 경우 [설정 &gt; 앱 &gt; AutoJs6 &gt; 우측 상단 ⋮ &gt; 제한된 설정 허용]을 먼저 활성화한 뒤 접근성을 켜세요." textSize="11sp" textColor="#B45309" bg="#FEF3C7" padding="8" marginBottom="8"/>' +
+      `        <text text="※ Android 13+ 안내: 접근성이 차단된 경우 [설정 &gt; 앱 &gt; AutoJs6 &gt; 우측 상단 ⋮ &gt; 제한된 설정 허용]을 먼저 활성화한 뒤 접근성을 켜세요." textSize="11sp" textColor="${theme.warnText}" bg="${theme.warnBg}" padding="8" marginBottom="8"/>` +
       '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      '          <text id="tvOverlayStatus" text="다른 앱 위에 표시: 확인 중..." layout_weight="1" textSize="13sp"/>' +
-      '          <button id="btnOverlaySettings" text="권한 허용"/>' +
+      `          <text id="tvOverlayStatus" text="다른 앱 위에 표시: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
+      '          <button id="btnOverlaySettings" text="권한 허용" style="Widget.AppCompat.Button.Colored"/>' +
       "        </horizontal>" +
       '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      '          <text id="tvBatteryStatus" text="배터리 최적화 제외: 확인 중..." layout_weight="1" textSize="13sp"/>' +
+      `          <text id="tvBatteryStatus" text="배터리 최적화 제외: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
       '          <button id="btnBatterySettings" text="제외 설정"/>' +
       "        </horizontal>" +
-      '        <button id="btnRefreshPerm" text="권한 상태 새로고침" marginTop="4"/>' +
+      '        <button id="btnRefreshPerm" w="*" text="권한 상태 새로고침" marginTop="4"/>' +
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      '        <text text="2. Gemini API 키 (로컬 보안 저장소)" textSize="16sp" textStyle="bold" marginBottom="4"/>' +
-      '        <text id="tvApiKeyStatus" text="저장 상태: 확인 중..." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
-      '        <input id="etApiKey" hint="Gemini API 키 입력 (autojs_macro_secrets에만 저장)" inputType="textPassword" singleLine="true"/>' +
+      `        <text text="2. Gemini API 키 (로컬 보안 저장소)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
+      `        <text id="tvApiKeyStatus" text="저장 상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
+      `        <input id="etApiKey" w="*" hint="Gemini API 키 입력" textColor="${theme.body}" textColorHint="${theme.subtle}" inputType="textPassword" singleLine="true"/>` +
       '        <horizontal marginTop="6">' +
-      '          <button id="btnSaveApiKey" text="API 키 저장" layout_weight="1" marginRight="6" style="Widget.AppCompat.Button.Colored"/>' +
-      '          <button id="btnClearApiKey" text="키 삭제" layout_weight="1"/>' +
+      '          <button id="btnSaveApiKey" text="API 키 저장" w="0" layout_weight="1" marginRight="6" style="Widget.AppCompat.Button.Colored"/>' +
+      '          <button id="btnClearApiKey" text="키 삭제" w="0" layout_weight="1"/>' +
       "        </horizontal>" +
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      '        <text text="3. 실행 및 안전 설정" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
+      `        <text text="3. 실행 및 안전 설정" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
       '        <horizontal gravity="center_vertical" marginBottom="4">' +
-      '          <text text="기본 탐색 모델" layout_weight="1" textSize="13sp"/>' +
+      `          <text text="기본 탐색 모델" w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
       '          <button id="btnFetchModels" text="최신 모델 불러오기" textSize="11sp"/>' +
       "        </horizontal>" +
-      '        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Gemini 4)" textSize="11sp" textColor="#4B5563" marginBottom="4"/>' +
-      '        <spinner id="spModel" entries="gemini-4-hydrogen|gemini-4-neon|gemini-4-carbon|gemini-4-argon" marginBottom="8"/>' +
-      '        <text text="thinkingLevel (Gemini 3/4 전용)" textSize="13sp" marginBottom="4"/>' +
-      '        <spinner id="spThinkingLevel" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
-      '        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" marginBottom="4"/>' +
-      '        <input id="etThinkingBudget" inputType="number" singleLine="true" marginBottom="8"/>' +
-      '        <Switch id="swPiiMasking" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" marginBottom="6"/>' +
-      '        <Switch id="swStopBeforePay" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" marginBottom="8"/>' +
-      '        <button id="btnSaveConfig" text="설정 저장" style="Widget.AppCompat.Button.Colored"/>' +
+      `        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Gemini 4)" textSize="11sp" textColor="${theme.muted}" marginBottom="4"/>` +
+      '        <spinner id="spModel" w="*" entries="gemini-4-hydrogen|gemini-4-neon|gemini-4-carbon|gemini-4-argon" marginBottom="8"/>' +
+      `        <text text="thinkingLevel (Gemini 3/4 전용)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
+      '        <spinner id="spThinkingLevel" w="*" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
+      `        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
+      `        <input id="etThinkingBudget" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
+      `        <Switch id="swPiiMasking" w="*" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" textColor="${theme.body}" marginBottom="6"/>` +
+      `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="8"/>` +
+      '        <button id="btnSaveConfig" w="*" text="설정 저장" style="Widget.AppCompat.Button.Colored"/>' +
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      '        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
-      '        <button id="btnToggleService" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
-      '        <button id="btnRequestDump" text="현재 화면 분석 덤프"/>' +
+      `        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
+      `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="8"/>` +
+      '        <button id="btnToggleService" w="*" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
+      '        <button id="btnRequestDump" w="*" text="현재 화면 분석 덤프"/>' +
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      '        <text text="5. 저장된 매크로 (고속 재생)" textSize="16sp" textStyle="bold" marginBottom="6"/>' +
-      '        <text id="tvMacroSummary" text="저장된 매크로가 없습니다." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
-      '        <spinner id="spSavedMacros" marginBottom="8"/>' +
+      `        <text text="5. 저장된 매크로 (고속 재생)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
+      `        <text id="tvMacroSummary" text="저장된 매크로가 없습니다." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
+      '        <spinner id="spSavedMacros" w="*" marginBottom="8"/>' +
       '        <horizontal>' +
-      '          <button id="btnRunMacro" text="실행" layout_weight="1" marginRight="4" style="Widget.AppCompat.Button.Colored"/>' +
-      '          <button id="btnDeleteMacro" text="삭제" layout_weight="1" marginRight="4"/>' +
-      '          <button id="btnRefreshMacros" text="새로고침" layout_weight="1"/>' +
+      '          <button id="btnRunMacro" text="실행" w="0" layout_weight="1" marginRight="4" style="Widget.AppCompat.Button.Colored"/>' +
+      '          <button id="btnDeleteMacro" text="삭제" w="0" layout_weight="1" marginRight="4"/>' +
+      '          <button id="btnRefreshMacros" text="새로고침" w="0" layout_weight="1"/>' +
       "        </horizontal>" +
       "      </vertical>" +
       "    </card>" +
       "" +
-      '    <card cardCornerRadius="8" cardElevation="2" marginBottom="16">' +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="16">` +
       '      <vertical padding="12">' +
-      '        <text text="6. 앱 업데이트 (GitHub Release)" textSize="16sp" textStyle="bold" marginBottom="6"/>' +
-      '        <text id="tvUpdateVersion" text="현재 버전: 확인 중..." textSize="12sp" textColor="#4B5563" marginBottom="6"/>' +
-      '        <text text="업데이트 채널" textSize="13sp" marginBottom="4"/>' +
-      '        <spinner id="spUpdateChannel" entries="production (정식 릴리즈)|development (devel 최신)" marginBottom="6"/>' +
-      '        <text id="tvUpdateStatus" text="상태: 대기 중" textSize="12sp" textColor="#374151" marginBottom="8"/>' +
+      `        <text text="6. 앱 업데이트 (GitHub Release)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
+      `        <text id="tvUpdateVersion" text="현재 버전: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
+      `        <text text="업데이트 채널" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
+      '        <spinner id="spUpdateChannel" w="*" entries="production (정식 릴리즈)|development (devel 최신)" marginBottom="6"/>' +
+      `        <text id="tvUpdateStatus" text="상태: 대기 중" textSize="12sp" textColor="${theme.muted}" marginBottom="8"/>` +
       '        <horizontal>' +
-      '          <button id="btnUpdateApp" text="업데이트 확인 및 적용" layout_weight="2" marginRight="6" style="Widget.AppCompat.Button.Colored"/>' +
-      '          <button id="btnRollbackUpdate" text="이전 버전 롤백" layout_weight="1"/>' +
+      '          <button id="btnUpdateApp" text="업데이트 확인 및 적용" w="0" layout_weight="3" marginRight="6" textSize="12sp" maxLines="1" style="Widget.AppCompat.Button.Colored"/>' +
+      '          <button id="btnRollbackUpdate" text="이전 버전 롤백" w="0" layout_weight="2" textSize="12sp" maxLines="1"/>' +
       "        </horizontal>" +
       "      </vertical>" +
       "    </card>" +
@@ -153,6 +287,7 @@ function renderMainUi() {
   );
 
   let isServiceRunning = false;
+  let hasCustomServiceBtnTint = false;
   let serviceStateCheckTimer = null;
   let defaultServiceBtnTint = null;
   let defaultServiceBtnTextColors = null;
@@ -171,46 +306,62 @@ function renderMainUi() {
   function updateServiceToggleButton(running) {
     isServiceRunning = Boolean(running);
     ui.btnToggleService.setText(isServiceRunning ? "서비스 중지" : "플로팅 서비스 시작");
+    if (ui.tvServiceStatus) {
+      ui.tvServiceStatus.setText(isServiceRunning ? "상태: 실행 중" : "상태: 중지됨");
+      setTextColorSafe(ui.tvServiceStatus, isServiceRunning ? theme.ok : theme.muted);
+    }
+
+    if (!isServiceRunning && !hasCustomServiceBtnTint) {
+      return;
+    }
 
     try {
       if (isServiceRunning) {
+        hasCustomServiceBtnTint = true;
         if (
           typeof android !== "undefined" &&
           android.content &&
           android.content.res &&
           android.content.res.ColorStateList &&
-          android.graphics &&
-          android.graphics.Color &&
           typeof ui.btnToggleService.setBackgroundTintList === "function"
         ) {
-          ui.btnToggleService.setBackgroundTintList(
-            android.content.res.ColorStateList.valueOf(
-              android.graphics.Color.parseColor(SERVICE_STOP_BG_COLOR)
-            )
-          );
+          const stopBgInt = parseColorInt(SERVICE_STOP_BG_COLOR);
+          if (stopBgInt !== null) {
+            ui.btnToggleService.setBackgroundTintList(
+              android.content.res.ColorStateList.valueOf(stopBgInt)
+            );
+          }
         } else if (typeof ui.btnToggleService.attr === "function") {
           ui.btnToggleService.attr("backgroundTint", SERVICE_STOP_BG_COLOR);
         }
-        if (
-          typeof android !== "undefined" &&
-          android.graphics &&
-          android.graphics.Color &&
-          typeof ui.btnToggleService.setTextColor === "function"
-        ) {
-          ui.btnToggleService.setTextColor(
-            android.graphics.Color.parseColor(SERVICE_STOP_TEXT_COLOR)
-          );
-        }
+        setTextColorSafe(ui.btnToggleService, SERVICE_STOP_TEXT_COLOR);
       } else {
         if (typeof ui.btnToggleService.setBackgroundTintList === "function") {
-          ui.btnToggleService.setBackgroundTintList(defaultServiceBtnTint);
+          if (defaultServiceBtnTint !== null) {
+            ui.btnToggleService.setBackgroundTintList(defaultServiceBtnTint);
+          } else if (
+            typeof android !== "undefined" &&
+            android.content &&
+            android.content.res &&
+            android.content.res.ColorStateList
+          ) {
+            const accentInt = resolveThemeAccentColorInt();
+            if (accentInt !== null) {
+              ui.btnToggleService.setBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(accentInt)
+              );
+            }
+          }
         }
         if (
           defaultServiceBtnTextColors &&
           typeof ui.btnToggleService.setTextColor === "function"
         ) {
           ui.btnToggleService.setTextColor(defaultServiceBtnTextColors);
+        } else {
+          setTextColorSafe(ui.btnToggleService, SERVICE_STOP_TEXT_COLOR);
         }
+        hasCustomServiceBtnTint = false;
       }
     } catch (err) {
       // Keep button text updated even if tint customization fails on a device skin
@@ -250,6 +401,10 @@ function renderMainUi() {
     ui.tvAccessStatus.setText("접근성 서비스: " + (hasAccess ? "활성화됨" : "미허용 (필수)"));
     ui.tvOverlayStatus.setText("다른 앱 위에 표시: " + (hasOverlay ? "허용됨" : "미허용 (필수)"));
     ui.tvBatteryStatus.setText("배터리 최적화 제외: " + (hasBattery ? "설정됨" : "권장 (미설정)"));
+
+    setTextColorSafe(ui.tvAccessStatus, hasAccess ? theme.ok : theme.err);
+    setTextColorSafe(ui.tvOverlayStatus, hasOverlay ? theme.ok : theme.err);
+    setTextColorSafe(ui.tvBatteryStatus, hasBattery ? theme.ok : theme.warnStatus);
   }
 
   function refreshApiKeyStatus() {
@@ -259,6 +414,7 @@ function renderMainUi() {
         ? "저장 상태: 저장됨 (autojs_macro_secrets)"
         : "저장 상태: 미설정"
     );
+    setTextColorSafe(ui.tvApiKeyStatus, saved ? theme.ok : theme.warnStatus);
   }
 
   let currentModelOptions = DEFAULT_MODEL_OPTIONS.slice();
@@ -273,9 +429,10 @@ function renderMainUi() {
     if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
       const modelAdapter = new android.widget.ArrayAdapter(
         activity,
-        android.R.layout.simple_spinner_dropdown_item,
+        android.R.layout.simple_spinner_item,
         currentModelOptions
       );
+      modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
       ui.spModel.setAdapter(modelAdapter);
     }
 
@@ -483,6 +640,11 @@ function renderMainUi() {
   });
 
   ui.btnRequestDump.on("click", function () {
+    if (!floatingServiceModule.isFloatingServiceRunning(adapter)) {
+      adapter.toast("먼저 플로팅 서비스를 시작해 주세요.");
+      refreshServiceState();
+      return;
+    }
     adapter.broadcastEmit(BROADCAST_EVENTS.DUMP_SCREEN, { source: "main_ui" });
     adapter.toast("현재 화면 분석 덤프를 요청했습니다.");
   });
@@ -496,9 +658,10 @@ function renderMainUi() {
       if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
         const emptyAdapter = new android.widget.ArrayAdapter(
           activity,
-          android.R.layout.simple_spinner_dropdown_item,
+          android.R.layout.simple_spinner_item,
           ["(저장된 매크로 없음)"]
         );
+        emptyAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         ui.spSavedMacros.setAdapter(emptyAdapter);
       }
       return;
@@ -513,9 +676,10 @@ function renderMainUi() {
     if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
       const listAdapter = new android.widget.ArrayAdapter(
         activity,
-        android.R.layout.simple_spinner_dropdown_item,
+        android.R.layout.simple_spinner_item,
         labels
       );
+      listAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
       ui.spSavedMacros.setAdapter(listAdapter);
     }
   }
@@ -529,6 +693,11 @@ function renderMainUi() {
   }
 
   ui.btnRunMacro.on("click", function () {
+    if (!floatingServiceModule.isFloatingServiceRunning(adapter)) {
+      adapter.toast("먼저 플로팅 서비스를 시작해 주세요.");
+      refreshServiceState();
+      return;
+    }
     const selected = getSelectedMacro();
     if (!selected) {
       adapter.toast("실행할 저장된 매크로가 없습니다.");

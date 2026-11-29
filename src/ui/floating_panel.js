@@ -125,6 +125,58 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function attachDragListener(targetView, win) {
+    if (!targetView || typeof targetView.setOnTouchListener !== "function" || !win) {
+      return;
+    }
+    let startX = 0;
+    let startY = 0;
+    let winX = 0;
+    let winY = 0;
+
+    targetView.setOnTouchListener(function (view, event) {
+      if (!event || typeof event.getAction !== "function") {
+        return false;
+      }
+      const action = event.getAction();
+      const ACTION_DOWN = typeof event.ACTION_DOWN === "number" ? event.ACTION_DOWN : 0;
+      const ACTION_UP = typeof event.ACTION_UP === "number" ? event.ACTION_UP : 1;
+      const ACTION_MOVE = typeof event.ACTION_MOVE === "number" ? event.ACTION_MOVE : 2;
+      const ACTION_CANCEL = typeof event.ACTION_CANCEL === "number" ? event.ACTION_CANCEL : 3;
+
+      if (action === ACTION_DOWN) {
+        startX = Number(event.getRawX()) || 0;
+        startY = Number(event.getRawY()) || 0;
+        winX = typeof win.getX === "function" ? Number(win.getX()) || 0 : 0;
+        winY = typeof win.getY === "function" ? Number(win.getY()) || 0 : 0;
+        return true;
+      }
+
+      if (action === ACTION_MOVE) {
+        const dx = (Number(event.getRawX()) || 0) - startX;
+        const dy = (Number(event.getRawY()) || 0) - startY;
+        const metrics =
+          adapter && typeof adapter.getScreenMetrics === "function"
+            ? adapter.getScreenMetrics()
+            : { width: 1080, height: 2400 };
+        const maxX = Math.max(0, (Number(metrics.width) || 1080) - 80);
+        const maxY = Math.max(0, (Number(metrics.height) || 2400) - 80);
+        const nextX = Math.max(0, Math.min(maxX, Math.round(winX + dx)));
+        const nextY = Math.max(0, Math.min(maxY, Math.round(winY + dy)));
+        if (typeof win.setPosition === "function") {
+          win.setPosition(nextX, nextY);
+        }
+        return true;
+      }
+
+      if (action === ACTION_UP || action === ACTION_CANCEL) {
+        return true;
+      }
+
+      return false;
+    });
+  }
+
   function buildNativeWindow() {
     if (typeof floaty === "undefined" || !floaty || typeof floaty.rawWindow !== "function") {
       return null;
@@ -134,18 +186,19 @@ function createFloatingPanel(deps) {
       '<frame id="rootBox" bg="#E61E242B" padding="6">' +
       '  <vertical w="auto" h="auto">' +
       '    <horizontal id="miniBar" gravity="center_vertical">' +
+      '      <text id="dragHandle" text="⋮⋮" textColor="#9CA3AF" textSize="12sp" paddingLeft="2" paddingRight="4"/>' +
       '      <text id="statusDot" text="●" textColor="#4CAF50" textSize="12sp" marginRight="4"/>' +
-      '      <text id="statusText" text="대기 중" textColor="#FFFFFF" textSize="12sp" maxLines="1" marginRight="6"/>' +
-      '      <button id="btnExpand" text="열기" textSize="11sp" style="Widget.AppCompat.Button.Small" marginRight="4"/>' +
-      '      <button id="btnQuickDump" text="덤프" textSize="11sp" style="Widget.AppCompat.Button.Small" marginRight="4"/>' +
-      '      <button id="btnStopMini" text="■ 정지" textColor="#FFFFFF" bg="#D32F2F" textSize="11sp" padding="4 2 4 2"/>' +
+      '      <text id="statusText" text="대기 중" textColor="#FFFFFF" textSize="12sp" maxWidth="110dp" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '      <button id="btnExpand" text="열기" h="30" minWidth="0" minHeight="0" paddingLeft="8" paddingRight="8" paddingTop="0" paddingBottom="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#374151" marginRight="4"/>' +
+      '      <button id="btnQuickDump" text="덤프" h="30" minWidth="0" minHeight="0" paddingLeft="8" paddingRight="8" paddingTop="0" paddingBottom="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#374151" marginRight="4"/>' +
+      '      <button id="btnStopMini" text="■ 정지" h="30" minWidth="0" minHeight="0" paddingLeft="8" paddingRight="8" paddingTop="0" paddingBottom="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#DC2626"/>' +
       "    </horizontal>" +
       '    <vertical id="expandedBox" visibility="gone" w="280" marginTop="6">' +
-      '      <input id="cmdInput" hint="자연어 명령 입력 (Phase 3 연동)" textColor="#FFFFFF" textColorHint="#AAAAAA" textSize="12sp"/>' +
+      '      <input id="cmdInput" hint="자연어 명령을 입력하세요" textColor="#FFFFFF" textColorHint="#9CA3AF" bg="#111827" padding="8" textSize="12sp" singleLine="true"/>' +
       '      <horizontal marginTop="4">' +
-      '        <button id="btnRunCmd" text="실행" textSize="11sp" layout_weight="1" marginRight="4"/>' +
-      '        <button id="btnDumpDetail" text="현재 화면 분석 덤프 보기" textSize="11sp" layout_weight="2" marginRight="4"/>' +
-      '        <button id="btnMinimize" text="축소" textSize="11sp" layout_weight="1"/>' +
+      '        <button id="btnRunCmd" text="실행" w="0" layout_weight="1" h="34" minWidth="0" minHeight="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#2563EB" marginRight="4"/>' +
+      '        <button id="btnDumpDetail" text="화면 덤프" w="0" layout_weight="1" h="34" minWidth="0" minHeight="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#374151" marginRight="4"/>' +
+      '        <button id="btnMinimize" text="축소" w="0" layout_weight="1" h="34" minWidth="0" minHeight="0" gravity="center" textSize="11sp" textColor="#FFFFFF" bg="#4B5563"/>' +
       "      </horizontal>" +
       '      <scroll h="180" marginTop="4" bg="#CC11161C" padding="6">' +
       '        <text id="dumpOutput" text="덤프 버튼을 눌러 현재 화면 UI 트리를 분석하세요." textColor="#E0E0E0" textSize="10sp"/>' +
@@ -156,6 +209,9 @@ function createFloatingPanel(deps) {
 
     const created = floaty.rawWindow(xml);
     created.setPosition(24, 180);
+
+    attachDragListener(created.dragHandle, created);
+    attachDragListener(created.statusText, created);
 
     created.btnStopMini.on("click", function () {
       onStop();
@@ -258,6 +314,8 @@ function createFloatingPanel(deps) {
         }
         if (typeof colors !== "undefined" && colors && typeof colors.parseColor === "function") {
           floatWin.statusDot.setTextColor(colors.parseColor(colorHex));
+        } else if (typeof android !== "undefined" && android.graphics && android.graphics.Color) {
+          floatWin.statusDot.setTextColor(android.graphics.Color.parseColor(colorHex));
         }
       } catch (err) {
         // Ignore status UI update error
