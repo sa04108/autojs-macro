@@ -73,7 +73,7 @@ test("buildGenerateContentRequest authenticates strictly via x-goog-api-key head
   assert.deepEqual(req4Level.body.generationConfig.thinkingConfig, { thinkingLevel: "low" });
 });
 
-test("buildListModelsRequest & parseListModelsResponse filter generateContent Gemini models, strip models/ prefix, and prioritize Gemini 4", () => {
+test("buildListModelsRequest & parseListModelsResponse filter generateContent Gemini models, strip models/ prefix, and prioritize fallback presets", () => {
   const req = buildListModelsRequest({
     apiKey: "AIzaSyDummyHeaderOnlyKey1234567890",
     pageSize: 50
@@ -86,26 +86,26 @@ test("buildListModelsRequest & parseListModelsResponse filter generateContent Ge
     JSON.stringify({
       models: [
         { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+        { name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-2.0-flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3-flash-preview", supportedGenerationMethods: ["generateContent"] },
         { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
-        { name: "models/gemini-4-argon", supportedGenerationMethods: ["generateContent"] },
-        { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] },
-        { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"] },
-        { name: "models/gemini-4-carbon", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
         { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }
       ]
     })
   );
 
   assert.deepEqual(parsed.models, [
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-argon",
-    "gemini-2.5-flash"
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash"
   ]);
 });
 
-test("createGeminiClient.listModels paginates API results and falls back to Gemini 4 presets on failure", () => {
+test("createGeminiClient.listModels paginates API results and falls back to Flash-first presets on failure", () => {
   let pageCalls = 0;
   const client = createGeminiClient({
     adapter: createAutoJsAdapter({ sleep: () => {} }),
@@ -118,7 +118,7 @@ test("createGeminiClient.listModels paginates API results and falls back to Gemi
           status: 200,
           body: JSON.stringify({
             models: [
-              { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"] }
+              { name: "models/gemini-2.5-flash-lite", supportedGenerationMethods: ["generateContent"] }
             ],
             nextPageToken: "page2"
           })
@@ -129,7 +129,7 @@ test("createGeminiClient.listModels paginates API results and falls back to Gemi
         status: 200,
         body: JSON.stringify({
           models: [
-            { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] }
+            { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] }
           ]
         })
       };
@@ -139,9 +139,9 @@ test("createGeminiClient.listModels paginates API results and falls back to Gemi
   const okRes = client.listModels();
   assert.equal(okRes.ok, true);
   assert.equal(okRes.source, "api");
-  assert.deepEqual(okRes.models, ["gemini-4-hydrogen", "gemini-4-neon"]);
+  assert.deepEqual(okRes.models, ["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
 
-  // On network/API failure, fallbackOnError returns Gemini 4 presets
+  // On network/API failure, fallbackOnError returns Flash-first presets
   const failingClient = createGeminiClient({
     adapter: createAutoJsAdapter({ sleep: () => {} }),
     apiKey: "AIzaSyDummyTestKey1234567890abcd",
@@ -153,10 +153,10 @@ test("createGeminiClient.listModels paginates API results and falls back to Gemi
   assert.equal(fbRes.source, "fallback");
   assert.deepEqual(fbRes.models, FALLBACK_MODELS);
   assert.deepEqual(FALLBACK_MODELS, [
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-argon"
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro"
   ]);
 });
 

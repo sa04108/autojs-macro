@@ -650,7 +650,7 @@ test("floating_panel running log drawer: button alignment left of Stop, toggle/s
       phase: "think",
       step: 1,
       maxSteps: 5,
-      model: "gemini-4-hydrogen"
+      model: "gemini-2.5-flash"
     });
     assert.equal(panel.getState().mode, "running");
     assert.equal(panel.getState().runningLogExpanded, false);

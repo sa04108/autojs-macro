@@ -90,15 +90,15 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   // Even if someone mistakenly passes apiKey into updateConfig, it must be ignored
   const updated = store.updateConfig({
     apiKey: "AIzaSyShouldNeverBeInConfig1234567890",
-    model: "gemini-4-neon",
-    availableModels: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"],
+    model: "gemini-2.5-flash-lite",
+    availableModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-pro"],
     thinkingLevel: "low",
     thinkingBudget: 1024,
     piiMaskingEnabled: false,
     stopBeforePay: true
   });
 
-  assert.equal(updated.model, "gemini-4-neon");
+  assert.equal(updated.model, "gemini-2.5-flash-lite");
   assert.equal(updated.thinkingLevel, "low");
   assert.equal(updated.thinkingBudget, 1024);
   assert.equal(updated.piiMaskingEnabled, false);
@@ -139,13 +139,14 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
 
   const reset = store.resetConfig();
   assert.equal(reset.updateChannel, "production");
-  assert.equal(reset.model, "gemini-4-hydrogen");
+  assert.equal(reset.model, "gemini-2.5-flash");
+  assert.equal(reset.thinkingLevel, "low");
   assert.equal(reset.model, DEFAULT_CONFIG.model);
   assert.deepEqual(reset.availableModels, [
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-argon"
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro"
   ]);
   assert.equal(reset.piiMaskingEnabled, true);
 
@@ -155,13 +156,13 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
 
 test("settings store preserves model & arrays when Rhino/Java wrapper types or JSON strings are returned", () => {
   const javaBackedData = {
-    model: { toString: () => "gemini-4-neon" },
+    model: { toString: () => "gemini-2.5-flash-lite" },
     thinkingLevel: { toString: () => "HIGH" },
     updateChannel: { toString: () => "DEVELOPMENT" },
     floatingDockEdge: { toString: () => "RIGHT" },
     availableModels: {
       size: () => 2,
-      get: (idx) => ({ toString: () => (idx === 0 ? "gemini-4-neon" : "gemini-2.5-pro") })
+      get: (idx) => ({ toString: () => (idx === 0 ? "gemini-2.5-flash-lite" : "gemini-2.5-pro") })
     },
     recentPrompts: JSON.stringify(["최근 명령 1", "최근 명령 2"])
   };
@@ -184,12 +185,57 @@ test("settings store preserves model & arrays when Rhino/Java wrapper types or J
   const store = createSettingsStore(adapter);
   const cfg = store.getConfig();
 
-  assert.equal(cfg.model, "gemini-4-neon");
+  assert.equal(cfg.model, "gemini-2.5-flash-lite");
   assert.equal(cfg.thinkingLevel, "high");
   assert.equal(cfg.updateChannel, "development");
   assert.equal(cfg.floatingDockEdge, "right");
-  assert.deepEqual(cfg.availableModels, ["gemini-4-neon", "gemini-2.5-pro"]);
+  assert.deepEqual(cfg.availableModels, ["gemini-2.5-flash-lite", "gemini-2.5-pro"]);
   assert.deepEqual(cfg.recentPrompts, ["최근 명령 1", "최근 명령 2"]);
+});
+
+test("settings store migrates legacy Gemini 4 preset list to Flash-first defaults while preserving custom/API lists", () => {
+  const legacyData = {
+    model: "gemini-4-hydrogen",
+    availableModels: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"]
+  };
+  const legacyAdapter = createAutoJsAdapter({
+    createStorage: () => ({
+      get: (k, def) => (Object.prototype.hasOwnProperty.call(legacyData, k) ? legacyData[k] : def),
+      put: (k, v) => {
+        legacyData[k] = v;
+      },
+      remove: (k) => {
+        delete legacyData[k];
+      },
+      contains: (k) => Object.prototype.hasOwnProperty.call(legacyData, k),
+      clear: () => {}
+    })
+  });
+  const legacyCfg = createSettingsStore(legacyAdapter).getConfig();
+  assert.equal(legacyCfg.model, "gemini-2.5-flash");
+  assert.deepEqual(legacyCfg.availableModels, [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro"
+  ]);
+
+  const customData = {
+    model: "gemini-3-flash-preview",
+    availableModels: ["gemini-3-flash-preview", "gemini-2.5-pro"]
+  };
+  const customAdapter = createAutoJsAdapter({
+    createStorage: () => ({
+      get: (k, def) => (Object.prototype.hasOwnProperty.call(customData, k) ? customData[k] : def),
+      put: () => {},
+      remove: () => {},
+      contains: (k) => Object.prototype.hasOwnProperty.call(customData, k),
+      clear: () => {}
+    })
+  });
+  const customCfg = createSettingsStore(customAdapter).getConfig();
+  assert.equal(customCfg.model, "gemini-3-flash-preview");
+  assert.deepEqual(customCfg.availableModels, ["gemini-3-flash-preview", "gemini-2.5-pro"]);
 });
 
 test("maskSensitiveText and sanitizeLogData redact API keys, headers, Bearer tokens, and PII", () => {

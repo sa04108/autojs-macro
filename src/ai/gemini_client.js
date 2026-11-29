@@ -12,10 +12,10 @@
 const GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
 const FALLBACK_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-4-neon",
-  "gemini-4-carbon",
-  "gemini-4-argon"
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-pro"
 ];
 
 const VALID_THINKING_LEVELS = ["low", "medium", "high", "xhigh"];

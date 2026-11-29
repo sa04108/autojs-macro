@@ -175,7 +175,7 @@ test("formatRunningLogEntry and formatProgressTicker handle AI decision and retr
     phase: "think_status",
     step: 1,
     maxSteps: 10,
-    apiEvent: { type: "request_retry", model: "gemini-4-hydrogen", attempt: 1, maxAttempts: 4, code: "HTTP_429", delayMs: 2000 }
+    apiEvent: { type: "request_retry", model: "gemini-2.5-flash", attempt: 1, maxAttempts: 4, code: "HTTP_429", delayMs: 2000 }
   };
   const retryLine = formatRunningLogEntry(retryEvt, ts);
   assert.ok(retryLine.includes("API 재시도 대기 2.0초"));

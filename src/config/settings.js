@@ -23,6 +23,13 @@ const DEFAULT_BLOCKED_PACKAGES = [
 ];
 
 const DEFAULT_MODEL_OPTIONS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-2.5-pro"
+];
+
+const LEGACY_PRESET_MODELS = [
   "gemini-4-hydrogen",
   "gemini-4-neon",
   "gemini-4-carbon",
@@ -35,10 +42,10 @@ const DEFAULT_DOCK_EDGES = ["left", "right"];
 const MAX_RECENT_PROMPTS = 5;
 
 const DEFAULT_CONFIG = {
-  model: "gemini-4-hydrogen",
-  compileModel: "gemini-4-neon",
+  model: "gemini-2.5-flash",
+  compileModel: "gemini-2.5-flash",
   availableModels: DEFAULT_MODEL_OPTIONS.slice(),
-  thinkingLevel: "",
+  thinkingLevel: "low",
   thinkingBudget: 0,
   updateChannel: "production",
   floatingDockEdge: "left",
@@ -191,9 +198,22 @@ function createSettingsStore(adapter) {
     return getApiKey().length > 0;
   }
 
-  function getConfig() {
+function isLegacyPresetList(list) {
+  if (!Array.isArray(list) || list.length !== LEGACY_PRESET_MODELS.length) {
+    return false;
+  }
+  for (let i = 0; i < LEGACY_PRESET_MODELS.length; i += 1) {
+    if (list[i] !== LEGACY_PRESET_MODELS[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getConfig() {
     const config = buildDefaultConfig();
     const keys = Object.keys(config);
+    let migratedFromLegacyPreset = false;
 
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
@@ -202,7 +222,12 @@ function createSettingsStore(adapter) {
         if (Array.isArray(config[key])) {
           const sanitized = sanitizeStringList(storedValue);
           if (key === "availableModels") {
-            config[key] = sanitized.length === 0 ? DEFAULT_MODEL_OPTIONS.slice() : sanitized;
+            if (sanitized.length === 0 || isLegacyPresetList(sanitized)) {
+              config[key] = DEFAULT_MODEL_OPTIONS.slice();
+              migratedFromLegacyPreset = isLegacyPresetList(sanitized);
+            } else {
+              config[key] = sanitized;
+            }
           } else if (key === "recentPrompts") {
             config[key] = sanitized.slice(0, MAX_RECENT_PROMPTS);
           } else {
@@ -237,6 +262,10 @@ function createSettingsStore(adapter) {
           }
         }
       }
+    }
+
+    if (migratedFromLegacyPreset && LEGACY_PRESET_MODELS.indexOf(config.model) !== -1) {
+      config.model = DEFAULT_CONFIG.model;
     }
 
     return config;
