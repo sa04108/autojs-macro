@@ -708,6 +708,7 @@ function runAgentTask(params) {
       imageMimeType: imageMimeType,
       responseSchema: responseSchema,
       model: config.model,
+      thinkingLevel: config.thinkingLevel,
       thinkingBudget: config.thinkingBudget,
       token: token
     });
@@ -887,6 +888,7 @@ function healStep(params) {
     userPrompt: promptObj.userPrompt,
     responseSchema: schemas.buildAgentStepResponseSchema(),
     model: config.model,
+    thinkingLevel: config.thinkingLevel,
     thinkingBudget: config.thinkingBudget,
     token: token
   });

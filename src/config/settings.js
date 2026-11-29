@@ -22,9 +22,20 @@ const DEFAULT_BLOCKED_PACKAGES = [
   "com.android.vending"
 ];
 
+const DEFAULT_MODEL_OPTIONS = [
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-4-argon"
+];
+
+const DEFAULT_THINKING_LEVELS = ["", "low", "medium", "high", "xhigh"];
+
 const DEFAULT_CONFIG = {
-  model: "gemini-2.5-flash",
-  compileModel: "gemini-2.5-pro",
+  model: "gemini-4-hydrogen",
+  compileModel: "gemini-4-neon",
+  availableModels: DEFAULT_MODEL_OPTIONS.slice(),
+  thinkingLevel: "",
   thinkingBudget: 0,
   piiMaskingEnabled: true,
   stopBeforePay: true,
@@ -44,6 +55,8 @@ function buildDefaultConfig() {
   return {
     model: DEFAULT_CONFIG.model,
     compileModel: DEFAULT_CONFIG.compileModel,
+    availableModels: cloneArray(DEFAULT_CONFIG.availableModels),
+    thinkingLevel: DEFAULT_CONFIG.thinkingLevel,
     thinkingBudget: DEFAULT_CONFIG.thinkingBudget,
     piiMaskingEnabled: DEFAULT_CONFIG.piiMaskingEnabled,
     stopBeforePay: DEFAULT_CONFIG.stopBeforePay,
@@ -116,7 +129,11 @@ function createSettingsStore(adapter) {
       if (configStorage.contains(key)) {
         const storedValue = configStorage.get(key, config[key]);
         if (Array.isArray(config[key])) {
-          config[key] = sanitizeStringList(storedValue);
+          const sanitized = sanitizeStringList(storedValue);
+          config[key] =
+            key === "availableModels" && sanitized.length === 0
+              ? DEFAULT_MODEL_OPTIONS.slice()
+              : sanitized;
         } else if (typeof config[key] === "boolean") {
           config[key] = Boolean(storedValue);
         } else if (typeof config[key] === "number") {
@@ -155,7 +172,12 @@ function createSettingsStore(adapter) {
       const defaultVal = DEFAULT_CONFIG[key];
 
       if (Array.isArray(defaultVal)) {
-        configStorage.put(key, sanitizeStringList(value));
+        const list = sanitizeStringList(value);
+        if (key === "availableModels" && list.length === 0) {
+          configStorage.put(key, DEFAULT_MODEL_OPTIONS.slice());
+        } else {
+          configStorage.put(key, list);
+        }
       } else if (typeof defaultVal === "boolean") {
         configStorage.put(key, Boolean(value));
       } else if (typeof defaultVal === "number") {
@@ -165,7 +187,12 @@ function createSettingsStore(adapter) {
         }
       } else if (typeof defaultVal === "string") {
         const str = String(value || "").trim();
-        if (str) {
+        if (key === "thinkingLevel") {
+          const lower = str.toLowerCase();
+          if (DEFAULT_THINKING_LEVELS.indexOf(lower) !== -1) {
+            configStorage.put(key, lower);
+          }
+        } else if (str) {
           configStorage.put(key, str);
         }
       }
@@ -194,6 +221,8 @@ module.exports = {
   SECRETS_STORAGE_NAME: SECRETS_STORAGE_NAME,
   CONFIG_STORAGE_NAME: CONFIG_STORAGE_NAME,
   DEFAULT_BLOCKED_PACKAGES: DEFAULT_BLOCKED_PACKAGES,
+  DEFAULT_MODEL_OPTIONS: DEFAULT_MODEL_OPTIONS,
+  DEFAULT_THINKING_LEVELS: DEFAULT_THINKING_LEVELS,
   DEFAULT_CONFIG: DEFAULT_CONFIG,
   createSettingsStore: createSettingsStore
 };

@@ -276,6 +276,7 @@ function createFloatingServiceController(adapter) {
           return settingsStore.getApiKey();
         },
         model: currentConfig.model,
+        thinkingLevel: currentConfig.thinkingLevel,
         thinkingBudget: currentConfig.thinkingBudget,
         timeoutMs: currentConfig.httpTimeoutMs
       });
@@ -376,6 +377,7 @@ function createFloatingServiceController(adapter) {
               return settingsStore.getApiKey();
             },
             model: currentConfig.model,
+            thinkingLevel: currentConfig.thinkingLevel,
             thinkingBudget: currentConfig.thinkingBudget,
             timeoutMs: currentConfig.httpTimeoutMs
           })

@@ -6,8 +6,12 @@ const assert = require("node:assert/strict");
 const { createAutoJsAdapter } = require("../src/adapters/autojs_adapter");
 const { createCancellationToken } = require("../src/safety/guardrails");
 const {
+  FALLBACK_MODELS,
   supportsThinkingConfig,
+  supportsThinkingLevel,
   buildGenerateContentRequest,
+  buildListModelsRequest,
+  parseListModelsResponse,
   extractJsonFromGeminiResponse,
   createGeminiClient
 } = require("../src/ai/gemini_client");
@@ -26,10 +30,15 @@ function makeGeminiSuccessBody(obj, fenced) {
   });
 }
 
-test("buildGenerateContentRequest authenticates strictly via x-goog-api-key header (never ?key= query) and sets thinkingConfig only on 2.5 models", () => {
+test("buildGenerateContentRequest authenticates strictly via x-goog-api-key header (never ?key= query) and routes thinkingBudget (2.5) vs thinkingLevel (3/4)", () => {
   assert.equal(supportsThinkingConfig("gemini-2.5-flash"), true);
   assert.equal(supportsThinkingConfig("gemini-2.5-pro"), true);
-  assert.equal(supportsThinkingConfig("gemini-2.0-flash"), false);
+  assert.equal(supportsThinkingConfig("gemini-4-hydrogen"), false);
+  assert.equal(supportsThinkingLevel("gemini-4-hydrogen"), true);
+  assert.equal(supportsThinkingLevel("gemini-4-neon"), true);
+  assert.equal(supportsThinkingLevel("gemini-4-carbon"), true);
+  assert.equal(supportsThinkingLevel("gemini-4-argon"), true);
+  assert.equal(supportsThinkingLevel("gemini-2.5-flash"), false);
 
   const req25 = buildGenerateContentRequest({
     apiKey: "AIzaSyDummyHeaderOnlyKey1234567890",
@@ -44,13 +53,111 @@ test("buildGenerateContentRequest authenticates strictly via x-goog-api-key head
   assert.equal(req25.body.generationConfig.responseMimeType, "application/json");
   assert.deepEqual(req25.body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 
-  const req20 = buildGenerateContentRequest({
+  // Gemini 4 must NOT send thinkingBudget (causes 400); sends thinkingLevel when specified
+  const req4Default = buildGenerateContentRequest({
     apiKey: "AIzaSyDummyHeaderOnlyKey1234567890",
-    model: "gemini-2.0-flash",
+    model: "gemini-4-hydrogen",
     userPrompt: "analyze screen",
     thinkingBudget: 0
   });
-  assert.equal(req20.body.generationConfig.thinkingConfig, undefined);
+  assert.equal(req4Default.body.generationConfig.thinkingConfig, undefined);
+
+  const req4Level = buildGenerateContentRequest({
+    apiKey: "AIzaSyDummyHeaderOnlyKey1234567890",
+    model: "models/gemini-4-neon",
+    userPrompt: "analyze screen",
+    thinkingLevel: "low",
+    thinkingBudget: 0
+  });
+  assert.equal(req4Level.url.includes("/models/gemini-4-neon:generateContent"), true);
+  assert.deepEqual(req4Level.body.generationConfig.thinkingConfig, { thinkingLevel: "low" });
+});
+
+test("buildListModelsRequest & parseListModelsResponse filter generateContent Gemini models, strip models/ prefix, and prioritize Gemini 4", () => {
+  const req = buildListModelsRequest({
+    apiKey: "AIzaSyDummyHeaderOnlyKey1234567890",
+    pageSize: 50
+  });
+  assert.equal(req.method, "GET");
+  assert.equal(req.url.includes("?key="), false);
+  assert.equal(req.headers["x-goog-api-key"], "AIzaSyDummyHeaderOnlyKey1234567890");
+
+  const parsed = parseListModelsResponse(
+    JSON.stringify({
+      models: [
+        { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+        { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-4-argon", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-4-carbon", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }
+      ]
+    })
+  );
+
+  assert.deepEqual(parsed.models, [
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-2.5-flash"
+  ]);
+});
+
+test("createGeminiClient.listModels paginates API results and falls back to Gemini 4 presets on failure", () => {
+  let pageCalls = 0;
+  const client = createGeminiClient({
+    adapter: createAutoJsAdapter({ sleep: () => {} }),
+    apiKey: "AIzaSyDummyTestKey1234567890abcd",
+    transport: (req) => {
+      pageCalls += 1;
+      assert.equal(req.method, "GET");
+      if (pageCalls === 1) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            models: [
+              { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"] }
+            ],
+            nextPageToken: "page2"
+          })
+        };
+      }
+      assert.equal(req.url.includes("pageToken=page2"), true);
+      return {
+        status: 200,
+        body: JSON.stringify({
+          models: [
+            { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] }
+          ]
+        })
+      };
+    }
+  });
+
+  const okRes = client.listModels();
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.source, "api");
+  assert.deepEqual(okRes.models, ["gemini-4-hydrogen", "gemini-4-neon"]);
+
+  // On network/API failure, fallbackOnError returns Gemini 4 presets
+  const failingClient = createGeminiClient({
+    adapter: createAutoJsAdapter({ sleep: () => {} }),
+    apiKey: "AIzaSyDummyTestKey1234567890abcd",
+    maxRetries: 0,
+    transport: () => ({ status: 503, body: "unavailable" })
+  });
+  const fbRes = failingClient.listModels({ fallbackOnError: true });
+  assert.equal(fbRes.ok, false);
+  assert.equal(fbRes.source, "fallback");
+  assert.deepEqual(fbRes.models, FALLBACK_MODELS);
+  assert.deepEqual(FALLBACK_MODELS, [
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon"
+  ]);
 });
 
 test("extractJsonFromGeminiResponse strips markdown code fences and parses structured JSON", () => {

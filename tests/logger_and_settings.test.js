@@ -90,13 +90,16 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   // Even if someone mistakenly passes apiKey into updateConfig, it must be ignored
   const updated = store.updateConfig({
     apiKey: "AIzaSyShouldNeverBeInConfig1234567890",
-    model: "gemini-2.5-pro",
+    model: "gemini-4-neon",
+    availableModels: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"],
+    thinkingLevel: "low",
     thinkingBudget: 1024,
     piiMaskingEnabled: false,
     stopBeforePay: true
   });
 
-  assert.equal(updated.model, "gemini-2.5-pro");
+  assert.equal(updated.model, "gemini-4-neon");
+  assert.equal(updated.thinkingLevel, "low");
   assert.equal(updated.thinkingBudget, 1024);
   assert.equal(updated.piiMaskingEnabled, false);
   assert.equal(
@@ -104,8 +107,19 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
     false
   );
 
+  // Can reset thinkingLevel back to empty string (auto/default)
+  const clearedLevel = store.updateConfig({ thinkingLevel: "" });
+  assert.equal(clearedLevel.thinkingLevel, "");
+
   const reset = store.resetConfig();
+  assert.equal(reset.model, "gemini-4-hydrogen");
   assert.equal(reset.model, DEFAULT_CONFIG.model);
+  assert.deepEqual(reset.availableModels, [
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon"
+  ]);
   assert.equal(reset.piiMaskingEnabled, true);
 
   store.clearApiKey();

@@ -12,17 +12,18 @@
 
 const autojsAdapterModule = require("./src/adapters/autojs_adapter");
 const settingsModule = require("./src/config/settings");
+const geminiClientModule = require("./src/ai/gemini_client");
 const macroRepoModule = require("./src/store/macro_repo");
 const floatingServiceModule = require("./src/ui/floating_service");
 
 const SERVICE_SCRIPT_NAME = floatingServiceModule.SERVICE_SCRIPT_NAME;
 const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
+const DEFAULT_MODEL_OPTIONS = settingsModule.DEFAULT_MODEL_OPTIONS;
+const THINKING_LEVEL_OPTIONS = settingsModule.DEFAULT_THINKING_LEVELS;
 
 const adapter = autojsAdapterModule.createAutoJsAdapter();
 const settingsStore = settingsModule.createSettingsStore(adapter);
 const macroRepo = macroRepoModule.createMacroRepo(adapter);
-
-const MODEL_OPTIONS = ["gemini-2.5-flash", "gemini-2.5-pro"];
 
 function openAndroidIntent(actionName, withPackageUri) {
   try {
@@ -53,7 +54,7 @@ function renderMainUi() {
     '<scroll>' +
       '  <vertical padding="16">' +
       '    <text text="autojs-macro 설정" textSize="22sp" textStyle="bold" textColor="#111827" marginBottom="4"/>' +
-      '    <text text="Phase 1: 권한 진단 · 보안 설정 · 분리된 플로팅 서비스" textSize="12sp" textColor="#6B7280" marginBottom="16"/>' +
+      '    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 · 플로팅 서비스" textSize="12sp" textColor="#6B7280" marginBottom="16"/>' +
       "" +
       '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
       '      <vertical padding="12">' +
@@ -90,9 +91,15 @@ function renderMainUi() {
       '    <card cardCornerRadius="8" cardElevation="2" marginBottom="12">' +
       '      <vertical padding="12">' +
       '        <text text="3. 실행 및 안전 설정" textSize="16sp" textStyle="bold" marginBottom="8"/>' +
-      '        <text text="기본 탐색 모델" textSize="13sp" marginBottom="4"/>' +
-      '        <spinner id="spModel" entries="gemini-2.5-flash|gemini-2.5-pro" marginBottom="8"/>' +
-      '        <text text="thinkingBudget (정수, 0=최소 지연)" textSize="13sp" marginBottom="4"/>' +
+      '        <horizontal gravity="center_vertical" marginBottom="4">' +
+      '          <text text="기본 탐색 모델" layout_weight="1" textSize="13sp"/>' +
+      '          <button id="btnFetchModels" text="최신 모델 불러오기" textSize="11sp"/>' +
+      "        </horizontal>" +
+      '        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Gemini 4)" textSize="11sp" textColor="#4B5563" marginBottom="4"/>' +
+      '        <spinner id="spModel" entries="gemini-4-hydrogen|gemini-4-neon|gemini-4-carbon|gemini-4-argon" marginBottom="8"/>' +
+      '        <text text="thinkingLevel (Gemini 3/4 전용)" textSize="13sp" marginBottom="4"/>' +
+      '        <spinner id="spThinkingLevel" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
+      '        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" marginBottom="4"/>' +
       '        <input id="etThinkingBudget" inputType="number" singleLine="true" marginBottom="8"/>' +
       '        <Switch id="swPiiMasking" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" marginBottom="6"/>' +
       '        <Switch id="swStopBeforePay" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" marginBottom="8"/>' +
@@ -146,14 +153,125 @@ function renderMainUi() {
     );
   }
 
+  let currentModelOptions = DEFAULT_MODEL_OPTIONS.slice();
+
+  function renderModelSpinner(models, selectedModel, sourceLabel) {
+    const list = Array.isArray(models) && models.length > 0 ? models.slice() : DEFAULT_MODEL_OPTIONS.slice();
+    if (selectedModel && list.indexOf(selectedModel) === -1) {
+      list.unshift(selectedModel);
+    }
+    currentModelOptions = list;
+
+    if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
+      const modelAdapter = new android.widget.ArrayAdapter(
+        activity,
+        android.R.layout.simple_spinner_dropdown_item,
+        currentModelOptions
+      );
+      ui.spModel.setAdapter(modelAdapter);
+    }
+
+    const idx = currentModelOptions.indexOf(selectedModel);
+    ui.spModel.setSelection(idx >= 0 ? idx : 0);
+    if (sourceLabel) {
+      ui.tvModelSource.setText(sourceLabel);
+    }
+  }
+
   function loadConfigToUi() {
     const cfg = settingsStore.getConfig();
-    const modelIdx = MODEL_OPTIONS.indexOf(cfg.model);
-    ui.spModel.setSelection(modelIdx >= 0 ? modelIdx : 0);
+    const models =
+      Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0
+        ? cfg.availableModels
+        : DEFAULT_MODEL_OPTIONS;
+    const isPresetOnly =
+      models.length === DEFAULT_MODEL_OPTIONS.length &&
+      models.every(function (m, i) {
+        return m === DEFAULT_MODEL_OPTIONS[i];
+      });
+    renderModelSpinner(
+      models,
+      cfg.model,
+      isPresetOnly
+        ? "모델 목록: 기본 프리셋 (Gemini 4: hydrogen/neon/carbon/argon)"
+        : `모델 목록: 저장된 최신 목록 (${models.length}개)`
+    );
+
+    const levelIdx = THINKING_LEVEL_OPTIONS.indexOf(String(cfg.thinkingLevel || ""));
+    ui.spThinkingLevel.setSelection(levelIdx >= 0 ? levelIdx : 0);
     ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
     ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
     ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
   }
+
+  let isFetchingModels = false;
+
+  ui.btnFetchModels.on("click", function () {
+    if (isFetchingModels) {
+      return;
+    }
+    if (!settingsStore.hasApiKey()) {
+      renderModelSpinner(
+        DEFAULT_MODEL_OPTIONS,
+        currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] || DEFAULT_MODEL_OPTIONS[0],
+        "모델 목록: 기본 프리셋 (API 키 저장 후 최신 목록 조회 가능)"
+      );
+      adapter.toast("API 키를 먼저 저장하면 최신 모델 목록을 불러올 수 있습니다.");
+      return;
+    }
+
+    isFetchingModels = true;
+    ui.tvModelSource.setText("모델 목록: Gemini API에서 최신 목록 조회 중...");
+    const currentSelected =
+      currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] || DEFAULT_MODEL_OPTIONS[0];
+
+    adapter.startThread(function () {
+      try {
+        const client = geminiClientModule.createGeminiClient({
+          adapter: adapter,
+          getApiKey: function () {
+            return settingsStore.getApiKey();
+          },
+          timeoutMs: 15000
+        });
+        const res = client.listModels({ fallbackOnError: true });
+        const fetched = Array.isArray(res.models) && res.models.length > 0 ? res.models : DEFAULT_MODEL_OPTIONS.slice();
+
+        if (res.ok && res.source === "api") {
+          settingsStore.updateConfig({ availableModels: fetched });
+          adapter.runOnUi(function () {
+            renderModelSpinner(
+              fetched,
+              currentSelected,
+              `모델 목록: API 최신 목록 (${fetched.length}개)`
+            );
+            adapter.toast(`최신 Gemini 모델 ${fetched.length}개를 불러왔습니다.`);
+          });
+        } else {
+          settingsStore.updateConfig({ availableModels: DEFAULT_MODEL_OPTIONS.slice() });
+          adapter.runOnUi(function () {
+            renderModelSpinner(
+              DEFAULT_MODEL_OPTIONS,
+              currentSelected,
+              "모델 목록: 조회 실패 — 기본 프리셋 (Gemini 4) 사용"
+            );
+            adapter.toast("최신 모델 조회 실패 — 기본 Gemini 4 목록을 유지합니다.");
+          });
+        }
+      } catch (err) {
+        adapter.runOnUi(function () {
+          renderModelSpinner(
+            DEFAULT_MODEL_OPTIONS,
+            currentSelected,
+            "모델 목록: 조회 오류 — 기본 프리셋 (Gemini 4) 사용"
+          );
+          adapter.toast("모델 조회 중 오류 발생 — 기본 Gemini 4 목록을 유지합니다.");
+        });
+      } finally {
+        isFetchingModels = false;
+      }
+    });
+  });
 
   ui.btnRefreshPerm.on("click", function () {
     refreshPermissionStatus();
@@ -197,19 +315,23 @@ function renderMainUi() {
 
   ui.btnSaveConfig.on("click", function () {
     const selectedIdx = Number(ui.spModel.getSelectedItemPosition()) || 0;
-    const selectedModel = MODEL_OPTIONS[selectedIdx] || MODEL_OPTIONS[0];
+    const selectedModel = currentModelOptions[selectedIdx] || DEFAULT_MODEL_OPTIONS[0];
+    const levelIdx = Number(ui.spThinkingLevel.getSelectedItemPosition()) || 0;
+    const selectedThinkingLevel = THINKING_LEVEL_OPTIONS[levelIdx] || "";
     const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
     const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
 
     settingsStore.updateConfig({
       model: selectedModel,
+      availableModels: currentModelOptions.slice(),
+      thinkingLevel: selectedThinkingLevel,
       thinkingBudget: budget,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
       stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
     });
 
     adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
-    adapter.toast("설정을 저장했습니다.");
+    adapter.toast(`설정을 저장했습니다. (${selectedModel})`);
   });
 
   ui.btnStartService.on("click", function () {
