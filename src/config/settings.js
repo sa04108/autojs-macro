@@ -40,6 +40,8 @@ const DEFAULT_THINKING_LEVELS = ["", "low", "medium", "high", "xhigh"];
 const DEFAULT_UPDATE_CHANNELS = ["production", "development"];
 const DEFAULT_DOCK_EDGES = ["left", "right"];
 const MAX_RECENT_PROMPTS = 5;
+const MIN_MAX_STEPS = 1;
+const MAX_MAX_STEPS = 200;
 
 const DEFAULT_CONFIG = {
   model: "gemini-2.5-flash",
@@ -72,6 +74,21 @@ function clampDockYRatio(value) {
   }
   const clamped = Math.max(0, Math.min(1, num));
   return Math.round(clamped * 1000) / 1000;
+}
+
+function clampMaxSteps(value) {
+  const num = Number(value);
+  if (isNaN(num) || !isFinite(num)) {
+    return DEFAULT_CONFIG.maxSteps;
+  }
+  const floored = Math.floor(num);
+  if (floored < MIN_MAX_STEPS) {
+    return MIN_MAX_STEPS;
+  }
+  if (floored > MAX_MAX_STEPS) {
+    return MAX_MAX_STEPS;
+  }
+  return floored;
 }
 
 function buildDefaultConfig() {
@@ -238,7 +255,13 @@ function getConfig() {
         } else if (typeof config[key] === "number") {
           const parsed = Number(storedValue);
           if (!isNaN(parsed) && isFinite(parsed)) {
-            config[key] = key === "floatingDockYRatio" ? clampDockYRatio(parsed) : parsed;
+            if (key === "floatingDockYRatio") {
+              config[key] = clampDockYRatio(parsed);
+            } else if (key === "maxSteps" || key === "maxApiCalls") {
+              config[key] = clampMaxSteps(parsed);
+            } else {
+              config[key] = parsed;
+            }
           }
         } else {
           const strVal = coerceString(storedValue).trim();
@@ -308,6 +331,8 @@ function getConfig() {
         if (!isNaN(num) && isFinite(num)) {
           if (key === "floatingDockYRatio") {
             configStorage.put(key, clampDockYRatio(num));
+          } else if (key === "maxSteps" || key === "maxApiCalls") {
+            configStorage.put(key, clampMaxSteps(num));
           } else if (num >= 0) {
             configStorage.put(key, Math.floor(num));
           }
@@ -363,6 +388,9 @@ module.exports = {
   DEFAULT_UPDATE_CHANNELS: DEFAULT_UPDATE_CHANNELS,
   DEFAULT_DOCK_EDGES: DEFAULT_DOCK_EDGES,
   MAX_RECENT_PROMPTS: MAX_RECENT_PROMPTS,
+  MIN_MAX_STEPS: MIN_MAX_STEPS,
+  MAX_MAX_STEPS: MAX_MAX_STEPS,
+  clampMaxSteps: clampMaxSteps,
   DEFAULT_CONFIG: DEFAULT_CONFIG,
   createSettingsStore: createSettingsStore
 };
