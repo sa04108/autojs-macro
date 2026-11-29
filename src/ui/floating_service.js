@@ -779,7 +779,7 @@ function createFloatingServiceController(adapter) {
   function start() {
     if (isAnotherServiceRunning(adapter)) {
       adapter.broadcastEmit(BROADCAST_EVENTS.SHOW, { source: "duplicate_launch" });
-      adapter.toast("플로팅 서비스가 이미 실행 중입니다.");
+      adapter.toast("매크로가 이미 실행 중입니다.");
       return false;
     }
 
@@ -800,6 +800,22 @@ function createFloatingServiceController(adapter) {
       },
       onRunMacro: function (macroId) {
         runSavedMacro(macroId);
+      },
+      onDeleteMacro: function (macroId) {
+        if (!macroId) {
+          return;
+        }
+        const removed = macroRepo.remove(String(macroId));
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
+        adapter.toast(removed ? "저장된 매크로를 삭제했습니다." : "매크로를 찾을 수 없습니다.");
+      },
+      onRefreshMacros: function () {
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
+        adapter.toast("매크로 목록을 새로고침했습니다.");
       },
       onCloseService: function () {
         shutdownService();

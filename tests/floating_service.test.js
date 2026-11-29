@@ -327,13 +327,14 @@ test("root floating_service.js loads cleanly in Node.js without auto-starting", 
   });
 });
 
-test("main.js preserves colored toggle button tint, theme contrast, w=0 weights, and service guards", () => {
+test("main.js places 매크로 실행 at top, removes Cards 4/5 & 플로팅 jargon, separates update section, and preserves model persistence", () => {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   assert.equal(mainSource.includes("btnStopService"), false);
+  assert.equal(mainSource.includes("플로팅"), false);
   assert.equal(mainSource.includes('id="btnToggleService"'), true);
   assert.equal(mainSource.includes('id="tvServiceStatus"'), true);
-  assert.equal(mainSource.includes("플로팅 서비스 시작"), true);
-  assert.equal(mainSource.includes("서비스 중지"), true);
+  assert.equal(mainSource.includes("매크로 실행"), true);
+  assert.equal(mainSource.includes("매크로 종료"), true);
   assert.equal(mainSource.includes("#6B7280"), true);
   assert.equal(mainSource.includes("#2196F3"), true);
   assert.equal(mainSource.includes("hasCustomServiceBtnTint"), true);
@@ -342,12 +343,29 @@ test("main.js preserves colored toggle button tint, theme contrast, w=0 weights,
   assert.equal(mainSource.includes("UI_MODE_NIGHT_MASK"), true);
   assert.equal(mainSource.includes("cardBackgroundColor="), true);
   assert.equal(mainSource.includes('w="0" layout_weight="1"'), true);
-  assert.equal(mainSource.includes("먼저 플로팅 서비스를 시작해 주세요."), true);
   assert.equal(mainSource.includes("resolveServiceScriptPath"), true);
   assert.equal(mainSource.includes("isFloatingServiceRunning"), true);
+
+  // Hero button must appear before Card 1
+  assert.ok(mainSource.indexOf('id="btnToggleService"') < mainSource.indexOf("1. 필수 권한 체크"));
+
+  // Cards 4 & 5 removed from main.js
+  assert.equal(mainSource.includes("btnRequestDump"), false);
+  assert.equal(mainSource.includes("spSavedMacros"), false);
+  assert.equal(mainSource.includes("5. 저장된 매크로"), false);
+
+  // Update section visually separated without "6." number prefix
+  assert.equal(mainSource.includes("6. 앱 업데이트"), false);
+  assert.equal(mainSource.includes("앱 업데이트 (GitHub Release)"), true);
+  assert.equal(mainSource.includes("앱 관리"), true);
+  assert.equal(mainSource.includes("utilityCardBg"), true);
+
+  // Model persistence helpers on update / spinner selection
+  assert.equal(mainSource.includes("persistCurrentConfigFromUi"), true);
+  assert.equal(mainSource.includes("setSpinnerSelectionSafely"), true);
 });
 
-test("stopCurrentTask is a safe no-op when idle and transitions to cancelled result when task is active", () => {
+test("stopCurrentTask is a safe no-op when idle and exit confirmation modal gates service shutdown", () => {
   const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
   const prevAndroid = Object.getOwnPropertyDescriptor(globalThis, "android");
   const visibilityMap = {};
@@ -357,7 +375,10 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
 
   try {
     globalThis.android = {
-      view: { View: { VISIBLE: 0, INVISIBLE: 4, GONE: 8 } }
+      view: {
+        View: { VISIBLE: 0, INVISIBLE: 4, GONE: 8 },
+        ViewGroup: { LayoutParams: { MATCH_PARENT: -1, WRAP_CONTENT: -2 } }
+      }
     };
     function makeView(name) {
       return {
@@ -372,6 +393,9 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
         setTextColor: () => {},
         setBackground: () => {},
         setAlpha: () => {},
+        setPadding: () => {},
+        getLayoutParams: () => ({ width: 0, height: 0, weight: 0 }),
+        setLayoutParams: () => {},
         setVisibility: (v) => {
           visibilityMap[name] = v;
         },
@@ -386,13 +410,15 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
         viewDock: makeView("viewDock"),
         dockDot: makeView("dockDot"),
         dockLabel: makeView("dockLabel"),
+        panelContainer: makeView("panelContainer"),
         viewPanel: makeView("viewPanel"),
         panelHeader: makeView("panelHeader"),
         panelGrip: makeView("panelGrip"),
         panelStatusDot: makeView("panelStatusDot"),
         panelTitle: makeView("panelTitle"),
+        btnOpenSettings: makeView("btnOpenSettings"),
+        btnToggleFullscreen: makeView("btnToggleFullscreen"),
         btnCollapsePanel: makeView("btnCollapsePanel"),
-        btnCloseService: makeView("btnCloseService"),
         contextStrip: makeView("contextStrip"),
         tvTargetApp: makeView("tvTargetApp"),
         tvReadinessBadge: makeView("tvReadinessBadge"),
@@ -405,11 +431,12 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
         cmdInput: makeView("cmdInput"),
         recentChipsRow: makeView("recentChipsRow"),
         tvAiMeta: makeView("tvAiMeta"),
-        btnOpenSettings: makeView("btnOpenSettings"),
         btnClearCmd: makeView("btnClearCmd"),
         btnRunAi: makeView("btnRunAi"),
+        btnExitApp: makeView("btnExitApp"),
         tabContentMacro: makeView("tabContentMacro"),
         tvMacroGuide: makeView("tvMacroGuide"),
+        btnRefreshMacros: makeView("btnRefreshMacros"),
         macroListScroll: makeView("macroListScroll"),
         macroListBox: makeView("macroListBox"),
         tabContentAnalysis: makeView("tabContentAnalysis"),
@@ -419,6 +446,12 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
         tvAnalysisMeta: makeView("tvAnalysisMeta"),
         analysisScroll: makeView("analysisScroll"),
         analysisOutput: makeView("analysisOutput"),
+        exitConfirmOverlay: makeView("exitConfirmOverlay"),
+        exitConfirmCard: makeView("exitConfirmCard"),
+        tvExitConfirmTitle: makeView("tvExitConfirmTitle"),
+        tvExitConfirmSub: makeView("tvExitConfirmSub"),
+        btnCancelExit: makeView("btnCancelExit"),
+        btnConfirmExit: makeView("btnConfirmExit"),
         viewRunning: makeView("viewRunning"),
         runGrip: makeView("runGrip"),
         runDot: makeView("runDot"),
@@ -434,6 +467,7 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
         getX: () => 0,
         getY: () => 200,
         setPosition: () => {},
+        setSize: () => {},
         requestFocus: () => {},
         disableFocus: () => {},
         close: () => {
@@ -463,7 +497,7 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
     const controller = createFloatingServiceController(adapter);
     assert.equal(controller.start(), true);
 
-    // 1. Idle stopCurrentTask MUST be a no-op (must NOT transition to "중지됨")
+    // 1. Idle stopCurrentTask MUST be a no-op
     assert.equal(controller.stopCurrentTask("manual_idle"), false);
     assert.equal(visibilityMap.viewDock, 0);
     assert.equal(textMap.resultTitle, undefined);
@@ -475,8 +509,11 @@ test("stopCurrentTask is a safe no-op when idle and transitions to cancelled res
     assert.equal(visibilityMap.viewResult, 0);
     assert.equal(textMap.resultTitle, "작업이 중단되었습니다");
 
-    // 3. One-tap close button in header shuts down service cleanly
-    clickHandlers.btnCloseService();
+    // 3. Bottom red exit button shows confirmation modal and only shuts down after confirm
+    clickHandlers.btnExitApp();
+    assert.equal(visibilityMap.exitConfirmOverlay, 0);
+    assert.equal(winClosed, false);
+    clickHandlers.btnConfirmExit();
     assert.equal(winClosed, true);
   } finally {
     if (prevFloaty) {

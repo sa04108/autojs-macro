@@ -13,7 +13,6 @@
 const autojsAdapterModule = require("./src/adapters/autojs_adapter");
 const settingsModule = require("./src/config/settings");
 const geminiClientModule = require("./src/ai/gemini_client");
-const macroRepoModule = require("./src/store/macro_repo");
 const floatingServiceModule = require("./src/ui/floating_service");
 const otaUpdaterModule = require("./src/updater/ota_updater");
 
@@ -27,7 +26,6 @@ const SERVICE_STOP_TEXT_COLOR = "#FFFFFF";
 
 const adapter = autojsAdapterModule.createAutoJsAdapter();
 const settingsStore = settingsModule.createSettingsStore(adapter);
-const macroRepo = macroRepoModule.createMacroRepo(adapter);
 const otaUpdater = otaUpdaterModule.createOtaUpdater({
   adapter: adapter,
   floatingService: floatingServiceModule
@@ -80,6 +78,8 @@ function getUiPalette(isDark) {
     return {
       pageBg: "#121212",
       cardBg: "#1E1E1E",
+      utilityCardBg: "#182230",
+      divider: "#2E3744",
       title: "#F9FAFB",
       body: "#E5E7EB",
       muted: "#D1D5DB",
@@ -94,6 +94,8 @@ function getUiPalette(isDark) {
   return {
     pageBg: "#F3F4F6",
     cardBg: "#FFFFFF",
+    utilityCardBg: "#EEF2F7",
+    divider: "#D1D5DB",
     title: "#111827",
     body: "#1F2937",
     muted: "#4B5563",
@@ -193,8 +195,16 @@ function renderMainUi() {
   ui.layout(
     `<scroll bg="${theme.pageBg}">` +
       '  <vertical padding="16">' +
-      `    <text text="autojs-macro 설정" textSize="22sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
-      `    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 · 플로팅 서비스" textSize="12sp" textColor="${theme.subtle}" marginBottom="16"/>` +
+      `    <text text="autojs-macro" textSize="22sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
+      `    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 설정" textSize="12sp" textColor="${theme.subtle}" marginBottom="12"/>` +
+      "" +
+      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
+      '      <vertical padding="12">' +
+      '        <button id="btnToggleService" w="*" text="매크로 실행" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
+      `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="4"/>` +
+      `        <text text="실행 후 대상 앱에서 화면 가장자리의 [● AI] 탭을 눌러 사용하세요." textSize="11sp" textColor="${theme.subtle}"/>` +
+      "      </vertical>" +
+      "    </card>" +
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
@@ -230,7 +240,7 @@ function renderMainUi() {
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      `        <text text="3. 실행 및 안전 설정" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
+      `        <text text="3. AI 모델 및 안전 설정" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
       '        <horizontal gravity="center_vertical" marginBottom="4">' +
       `          <text text="기본 탐색 모델" w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
       '          <button id="btnFetchModels" text="최신 모델 불러오기" textSize="11sp"/>' +
@@ -247,32 +257,11 @@ function renderMainUi() {
       "      </vertical>" +
       "    </card>" +
       "" +
-      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
+      `    <frame w="*" h="1" bg="${theme.divider}" marginTop="8" marginBottom="12"/>` +
+      `    <text text="앱 관리" textSize="12sp" textStyle="bold" textColor="${theme.subtle}" marginBottom="6"/>` +
+      `    <card cardBackgroundColor="${theme.utilityCardBg}" cardCornerRadius="10" cardElevation="1" marginBottom="16">` +
       '      <vertical padding="12">' +
-      `        <text text="4. 백그라운드 플로팅 서비스" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
-      `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="4"/>` +
-      `        <text text="시작 후 대상 앱에서 화면 가장자리의 [● AI] 탭을 눌러 사용하세요." textSize="11sp" textColor="${theme.subtle}" marginBottom="8"/>` +
-      '        <button id="btnToggleService" w="*" text="플로팅 서비스 시작" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
-      '        <button id="btnRequestDump" w="*" text="현재 화면 분석"/>' +
-      "      </vertical>" +
-      "    </card>" +
-      "" +
-      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
-      '      <vertical padding="12">' +
-      `        <text text="5. 저장된 매크로 (고속 재생)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
-      `        <text id="tvMacroSummary" text="저장된 매크로가 없습니다." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
-      '        <spinner id="spSavedMacros" w="*" marginBottom="8"/>' +
-      '        <horizontal>' +
-      '          <button id="btnRunMacro" text="실행" w="0" layout_weight="1" marginRight="4" style="Widget.AppCompat.Button.Colored"/>' +
-      '          <button id="btnDeleteMacro" text="삭제" w="0" layout_weight="1" marginRight="4"/>' +
-      '          <button id="btnRefreshMacros" text="새로고침" w="0" layout_weight="1"/>' +
-      "        </horizontal>" +
-      "      </vertical>" +
-      "    </card>" +
-      "" +
-      `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="16">` +
-      '      <vertical padding="12">' +
-      `        <text text="6. 앱 업데이트 (GitHub Release)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
+      `        <text text="앱 업데이트 (GitHub Release)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="6"/>` +
       `        <text id="tvUpdateVersion" text="현재 버전: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
       `        <text text="업데이트 채널" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
       '        <spinner id="spUpdateChannel" w="*" entries="production (정식 릴리즈)|development (devel 최신)" marginBottom="6"/>' +
@@ -306,9 +295,9 @@ function renderMainUi() {
 
   function updateServiceToggleButton(running) {
     isServiceRunning = Boolean(running);
-    ui.btnToggleService.setText(isServiceRunning ? "서비스 중지" : "플로팅 서비스 시작");
+    ui.btnToggleService.setText(isServiceRunning ? "매크로 종료" : "매크로 실행");
     if (ui.tvServiceStatus) {
-      ui.tvServiceStatus.setText(isServiceRunning ? "상태: 실행 중" : "상태: 중지됨");
+      ui.tvServiceStatus.setText(isServiceRunning ? "상태: 실행 중" : "상태: 대기 중");
       setTextColorSafe(ui.tvServiceStatus, isServiceRunning ? theme.ok : theme.muted);
     }
 
@@ -419,6 +408,37 @@ function renderMainUi() {
   }
 
   let currentModelOptions = DEFAULT_MODEL_OPTIONS.slice();
+  let isHydratingUi = false;
+
+  function setSpinnerSelectionSafely(spinner, index) {
+    if (!spinner || typeof spinner.setSelection !== "function") {
+      return;
+    }
+    const safeIdx = index >= 0 ? index : 0;
+    try {
+      spinner.setSelection(safeIdx, false);
+    } catch (err) {
+      spinner.setSelection(safeIdx);
+    }
+    if (typeof spinner.post === "function") {
+      try {
+        spinner.post(function () {
+          try {
+            if (
+              typeof spinner.getSelectedItemPosition === "function" &&
+              Number(spinner.getSelectedItemPosition()) !== safeIdx
+            ) {
+              spinner.setSelection(safeIdx, false);
+            }
+          } catch (err2) {
+            // Ignore post-layout spinner sync error
+          }
+        });
+      } catch (err3) {
+        // Ignore spinner.post error
+      }
+    }
+  }
 
   function renderModelSpinner(models, selectedModel, sourceLabel) {
     const list = Array.isArray(models) && models.length > 0 ? models.slice() : DEFAULT_MODEL_OPTIONS.slice();
@@ -427,50 +447,116 @@ function renderMainUi() {
     }
     currentModelOptions = list;
 
-    if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
-      const modelAdapter = new android.widget.ArrayAdapter(
-        activity,
-        android.R.layout.simple_spinner_item,
-        currentModelOptions
-      );
-      modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-      ui.spModel.setAdapter(modelAdapter);
-    }
+    isHydratingUi = true;
+    try {
+      if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
+        const modelAdapter = new android.widget.ArrayAdapter(
+          activity,
+          android.R.layout.simple_spinner_item,
+          currentModelOptions
+        );
+        modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        ui.spModel.setAdapter(modelAdapter);
+      }
 
-    const idx = currentModelOptions.indexOf(selectedModel);
-    ui.spModel.setSelection(idx >= 0 ? idx : 0);
-    if (sourceLabel) {
-      ui.tvModelSource.setText(sourceLabel);
+      const idx = currentModelOptions.indexOf(selectedModel);
+      setSpinnerSelectionSafely(ui.spModel, idx >= 0 ? idx : 0);
+      if (sourceLabel) {
+        ui.tvModelSource.setText(sourceLabel);
+      }
+    } finally {
+      isHydratingUi = false;
     }
   }
 
   function loadConfigToUi() {
-    const cfg = settingsStore.getConfig();
-    const models =
-      Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0
-        ? cfg.availableModels
-        : DEFAULT_MODEL_OPTIONS;
-    const isPresetOnly =
-      models.length === DEFAULT_MODEL_OPTIONS.length &&
-      models.every(function (m, i) {
-        return m === DEFAULT_MODEL_OPTIONS[i];
-      });
-    renderModelSpinner(
-      models,
-      cfg.model,
-      isPresetOnly
-        ? "모델 목록: 기본 프리셋 (Gemini 4: hydrogen/neon/carbon/argon)"
-        : `모델 목록: 저장된 최신 목록 (${models.length}개)`
-    );
+    isHydratingUi = true;
+    try {
+      const cfg = settingsStore.getConfig();
+      const models =
+        Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0
+          ? cfg.availableModels
+          : DEFAULT_MODEL_OPTIONS;
+      const isPresetOnly =
+        models.length === DEFAULT_MODEL_OPTIONS.length &&
+        models.every(function (m, i) {
+          return m === DEFAULT_MODEL_OPTIONS[i];
+        });
+      renderModelSpinner(
+        models,
+        cfg.model,
+        isPresetOnly
+          ? "모델 목록: 기본 프리셋 (Gemini 4: hydrogen/neon/carbon/argon)"
+          : `모델 목록: 저장된 최신 목록 (${models.length}개)`
+      );
 
-    const levelIdx = THINKING_LEVEL_OPTIONS.indexOf(String(cfg.thinkingLevel || ""));
-    ui.spThinkingLevel.setSelection(levelIdx >= 0 ? levelIdx : 0);
-    ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
-    ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
-    ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
+      const levelIdx = THINKING_LEVEL_OPTIONS.indexOf(String(cfg.thinkingLevel || ""));
+      setSpinnerSelectionSafely(ui.spThinkingLevel, levelIdx >= 0 ? levelIdx : 0);
+      ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
+      ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
+      ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
 
-    const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
-    ui.spUpdateChannel.setSelection(channelIdx >= 0 ? channelIdx : 0);
+      const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
+      setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
+    } finally {
+      isHydratingUi = false;
+    }
+  }
+
+  function persistCurrentConfigFromUi() {
+    const selectedIdx = Number(ui.spModel.getSelectedItemPosition()) || 0;
+    const selectedModel = currentModelOptions[selectedIdx] || DEFAULT_MODEL_OPTIONS[0];
+    const levelIdx = Number(ui.spThinkingLevel.getSelectedItemPosition()) || 0;
+    const selectedThinkingLevel = THINKING_LEVEL_OPTIONS[levelIdx] || "";
+    const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
+    const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
+
+    const channelIdx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
+    const selectedChannel = UPDATE_CHANNEL_OPTIONS[channelIdx] || UPDATE_CHANNEL_OPTIONS[0];
+
+    const updated = settingsStore.updateConfig({
+      model: selectedModel,
+      availableModels: currentModelOptions.slice(),
+      thinkingLevel: selectedThinkingLevel,
+      thinkingBudget: budget,
+      updateChannel: selectedChannel,
+      piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
+      stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
+    });
+
+    adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
+    return updated;
+  }
+
+  try {
+    if (
+      ui.spModel &&
+      typeof ui.spModel.setOnItemSelectedListener === "function" &&
+      typeof android !== "undefined" &&
+      android.widget &&
+      android.widget.AdapterView
+    ) {
+      ui.spModel.setOnItemSelectedListener(
+        new android.widget.AdapterView.OnItemSelectedListener({
+          onItemSelected: function (parent, view, position) {
+            if (isHydratingUi) {
+              return;
+            }
+            const chosen = currentModelOptions[Number(position) || 0];
+            if (chosen) {
+              settingsStore.updateConfig({
+                model: chosen,
+                availableModels: currentModelOptions.slice()
+              });
+              adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
+            }
+          },
+          onNothingSelected: function () {}
+        })
+      );
+    }
+  } catch (err) {
+    // Ignore spinner listener attachment error outside full Android widget runtime
   }
 
   let isFetchingModels = false;
@@ -479,11 +565,21 @@ function renderMainUi() {
     if (isFetchingModels) {
       return;
     }
+    const currentSelected =
+      currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] ||
+      settingsStore.getConfig().model ||
+      DEFAULT_MODEL_OPTIONS[0];
+
     if (!settingsStore.hasApiKey()) {
+      const savedCfg = settingsStore.getConfig();
+      const preserved =
+        Array.isArray(savedCfg.availableModels) && savedCfg.availableModels.length > 0
+          ? savedCfg.availableModels
+          : DEFAULT_MODEL_OPTIONS;
       renderModelSpinner(
-        DEFAULT_MODEL_OPTIONS,
-        currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] || DEFAULT_MODEL_OPTIONS[0],
-        "모델 목록: 기본 프리셋 (API 키 저장 후 최신 목록 조회 가능)"
+        preserved,
+        currentSelected,
+        "모델 목록: 저장된 목록 유지 (API 키 저장 후 최신 목록 조회 가능)"
       );
       adapter.toast("API 키를 먼저 저장하면 최신 모델 목록을 불러올 수 있습니다.");
       return;
@@ -491,8 +587,6 @@ function renderMainUi() {
 
     isFetchingModels = true;
     ui.tvModelSource.setText("모델 목록: Gemini API에서 최신 목록 조회 중...");
-    const currentSelected =
-      currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] || DEFAULT_MODEL_OPTIONS[0];
 
     adapter.startThread(function () {
       try {
@@ -504,10 +598,13 @@ function renderMainUi() {
           timeoutMs: 15000
         });
         const res = client.listModels({ fallbackOnError: true });
-        const fetched = Array.isArray(res.models) && res.models.length > 0 ? res.models : DEFAULT_MODEL_OPTIONS.slice();
+        const fetched = Array.isArray(res.models) && res.models.length > 0 ? res.models : [];
 
-        if (res.ok && res.source === "api") {
-          settingsStore.updateConfig({ availableModels: fetched });
+        if (res.ok && res.source === "api" && fetched.length > 0) {
+          settingsStore.updateConfig({
+            availableModels: fetched,
+            model: currentSelected
+          });
           adapter.runOnUi(function () {
             renderModelSpinner(
               fetched,
@@ -517,24 +614,27 @@ function renderMainUi() {
             adapter.toast(`최신 Gemini 모델 ${fetched.length}개를 불러왔습니다.`);
           });
         } else {
-          settingsStore.updateConfig({ availableModels: DEFAULT_MODEL_OPTIONS.slice() });
+          const fallbackList =
+            currentModelOptions.length > 0 ? currentModelOptions.slice() : DEFAULT_MODEL_OPTIONS.slice();
           adapter.runOnUi(function () {
             renderModelSpinner(
-              DEFAULT_MODEL_OPTIONS,
+              fallbackList,
               currentSelected,
-              "모델 목록: 조회 실패 — 기본 프리셋 (Gemini 4) 사용"
+              "모델 목록: 조회 실패 — 기존 목록 유지"
             );
-            adapter.toast("최신 모델 조회 실패 — 기본 Gemini 4 목록을 유지합니다.");
+            adapter.toast("최신 모델 조회 실패 — 기존 모델 설정을 유지합니다.");
           });
         }
       } catch (err) {
+        const fallbackList =
+          currentModelOptions.length > 0 ? currentModelOptions.slice() : DEFAULT_MODEL_OPTIONS.slice();
         adapter.runOnUi(function () {
           renderModelSpinner(
-            DEFAULT_MODEL_OPTIONS,
+            fallbackList,
             currentSelected,
-            "모델 목록: 조회 오류 — 기본 프리셋 (Gemini 4) 사용"
+            "모델 목록: 조회 오류 — 기존 목록 유지"
           );
-          adapter.toast("모델 조회 중 오류 발생 — 기본 Gemini 4 목록을 유지합니다.");
+          adapter.toast("모델 조회 중 오류 발생 — 기존 모델 설정을 유지합니다.");
         });
       } finally {
         isFetchingModels = false;
@@ -583,28 +683,8 @@ function renderMainUi() {
   });
 
   ui.btnSaveConfig.on("click", function () {
-    const selectedIdx = Number(ui.spModel.getSelectedItemPosition()) || 0;
-    const selectedModel = currentModelOptions[selectedIdx] || DEFAULT_MODEL_OPTIONS[0];
-    const levelIdx = Number(ui.spThinkingLevel.getSelectedItemPosition()) || 0;
-    const selectedThinkingLevel = THINKING_LEVEL_OPTIONS[levelIdx] || "";
-    const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
-    const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
-
-    const channelIdx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
-    const selectedChannel = UPDATE_CHANNEL_OPTIONS[channelIdx] || UPDATE_CHANNEL_OPTIONS[0];
-
-    settingsStore.updateConfig({
-      model: selectedModel,
-      availableModels: currentModelOptions.slice(),
-      thinkingLevel: selectedThinkingLevel,
-      thinkingBudget: budget,
-      updateChannel: selectedChannel,
-      piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
-      stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
-    });
-
-    adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
-    adapter.toast(`설정을 저장했습니다. (${selectedModel})`);
+    const saved = persistCurrentConfigFromUi();
+    adapter.toast(`설정을 저장했습니다. (${saved.model})`);
   });
 
   ui.btnToggleService.on("click", function () {
@@ -612,12 +692,12 @@ function renderMainUi() {
     if (currentlyRunning || isServiceRunning) {
       if (currentlyRunning) {
         adapter.broadcastEmit(BROADCAST_EVENTS.STOP_SERVICE, { source: "main_ui" });
-        adapter.toast("플로팅 서비스 중지를 요청했습니다.");
+        adapter.toast("매크로 종료를 요청했습니다.");
         updateServiceToggleButton(false);
         scheduleServiceStateSync(500);
       } else {
         updateServiceToggleButton(false);
-        adapter.toast("플로팅 서비스가 이미 중지되어 있습니다.");
+        adapter.toast("매크로가 이미 종료되어 있습니다.");
       }
       return;
     }
@@ -630,100 +710,14 @@ function renderMainUi() {
     const targetScript = floatingServiceModule.resolveServiceScriptPath(adapter);
     const execution = adapter.execScriptFile(targetScript);
     if (!execution) {
-      adapter.toast("플로팅 서비스를 시작할 수 없습니다.");
+      adapter.toast("매크로를 시작할 수 없습니다.");
       refreshServiceState();
       return;
     }
 
     updateServiceToggleButton(true);
-    adapter.toast("플로팅 서비스를 시작합니다.");
+    adapter.toast("매크로를 시작합니다.");
     scheduleServiceStateSync(600);
-  });
-
-  ui.btnRequestDump.on("click", function () {
-    if (!floatingServiceModule.isFloatingServiceRunning(adapter)) {
-      adapter.toast("먼저 플로팅 서비스를 시작해 주세요.");
-      refreshServiceState();
-      return;
-    }
-    adapter.broadcastEmit(BROADCAST_EVENTS.DUMP_SCREEN, { source: "main_ui" });
-    adapter.toast("현재 화면 분석을 요청했습니다.");
-  });
-
-  let cachedMacros = [];
-
-  function refreshSavedMacros() {
-    cachedMacros = macroRepo.list();
-    if (cachedMacros.length === 0) {
-      ui.tvMacroSummary.setText("저장된 매크로가 없습니다. AI 실행 성공 시 자동 저장됩니다.");
-      if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
-        const emptyAdapter = new android.widget.ArrayAdapter(
-          activity,
-          android.R.layout.simple_spinner_item,
-          ["(저장된 매크로 없음)"]
-        );
-        emptyAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        ui.spSavedMacros.setAdapter(emptyAdapter);
-      }
-      return;
-    }
-
-    ui.tvMacroSummary.setText(`총 ${cachedMacros.length}개의 저장된 매크로 (로컬 고속 재생 지원)`);
-    const labels = [];
-    for (let i = 0; i < cachedMacros.length; i += 1) {
-      const m = cachedMacros[i];
-      labels.push(`${m.name} (${m.steps.length}단계)`);
-    }
-    if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
-      const listAdapter = new android.widget.ArrayAdapter(
-        activity,
-        android.R.layout.simple_spinner_item,
-        labels
-      );
-      listAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-      ui.spSavedMacros.setAdapter(listAdapter);
-    }
-  }
-
-  function getSelectedMacro() {
-    if (cachedMacros.length === 0) {
-      return null;
-    }
-    const idx = Number(ui.spSavedMacros.getSelectedItemPosition()) || 0;
-    return cachedMacros[idx] || null;
-  }
-
-  ui.btnRunMacro.on("click", function () {
-    if (!floatingServiceModule.isFloatingServiceRunning(adapter)) {
-      adapter.toast("먼저 플로팅 서비스를 시작해 주세요.");
-      refreshServiceState();
-      return;
-    }
-    const selected = getSelectedMacro();
-    if (!selected) {
-      adapter.toast("실행할 저장된 매크로가 없습니다.");
-      return;
-    }
-    adapter.broadcastEmit(BROADCAST_EVENTS.RUN_MACRO, {
-      macroId: selected.id
-    });
-    adapter.toast(`매크로 실행 요청: ${selected.name}`);
-  });
-
-  ui.btnDeleteMacro.on("click", function () {
-    const selected = getSelectedMacro();
-    if (!selected) {
-      adapter.toast("삭제할 매크로가 없습니다.");
-      return;
-    }
-    macroRepo.remove(selected.id);
-    refreshSavedMacros();
-    adapter.toast(`매크로를 삭제했습니다: ${selected.name}`);
-  });
-
-  ui.btnRefreshMacros.on("click", function () {
-    refreshSavedMacros();
-    adapter.toast("저장된 매크로 목록을 갱신했습니다.");
   });
 
   let isUpdating = false;
@@ -769,7 +763,7 @@ function renderMainUi() {
     }
 
     const selectedChannel = getSelectedUpdateChannel();
-    settingsStore.updateConfig({ updateChannel: selectedChannel });
+    persistCurrentConfigFromUi();
     isUpdating = true;
     ui.btnUpdateApp.setEnabled(false);
     ui.btnRollbackUpdate.setEnabled(false);
@@ -825,6 +819,7 @@ function renderMainUi() {
       return;
     }
 
+    persistCurrentConfigFromUi();
     isUpdating = true;
     ui.btnUpdateApp.setEnabled(false);
     ui.btnRollbackUpdate.setEnabled(false);
@@ -898,7 +893,6 @@ function renderMainUi() {
     ui.emitter.on("resume", function () {
       refreshPermissionStatus();
       refreshServiceState();
-      refreshSavedMacros();
       refreshUpdateStatus();
     });
     ui.emitter.on("destroy", cleanupServiceListeners);
@@ -912,7 +906,6 @@ function renderMainUi() {
   refreshApiKeyStatus();
   loadConfigToUi();
   refreshServiceState();
-  refreshSavedMacros();
   refreshUpdateStatus();
 }
 

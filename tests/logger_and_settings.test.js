@@ -153,6 +153,45 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   assert.equal(store.hasApiKey(), false);
 });
 
+test("settings store preserves model & arrays when Rhino/Java wrapper types or JSON strings are returned", () => {
+  const javaBackedData = {
+    model: { toString: () => "gemini-4-neon" },
+    thinkingLevel: { toString: () => "HIGH" },
+    updateChannel: { toString: () => "DEVELOPMENT" },
+    floatingDockEdge: { toString: () => "RIGHT" },
+    availableModels: {
+      size: () => 2,
+      get: (idx) => ({ toString: () => (idx === 0 ? "gemini-4-neon" : "gemini-2.5-pro") })
+    },
+    recentPrompts: JSON.stringify(["최근 명령 1", "최근 명령 2"])
+  };
+
+  const adapter = createAutoJsAdapter({
+    createStorage: () => ({
+      get: (k, def) =>
+        Object.prototype.hasOwnProperty.call(javaBackedData, k) ? javaBackedData[k] : def,
+      put: (k, v) => {
+        javaBackedData[k] = v;
+      },
+      remove: (k) => {
+        delete javaBackedData[k];
+      },
+      contains: (k) => Object.prototype.hasOwnProperty.call(javaBackedData, k),
+      clear: () => {}
+    })
+  });
+
+  const store = createSettingsStore(adapter);
+  const cfg = store.getConfig();
+
+  assert.equal(cfg.model, "gemini-4-neon");
+  assert.equal(cfg.thinkingLevel, "high");
+  assert.equal(cfg.updateChannel, "development");
+  assert.equal(cfg.floatingDockEdge, "right");
+  assert.deepEqual(cfg.availableModels, ["gemini-4-neon", "gemini-2.5-pro"]);
+  assert.deepEqual(cfg.recentPrompts, ["최근 명령 1", "최근 명령 2"]);
+});
+
 test("maskSensitiveText and sanitizeLogData redact API keys, headers, Bearer tokens, and PII", () => {
   const raw =
     "header x-goog-api-key: AIzaSyDummySecretKey1234567890abc, " +

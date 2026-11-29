@@ -89,14 +89,65 @@ function buildDefaultConfig() {
   };
 }
 
+function coerceString(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value !== null && value !== undefined && typeof value === "object" && typeof value.toString === "function") {
+    try {
+      const str = String(value);
+      return str === "[object Object]" ? "" : str;
+    } catch (err) {
+      return "";
+    }
+  }
+  return "";
+}
+
+function coerceArray(value) {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (value && typeof value === "object") {
+    if (typeof value.size === "function" && typeof value.get === "function") {
+      const listCopy = [];
+      const len = Number(value.size()) || 0;
+      for (let i = 0; i < len; i += 1) {
+        listCopy.push(value.get(i));
+      }
+      return listCopy;
+    }
+    if (typeof value.length === "number" && value.length >= 0) {
+      const arrCopy = [];
+      for (let j = 0; j < value.length; j += 1) {
+        arrCopy.push(value[j]);
+      }
+      return arrCopy;
+    }
+  }
+  const asStr = coerceString(value).trim();
+  if (asStr && asStr.charAt(0) === "[") {
+    try {
+      const parsed = JSON.parse(asStr);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch (err) {
+      return [];
+    }
+  }
+  return [];
+}
+
 function sanitizeStringList(list) {
-  if (!Array.isArray(list)) {
+  const arr = coerceArray(list);
+  if (!arr.length) {
     return [];
   }
   const seen = {};
   const result = [];
-  for (let i = 0; i < list.length; i += 1) {
-    const item = String(list[i] || "").trim();
+  for (let i = 0; i < arr.length; i += 1) {
+    const item = coerceString(arr[i]).trim();
     if (item && !seen[item]) {
       seen[item] = true;
       result.push(item);
@@ -119,11 +170,11 @@ function createSettingsStore(adapter) {
 
   function getApiKey() {
     const raw = secretsStorage.get(API_KEY_STORAGE_KEY, "");
-    return typeof raw === "string" ? raw.trim() : "";
+    return coerceString(raw).trim();
   }
 
   function setApiKey(apiKey) {
-    const normalized = typeof apiKey === "string" ? apiKey.trim() : "";
+    const normalized = coerceString(apiKey).trim();
     if (!normalized) {
       secretsStorage.remove(API_KEY_STORAGE_KEY);
       return false;
@@ -164,14 +215,25 @@ function createSettingsStore(adapter) {
           if (!isNaN(parsed) && isFinite(parsed)) {
             config[key] = key === "floatingDockYRatio" ? clampDockYRatio(parsed) : parsed;
           }
-        } else if (typeof storedValue === "string") {
+        } else {
+          const strVal = coerceString(storedValue).trim();
           if (key === "floatingDockEdge") {
-            const lowerEdge = storedValue.trim().toLowerCase();
+            const lowerEdge = strVal.toLowerCase();
             if (DEFAULT_DOCK_EDGES.indexOf(lowerEdge) !== -1) {
               config[key] = lowerEdge;
             }
-          } else {
-            config[key] = storedValue;
+          } else if (key === "updateChannel") {
+            const lowerChannel = strVal.toLowerCase();
+            if (DEFAULT_UPDATE_CHANNELS.indexOf(lowerChannel) !== -1) {
+              config[key] = lowerChannel;
+            }
+          } else if (key === "thinkingLevel") {
+            const lowerLevel = strVal.toLowerCase();
+            if (DEFAULT_THINKING_LEVELS.indexOf(lowerLevel) !== -1) {
+              config[key] = lowerLevel;
+            }
+          } else if (strVal) {
+            config[key] = strVal;
           }
         }
       }

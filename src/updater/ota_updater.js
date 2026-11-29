@@ -923,7 +923,7 @@ function createOtaUpdater(options) {
         };
       }
 
-      emitProgress(onProgress, "stop_service", "실행 중인 플로팅 서비스 중지 중...");
+      emitProgress(onProgress, "stop_service", "실행 중인 매크로 종료 중...");
       stopFloatingServiceIfRunning();
 
       emitProgress(onProgress, "swap", "백업 생성 및 파일 교체 중...");
@@ -1008,7 +1008,7 @@ function createOtaUpdater(options) {
       };
     }
 
-    emitProgress(onProgress, "stop_service", "실행 중인 플로팅 서비스 중지 중...");
+    emitProgress(onProgress, "stop_service", "실행 중인 매크로 종료 중...");
     stopFloatingServiceIfRunning();
 
     const tempCurrentRoot = joinFsPath(rootPath, ROLLBACK_TMP_DIR);
