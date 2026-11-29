@@ -1,15 +1,181 @@
 "use strict";
 
 /**
- * On-demand Vision Capture (OpenCV-free)
- * - Requests MediaProjection permission only on demand and caches denial per session
- * - Hides floating overlay (View.INVISIBLE) before capture and ALWAYS restores in finally
+ * On-demand Hybrid Vision Capture (OpenCV-free)
+ * - Android 14+ (API 34+): prefers AccessibilityService.takeScreenshotOfWindow()
+ *   so floating overlays stay visible without flicker and no MediaProjection prompt is needed
+ * - Android 13 and below (or fallback on window capture failure):
+ *   requests MediaProjection permission only on demand (caching denial per session),
+ *   hides floating overlay (View.INVISIBLE) before capture and ALWAYS restores in finally
  * - Scales & JPEG-compresses via Android Bitmap.createScaledBitmap + ByteArrayOutputStream
  * - Automatically falls back to UI-tree-only mode on FLAG_SECURE or permission denial
  */
 
+const { isSystemUiPackage } = require("./ui_dumper");
+
 const DEFAULT_MAX_WIDTH = 720;
 const DEFAULT_JPEG_QUALITY = 75;
+const WINDOW_CAPTURE_MIN_SDK = 34;
+const ACCESSIBILITY_WINDOW_TYPE_APPLICATION = 1;
+const ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS = 2;
+const ERROR_TAKE_SCREENSHOT_SECURE_WINDOW = 6;
+const DEFAULT_WINDOW_CAPTURE_TIMEOUT_MS = 3000;
+
+function readWindowProp(win, methodName, propName) {
+  if (!win || typeof win !== "object") {
+    return undefined;
+  }
+  if (methodName && typeof win[methodName] === "function") {
+    try {
+      return win[methodName]();
+    } catch (err) {
+      return undefined;
+    }
+  }
+  if (propName && win[propName] !== undefined) {
+    return win[propName];
+  }
+  return undefined;
+}
+
+function readWindowBounds(win) {
+  if (!win || typeof win !== "object") {
+    return null;
+  }
+  if (
+    typeof win.getBoundsInScreen === "function" &&
+    typeof android !== "undefined" &&
+    android &&
+    android.graphics &&
+    android.graphics.Rect
+  ) {
+    try {
+      const rect = new android.graphics.Rect();
+      win.getBoundsInScreen(rect);
+      return [Number(rect.left) || 0, Number(rect.top) || 0, Number(rect.right) || 0, Number(rect.bottom) || 0];
+    } catch (err) {
+      // Fall through to plain property check
+    }
+  }
+  const rawBounds = win.bounds !== undefined ? win.bounds : readWindowProp(win, "bounds", "boundsInScreen");
+  if (Array.isArray(rawBounds) && rawBounds.length >= 4) {
+    return [
+      Number(rawBounds[0]) || 0,
+      Number(rawBounds[1]) || 0,
+      Number(rawBounds[2]) || 0,
+      Number(rawBounds[3]) || 0
+    ];
+  }
+  if (rawBounds && typeof rawBounds === "object" && rawBounds.left !== undefined) {
+    return [
+      Number(rawBounds.left) || 0,
+      Number(rawBounds.top) || 0,
+      Number(rawBounds.right) || 0,
+      Number(rawBounds.bottom) || 0
+    ];
+  }
+  return null;
+}
+
+function readWindowPackageName(win) {
+  const direct = readWindowProp(win, "getPackageName", "packageName");
+  if (direct) {
+    return String(direct).trim();
+  }
+  const root = readWindowProp(win, "getRoot", "root");
+  if (root && typeof root === "object") {
+    const rootPkg = readWindowProp(root, "getPackageName", "packageName");
+    if (rootPkg) {
+      return String(rootPkg).trim();
+    }
+  }
+  return "";
+}
+
+function selectTargetApplicationWindow(windows, selfPackage) {
+  if (!Array.isArray(windows) || windows.length === 0) {
+    return null;
+  }
+
+  const normalizedSelf = String(selfPackage || "").trim().toLowerCase();
+  const candidates = [];
+
+  for (let i = 0; i < windows.length; i += 1) {
+    const win = windows[i];
+    if (!win || typeof win !== "object") {
+      continue;
+    }
+
+    const rawType = readWindowProp(win, "getType", "type");
+    const winType = rawType !== undefined ? Number(rawType) : NaN;
+    if (winType !== ACCESSIBILITY_WINDOW_TYPE_APPLICATION) {
+      continue;
+    }
+
+    const rawId = readWindowProp(win, "getId", "id");
+    const winId = rawId !== undefined ? Number(rawId) : NaN;
+    if (!isFinite(winId) || winId < 0) {
+      continue;
+    }
+
+    const packageName = readWindowPackageName(win);
+    const normalizedPkg = packageName.toLowerCase();
+    if (normalizedSelf && normalizedPkg === normalizedSelf) {
+      continue;
+    }
+    if (normalizedPkg && isSystemUiPackage(normalizedPkg)) {
+      continue;
+    }
+
+    const bounds = readWindowBounds(win);
+    let area = 0;
+    if (bounds) {
+      const width = bounds[2] - bounds[0];
+      const height = bounds[3] - bounds[1];
+      if (width <= 0 || height <= 0) {
+        continue;
+      }
+      area = width * height;
+    }
+
+    const active = Boolean(readWindowProp(win, "isActive", "active"));
+    const focused = Boolean(readWindowProp(win, "isFocused", "focused"));
+    const rawLayer = readWindowProp(win, "getLayer", "layer");
+    const layer = rawLayer !== undefined && isFinite(Number(rawLayer)) ? Number(rawLayer) : 0;
+
+    candidates.push({
+      id: Math.floor(winId),
+      packageName: packageName,
+      layer: layer,
+      active: active || focused,
+      bounds: bounds,
+      _area: area
+    });
+  }
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  candidates.sort(function (a, b) {
+    if (a.active !== b.active) {
+      return a.active ? -1 : 1;
+    }
+    if (a.layer !== b.layer) {
+      return b.layer - a.layer;
+    }
+    return b._area - a._area;
+  });
+
+  const best = candidates[0];
+  return {
+    id: best.id,
+    packageName: best.packageName,
+    layer: best.layer,
+    active: best.active,
+    bounds: best.bounds
+  };
+}
 
 function shouldUseVisionFallback(screenDump, options) {
   const opts = options || {};
@@ -125,9 +291,199 @@ function createVisionCapture(options) {
       ? Math.floor(opts.jpegQuality)
       : DEFAULT_JPEG_QUALITY;
   const hideDelayMs = typeof opts.hideDelayMs === "number" && opts.hideDelayMs >= 0 ? opts.hideDelayMs : 120;
+  const enableWindowCapture = opts.enableWindowCapture !== false;
+  const windowCaptureTimeoutMs =
+    typeof opts.windowCaptureTimeoutMs === "number" && opts.windowCaptureTimeoutMs > 0
+      ? Math.floor(opts.windowCaptureTimeoutMs)
+      : DEFAULT_WINDOW_CAPTURE_TIMEOUT_MS;
 
   let permissionGranted = false;
   let permissionDeniedCached = false;
+  let windowCaptureUnsupportedCached = false;
+
+  function getAndroidSdkInt() {
+    if (typeof opts.getAndroidSdkIntFn === "function") {
+      return Number(opts.getAndroidSdkIntFn()) || 0;
+    }
+    if (adapter && typeof adapter.getAndroidSdkInt === "function") {
+      return Number(adapter.getAndroidSdkInt()) || 0;
+    }
+    return 0;
+  }
+
+  function getAccessibilityWindows() {
+    if (typeof opts.getAccessibilityWindowsFn === "function") {
+      return opts.getAccessibilityWindowsFn() || [];
+    }
+    if (adapter && typeof adapter.getAccessibilityWindows === "function") {
+      return adapter.getAccessibilityWindows() || [];
+    }
+    return [];
+  }
+
+  function getSelfPackageName() {
+    if (opts.selfPackage !== undefined) {
+      return String(opts.selfPackage || "");
+    }
+    if (adapter && typeof adapter.getSelfPackageName === "function") {
+      return String(adapter.getSelfPackageName() || "");
+    }
+    return "";
+  }
+
+  function encodeCapturedRaw(rawImage) {
+    // Support pre-encoded mock response for Node.js tests
+    if (typeof opts.encodeBitmapFn === "function") {
+      const encoded = opts.encodeBitmapFn(rawImage, maxWidth, jpegQuality);
+      return {
+        base64: encoded.base64,
+        mimeType: encoded.mimeType || "image/jpeg",
+        width: encoded.width,
+        height: encoded.height
+      };
+    }
+
+    if (typeof rawImage.base64 === "string") {
+      return {
+        base64: rawImage.base64,
+        mimeType: rawImage.mimeType || "image/jpeg",
+        width: rawImage.width || maxWidth,
+        height: rawImage.height || 0
+      };
+    }
+
+    const bitmap =
+      typeof rawImage.getBitmap === "function" ? rawImage.getBitmap() : rawImage;
+    return encodeBitmapOpenCvFree(bitmap, maxWidth, jpegQuality);
+  }
+
+  function recycleRawSafely(rawImage) {
+    if (!rawImage || typeof rawImage !== "object") {
+      return;
+    }
+    if (typeof rawImage.recycle === "function") {
+      try {
+        rawImage.recycle();
+      } catch (recErr) {
+        // Ignore recycle error
+      }
+    }
+    if (rawImage.bitmap && typeof rawImage.bitmap.recycle === "function") {
+      try {
+        rawImage.bitmap.recycle();
+      } catch (bitmapRecErr) {
+        // Ignore bitmap recycle error
+      }
+    }
+  }
+
+  function tryWindowScreenshot(token) {
+    if (!enableWindowCapture || windowCaptureUnsupportedCached) {
+      return { handled: false };
+    }
+
+    const sdkInt = getAndroidSdkInt();
+    if (sdkInt < WINDOW_CAPTURE_MIN_SDK) {
+      return { handled: false };
+    }
+
+    const windows = getAccessibilityWindows();
+    const target = selectTargetApplicationWindow(windows, getSelfPackageName());
+    if (!target) {
+      return { handled: false };
+    }
+
+    if (token && typeof token.throwIfCancelled === "function") {
+      token.throwIfCancelled();
+    }
+
+    const takeFn =
+      typeof opts.takeWindowScreenshotFn === "function"
+        ? opts.takeWindowScreenshotFn
+        : adapter && typeof adapter.takeScreenshotOfWindow === "function"
+          ? function (winId, winOpts) {
+              return adapter.takeScreenshotOfWindow(winId, winOpts);
+            }
+          : null;
+
+    if (!takeFn) {
+      return { handled: false };
+    }
+
+    let winRes = null;
+    try {
+      winRes = takeFn(target.id, { timeoutMs: windowCaptureTimeoutMs });
+      if (token && typeof token.throwIfCancelled === "function") {
+        token.throwIfCancelled();
+      }
+
+      if (winRes && winRes.ok) {
+        const rawPayload = winRes.bitmap !== undefined ? winRes.bitmap : winRes;
+        const encoded = encodeCapturedRaw(rawPayload);
+        return {
+          handled: true,
+          response: {
+            ok: true,
+            base64: encoded.base64,
+            mimeType: encoded.mimeType,
+            width: encoded.width,
+            height: encoded.height,
+            fallbackToUiTreeOnly: false,
+            method: "accessibility_window",
+            windowId: target.id,
+            windowBounds: target.bounds
+          }
+        };
+      }
+
+      const errorCode = winRes && winRes.errorCode !== undefined ? Number(winRes.errorCode) : undefined;
+      const reason = winRes && winRes.reason ? String(winRes.reason) : "";
+
+      if (reason === "flag_secure" || errorCode === ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+        return {
+          handled: true,
+          response: {
+            ok: false,
+            reason: "flag_secure",
+            errorCode: errorCode,
+            fallbackToUiTreeOnly: true,
+            method: "accessibility_window"
+          }
+        };
+      }
+
+      if (
+        reason === "no_accessibility_access" ||
+        reason === "unsupported" ||
+        errorCode === ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS
+      ) {
+        windowCaptureUnsupportedCached = true;
+      }
+
+      return { handled: false };
+    } catch (err) {
+      if (err && err.isCancelledError) {
+        throw err;
+      }
+      if (token && typeof token.isCancelled === "function" && token.isCancelled()) {
+        token.throwIfCancelled();
+      }
+      if (isFlagSecureError(err)) {
+        return {
+          handled: true,
+          response: {
+            ok: false,
+            reason: "flag_secure",
+            fallbackToUiTreeOnly: true,
+            method: "accessibility_window"
+          }
+        };
+      }
+      return { handled: false };
+    } finally {
+      recycleRawSafely(winRes);
+    }
+  }
 
   function requestCapturePermission() {
     if (permissionGranted) {
@@ -180,6 +536,11 @@ function createVisionCapture(options) {
       token.throwIfCancelled();
     }
 
+    const winAttempt = tryWindowScreenshot(token);
+    if (winAttempt.handled) {
+      return winAttempt.response;
+    }
+
     if (permissionDeniedCached) {
       return {
         ok: false,
@@ -225,40 +586,15 @@ function createVisionCapture(options) {
         };
       }
 
-      // Support pre-encoded mock response for Node.js tests
-      if (typeof opts.encodeBitmapFn === "function") {
-        const encoded = opts.encodeBitmapFn(rawImage, maxWidth, jpegQuality);
-        return {
-          ok: true,
-          base64: encoded.base64,
-          mimeType: encoded.mimeType || "image/jpeg",
-          width: encoded.width,
-          height: encoded.height,
-          fallbackToUiTreeOnly: false
-        };
-      }
-
-      if (typeof rawImage.base64 === "string") {
-        return {
-          ok: true,
-          base64: rawImage.base64,
-          mimeType: rawImage.mimeType || "image/jpeg",
-          width: rawImage.width || maxWidth,
-          height: rawImage.height || 0,
-          fallbackToUiTreeOnly: false
-        };
-      }
-
-      const bitmap =
-        typeof rawImage.getBitmap === "function" ? rawImage.getBitmap() : rawImage;
-      const encodedNative = encodeBitmapOpenCvFree(bitmap, maxWidth, jpegQuality);
+      const encoded = encodeCapturedRaw(rawImage);
       return {
         ok: true,
-        base64: encodedNative.base64,
-        mimeType: encodedNative.mimeType,
-        width: encodedNative.width,
-        height: encodedNative.height,
-        fallbackToUiTreeOnly: false
+        base64: encoded.base64,
+        mimeType: encoded.mimeType,
+        width: encoded.width,
+        height: encoded.height,
+        fallbackToUiTreeOnly: false,
+        method: "media_projection"
       };
     } catch (err) {
       if (err && err.isCancelledError) {
@@ -274,13 +610,7 @@ function createVisionCapture(options) {
         fallbackToUiTreeOnly: true
       };
     } finally {
-      if (rawImage && typeof rawImage.recycle === "function") {
-        try {
-          rawImage.recycle();
-        } catch (recErr) {
-          // Ignore recycle error
-        }
-      }
+      recycleRawSafely(rawImage);
       if (overlayHidden && overlayController && typeof overlayController.setVisible === "function") {
         try {
           overlayController.setVisible(true);
@@ -294,6 +624,7 @@ function createVisionCapture(options) {
   function resetPermissionCache() {
     permissionGranted = false;
     permissionDeniedCached = false;
+    windowCaptureUnsupportedCached = false;
   }
 
   return {
@@ -308,6 +639,8 @@ function createVisionCapture(options) {
 module.exports = {
   DEFAULT_MAX_WIDTH: DEFAULT_MAX_WIDTH,
   DEFAULT_JPEG_QUALITY: DEFAULT_JPEG_QUALITY,
+  WINDOW_CAPTURE_MIN_SDK: WINDOW_CAPTURE_MIN_SDK,
+  selectTargetApplicationWindow: selectTargetApplicationWindow,
   shouldUseVisionFallback: shouldUseVisionFallback,
   createVisionCapture: createVisionCapture
 };

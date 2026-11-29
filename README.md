@@ -9,7 +9,7 @@ AI-powered Android UI automation & macro agent built on **AutoJs6** (Mozilla Rhi
 ## 핵심 기능 (5대 MVP 목표)
 
 1. **자연어 기반 AI 매크로 실행 (Agent Mode):** Gemini Structured JSON API(`GET /v1beta/models` 최신 모델 자동 조회 + 실패 시 `gemini-4-hydrogen` / `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-argon` 기본 프리셋 폴백)가 현재 앱 UI 트리를 분석해 13종 Action DSL로 탐색·실행합니다.
-2. **화면 인식 최적화 & 온디맨드 Vision 폴백:** AutoJs6 `UiObject`와 Android 기본 `AccessibilityNodeInfo`(`getWindows()` + `getRootInActiveWindow()` 폴백)를 모두 지원하며, 자기 패키지 오버레이와 시스템 UI를 제외한 경량 UI 트리 압축, PII 자동 마스킹, 무-OpenCV Android `Bitmap` 기반 온디맨드 화면 캡처 폴백을 제공합니다.
+2. **화면 인식 최적화 & 온디맨드 Vision 폴백:** AutoJs6 `UiObject`와 Android 기본 `AccessibilityNodeInfo`(`getWindows()` + `getRootInActiveWindow()` 폴백)를 모두 지원하며, 자기 패키지 오버레이와 시스템 UI를 제외한 경량 UI 트리 압축, PII 자동 마스킹, 무-OpenCV Android `Bitmap` 기반 온디맨드 화면 캡처 폴백을 제공합니다. Android 14+(API 34+)에서는 `AccessibilityService.takeScreenshotOfWindow()`로 플로팅 창 숨김·`MediaProjection` 팝업 없이 대상 앱 윈도우만 직접 캡처하고, Android 9~13 또는 캡처 실패 시 기존 오버레이 숨김 + `MediaProjection`으로 자동 폴백합니다.
 3. **상태 안정화 & 조기 종료 대기 (`waiter.js`):** 고정 `sleep()` 대신 구조 해시(FNV-1a) 2회 안정화, 로딩 인디케이터 차단, `expectedSelector` 출현+좌표 안정화 조기 종료를 지원합니다.
 4. **내부 스크롤 엔진 & 화이트리스트 정수 연산기:** `RecyclerView`/`ScrollView`의 중복·동명이인(복합키) 방지 스캔, 70%→30% overlap 스와이프 폴백, Stale Node 방지 재조회, 총합 검증과 함께 `eval()` 없이 동작하는 정수 $O(N \log N)$ Water-filling 균등 정산 알고리즘을 내장합니다.
 5. **매크로 컴파일 & 로컬 고속 재생 (Replay + Self-Healing):** 성공 트레이스에서 휘발성 `nodeIndex`를 완전 제거해 `schemaVersion: 1` 파라미터화 매크로로 저장하고, 반복 실행 시 API 호출 없이 고속 재생하며 예외 상황에서만 단발 `ai_heal`을 수행합니다.
