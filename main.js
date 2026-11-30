@@ -254,7 +254,8 @@ function renderMainUi() {
       `        <text text="최대 실행 단계 수 (기본 25, 1~200)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
       `        <input id="etMaxSteps" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
       `        <Switch id="swPiiMasking" w="*" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" textColor="${theme.body}" marginBottom="6"/>` +
-      `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="8"/>` +
+      `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="6"/>` +
+      `        <Switch id="swSkipPermissions" w="*" text="Skip permissions (안전 모드 OFF 시 승인 없이 자동 진행)" textColor="${theme.body}" marginBottom="8"/>` +
       '        <button id="btnSaveConfig" w="*" text="설정 저장" style="Widget.AppCompat.Button.Colored"/>' +
       "      </vertical>" +
       "    </card>" +
@@ -500,12 +501,43 @@ function renderMainUi() {
       }
       ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
       ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
+      if (ui.swSkipPermissions) {
+        ui.swSkipPermissions.setChecked(Boolean(cfg.skipPermissions));
+      }
+      syncSkipPermissionsUiState();
 
       const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
       setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
     } finally {
       isHydratingUi = false;
     }
+  }
+
+  function syncSkipPermissionsUiState() {
+    if (!ui.swSkipPermissions || !ui.swStopBeforePay) {
+      return;
+    }
+    const safeModeOn = Boolean(ui.swStopBeforePay.isChecked());
+    try {
+      if (typeof ui.swSkipPermissions.setEnabled === "function") {
+        ui.swSkipPermissions.setEnabled(!safeModeOn);
+      }
+      if (typeof ui.swSkipPermissions.setAlpha === "function") {
+        ui.swSkipPermissions.setAlpha(safeModeOn ? 0.5 : 1.0);
+      }
+    } catch (err) {
+      // Ignore view state update error outside Android runtime
+    }
+  }
+
+  try {
+    if (ui.swStopBeforePay && typeof ui.swStopBeforePay.on === "function") {
+      ui.swStopBeforePay.on("check", function () {
+        syncSkipPermissionsUiState();
+      });
+    }
+  } catch (err) {
+    // Ignore switch listener error outside Android runtime
   }
 
   function persistCurrentConfigFromUi() {
@@ -536,7 +568,8 @@ function renderMainUi() {
       maxApiCalls: maxSteps,
       updateChannel: selectedChannel,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
-      stopBeforePay: Boolean(ui.swStopBeforePay.isChecked())
+      stopBeforePay: Boolean(ui.swStopBeforePay.isChecked()),
+      skipPermissions: ui.swSkipPermissions ? Boolean(ui.swSkipPermissions.isChecked()) : false
     });
 
     adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });

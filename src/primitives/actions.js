@@ -321,7 +321,8 @@ function tap(adapter, selector, options) {
         targetNode: resolved.node || selector,
         blockedPackages: gCtx.blockedPackages,
         customSensitiveKeywords: gCtx.customSensitiveKeywords,
-        stopBeforePay: gCtx.stopBeforePay
+        stopBeforePay: gCtx.stopBeforePay,
+        skipPermissions: gCtx.skipPermissions
       }
     );
     if (guardResult.decision !== "allow") {

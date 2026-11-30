@@ -89,8 +89,14 @@ function createConfirmDialog(options) {
     };
 
     if (!params.stopBeforePay || params.allowOneTimeOverride) {
-      buildOpts.positive = "이번 1회 승인 실행";
+      buildOpts.positive = params.positiveText || "승인 후 계속 진행";
     }
+
+    const rejectResult = {
+      approved: false,
+      stoppedBeforePay: Boolean(params.stopBeforePay),
+      reason: params.stopBeforePay ? "stop_before_pay" : "user_rejected"
+    };
 
     runUi(function () {
       try {
@@ -100,11 +106,13 @@ function createConfirmDialog(options) {
             finish({ approved: true, stoppedBeforePay: false, reason: "user_approved" });
           })
           .on("negative", function () {
-            finish({
-              approved: false,
-              stoppedBeforePay: Boolean(params.stopBeforePay),
-              reason: params.stopBeforePay ? "stop_before_pay" : "user_rejected"
-            });
+            finish(rejectResult);
+          })
+          .on("cancel", function () {
+            finish(rejectResult);
+          })
+          .on("dismiss", function () {
+            finish(rejectResult);
           })
           .show();
       } catch (err) {
@@ -116,6 +124,15 @@ function createConfirmDialog(options) {
       try {
         latch["await"]();
       } catch (interrupted) {
+        if (nativeDialog && typeof nativeDialog.dismiss === "function") {
+          runUi(function () {
+            try {
+              nativeDialog.dismiss();
+            } catch (err2) {
+              // Ignore dismiss error
+            }
+          });
+        }
         finish({ approved: false, cancelled: true, reason: "interrupted" });
       }
     }

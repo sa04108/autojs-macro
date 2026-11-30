@@ -272,6 +272,7 @@ function createFloatingServiceController(adapter, deps) {
           typeof adapter.hasAccessibility === "function" ? adapter.hasAccessibility() : false,
         hasApiKey: settingsStore.hasApiKey(),
         stopBeforePay: Boolean(currentConfig.stopBeforePay),
+        skipPermissions: Boolean(currentConfig.skipPermissions),
         model: currentConfig.model
       });
     }
@@ -1410,7 +1411,8 @@ function createFloatingServiceController(adapter, deps) {
       logger.info("config_reloaded", {
         model: currentConfig.model,
         piiMaskingEnabled: currentConfig.piiMaskingEnabled,
-        stopBeforePay: currentConfig.stopBeforePay
+        stopBeforePay: currentConfig.stopBeforePay,
+        skipPermissions: currentConfig.skipPermissions
       });
     });
 

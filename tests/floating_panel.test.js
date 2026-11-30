@@ -986,3 +986,35 @@ test("floating_panel log/test sub-tabs, half-screen panel height cap, and landsc
     mock.restore();
   }
 });
+
+test("floating_panel renders Skip permissions badge when stopBeforePay is false and skipPermissions is true", () => {
+  const mock = makeMockPanelRuntime();
+  try {
+    const adapter = createAutoJsAdapter({ now: () => 10000 });
+    const panel = createFloatingPanel({ adapter });
+    panel.show();
+    panel.setMode("panel");
+
+    panel.setContextInfo({
+      hasAccessibility: true,
+      hasApiKey: true,
+      stopBeforePay: false,
+      skipPermissions: true,
+      model: "gemini-2.5-flash"
+    });
+    assert.equal(mock.textMap.tvReadinessBadge, "⚡ Skip permissions");
+    assert.equal(mock.textMap.tvAiMeta.includes("Skip permissions ON"), true);
+
+    // Safe mode ON takes precedence over skipPermissions
+    panel.setContextInfo({
+      stopBeforePay: true,
+      skipPermissions: true
+    });
+    assert.equal(mock.textMap.tvReadinessBadge, "안전모드 ON");
+    assert.equal(mock.textMap.tvAiMeta.includes("결제 직전 정지 ON"), true);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});

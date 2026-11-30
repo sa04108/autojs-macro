@@ -957,3 +957,101 @@ test("playMacro avoids false screen_mismatch on dynamic screens, retries locally
   assert.equal(wrongIconClicks, 0);
   assert.equal(rightIconClicks, 1);
 });
+
+test("playMacro waits for user approval and continues remaining steps on approve, and bypasses prompts when skipPermissions=true with stopBeforePay=false", () => {
+  const clicked = [];
+  const approvalRequests = [];
+
+  const adapter = createAutoJsAdapter({
+    getWindows: () => [
+      {
+        packageName: "com.example.meal",
+        children: [
+          {
+            packageName: "com.example.meal",
+            id: "btn_pay",
+            text: "결제하기",
+            clickable: true,
+            bounds: [0, 0, 200, 80],
+            click: () => {
+              clicked.push("pay");
+              return true;
+            }
+          },
+          {
+            packageName: "com.example.meal",
+            id: "btn_done",
+            text: "영수증 닫기",
+            clickable: true,
+            bounds: [0, 100, 200, 180],
+            click: () => {
+              clicked.push("done");
+              return true;
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const macro = {
+    schemaVersion: 1,
+    id: "recorded_sensitive_flow",
+    name: "직접 녹화 결제 흐름",
+    steps: [
+      { type: "confirm_user", summaryMessage: "결제 진행 확인", stopBeforeFinalTap: true },
+      { type: "tap", selector: { id: "btn_pay" } },
+      { type: "tap", selector: { id: "btn_done" } }
+    ]
+  };
+
+  // 1. Safe mode ON: requests approval with allowOneTimeOverride=true, waits, and continues to remaining steps when user approves
+  const approveDialog = createConfirmDialog({
+    uiPresenter: {
+      presentApproval: (req) => {
+        approvalRequests.push(req);
+        return { approved: true, stoppedBeforePay: false, reason: "user_approved" };
+      }
+    }
+  });
+
+  const continuedRes = playMacro({
+    macro,
+    adapter,
+    confirmDialog: approveDialog,
+    config: { stopBeforePay: true, skipPermissions: false }
+  });
+  assert.equal(continuedRes.ok, true);
+  assert.equal(continuedRes.status, "finished");
+  assert.equal(approvalRequests.length, 2);
+  assert.equal(approvalRequests[0].allowOneTimeOverride, true);
+  assert.equal(approvalRequests[1].allowOneTimeOverride, true);
+  assert.deepEqual(clicked, ["pay", "done"]);
+
+  // 2. Safe mode OFF + skipPermissions ON: runs entire macro with 0 approval prompts
+  clicked.length = 0;
+  approvalRequests.length = 0;
+  const skipRes = playMacro({
+    macro,
+    adapter,
+    confirmDialog: approveDialog,
+    config: { stopBeforePay: false, skipPermissions: true }
+  });
+  assert.equal(skipRes.ok, true);
+  assert.equal(skipRes.status, "finished");
+  assert.equal(approvalRequests.length, 0);
+  assert.deepEqual(clicked, ["pay", "done"]);
+
+  // 3. Safe mode ON + skipPermissions ON: safe mode wins and still prompts for approval
+  clicked.length = 0;
+  approvalRequests.length = 0;
+  const safeWinsRes = playMacro({
+    macro,
+    adapter,
+    confirmDialog: approveDialog,
+    config: { stopBeforePay: true, skipPermissions: true }
+  });
+  assert.equal(safeWinsRes.ok, true);
+  assert.equal(approvalRequests.length, 2);
+  assert.deepEqual(clicked, ["pay", "done"]);
+});

@@ -257,6 +257,7 @@ function evaluateActionGuard(action, ctx) {
   const blockedPackages = contextObj.blockedPackages || [];
   const customSensitiveKeywords = contextObj.customSensitiveKeywords || [];
   const stopBeforePay = contextObj.stopBeforePay !== undefined ? Boolean(contextObj.stopBeforePay) : true;
+  const skipPermissions = Boolean(contextObj.skipPermissions) && !stopBeforePay;
 
   // 1. Package blocklist always takes highest priority
   if (isBlockedPackage(currentPackage, blockedPackages)) {
@@ -278,6 +279,12 @@ function evaluateActionGuard(action, ctx) {
 
   // 2. Explicit confirm_user action
   if (safeAction.type === "confirm_user") {
+    if (skipPermissions) {
+      return {
+        decision: "allow",
+        reason: "skip_permissions"
+      };
+    }
     if (stopBeforePay || safeAction.stopBeforeFinalTap) {
       return {
         decision: "stop_before_pay",
@@ -297,6 +304,15 @@ function evaluateActionGuard(action, ctx) {
     const hit = nodeCheck.isSensitive ? nodeCheck : selectorCheck;
 
     if (hit.isSensitive) {
+      if (skipPermissions) {
+        return {
+          decision: "allow",
+          reason: "skip_permissions",
+          matchedKeyword: hit.matchedKeyword,
+          matchedField: hit.matchedField,
+          matchedKeywords: hit.matchedKeywords
+        };
+      }
       return {
         decision: stopBeforePay ? "stop_before_pay" : "require_confirm",
         reason: "sensitive_target",

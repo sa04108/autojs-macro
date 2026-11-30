@@ -222,6 +222,7 @@ function createFloatingPanel(deps) {
     hasAccessibility: true,
     hasApiKey: true,
     stopBeforePay: true,
+    skipPermissions: false,
     model: "gemini-2.5-flash"
   };
 
@@ -1538,10 +1539,23 @@ function createFloatingPanel(deps) {
     const pkg = contextInfo.targetPackage ? String(contextInfo.targetPackage) : "";
     const pkgLabel = pkg ? `대상: ${pkg}` : "대상: 자동화할 앱을 열어주세요";
 
+    const effectiveSkipPermissions = !contextInfo.stopBeforePay && Boolean(contextInfo.skipPermissions);
     let readyDotColor = COLORS.success;
-    let badgeText = contextInfo.stopBeforePay ? "안전모드 ON" : "안전모드 OFF";
-    let badgeTextColor = contextInfo.stopBeforePay ? "#86EFAC" : COLORS.textMuted;
-    let badgeBg = contextInfo.stopBeforePay ? COLORS.successSoft : COLORS.elevated;
+    let badgeText = contextInfo.stopBeforePay
+      ? "안전모드 ON"
+      : effectiveSkipPermissions
+        ? "⚡ Skip permissions"
+        : "안전모드 OFF";
+    let badgeTextColor = contextInfo.stopBeforePay
+      ? "#86EFAC"
+      : effectiveSkipPermissions
+        ? "#FDE68A"
+        : COLORS.textMuted;
+    let badgeBg = contextInfo.stopBeforePay
+      ? COLORS.successSoft
+      : effectiveSkipPermissions
+        ? COLORS.warningSoft
+        : COLORS.elevated;
 
     if (!contextInfo.hasAccessibility) {
       readyDotColor = COLORS.warning;
@@ -1556,7 +1570,11 @@ function createFloatingPanel(deps) {
     }
 
     const modelName = contextInfo.model || "gemini-2.5-flash";
-    const payMeta = contextInfo.stopBeforePay ? "결제 직전 정지 ON" : "결제 직전 정지 OFF";
+    const payMeta = contextInfo.stopBeforePay
+      ? "결제 직전 정지 ON"
+      : effectiveSkipPermissions
+        ? "Skip permissions ON"
+        : "결제 직전 정지 OFF";
 
     runUi(function () {
       try {
@@ -3055,6 +3073,9 @@ function createFloatingPanel(deps) {
     }
     if (ctx.stopBeforePay !== undefined) {
       contextInfo.stopBeforePay = Boolean(ctx.stopBeforePay);
+    }
+    if (ctx.skipPermissions !== undefined) {
+      contextInfo.skipPermissions = Boolean(ctx.skipPermissions);
     }
     if (ctx.model !== undefined) {
       contextInfo.model = String(ctx.model || "gemini-2.5-flash");
