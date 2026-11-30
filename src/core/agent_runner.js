@@ -256,6 +256,7 @@ function executeDslAction(rawAction, runtime) {
     ? config.customSensitiveKeywords
     : [];
   const stopBeforePay = config.stopBeforePay !== undefined ? Boolean(config.stopBeforePay) : true;
+  const skipPermissions = Boolean(config.skipPermissions) && !stopBeforePay;
 
   const currentPackage =
     (currentDump && currentDump.packageName) ||
@@ -303,7 +304,8 @@ function executeDslAction(rawAction, runtime) {
       currentPackage: currentPackage,
       blockedPackages: blockedPackages,
       customSensitiveKeywords: customSensitiveKeywords,
-      stopBeforePay: stopBeforePay
+      stopBeforePay: stopBeforePay,
+      skipPermissions: skipPermissions
     };
 
     const tapRes = actions.tap(adapter, action.selector, {
@@ -337,6 +339,7 @@ function executeDslAction(rawAction, runtime) {
                 `민감한 버튼(${(tapRes.node && (tapRes.node.text || tapRes.node.desc || tapRes.node.id)) || "대상"}) 클릭이 감지되었습니다.`,
               matchedKeyword: tapRes.guard.matchedKeyword,
               stopBeforePay: isStopMode,
+              allowOneTimeOverride: true,
               token: token
             })
           : { approved: false, stoppedBeforePay: isStopMode, reason: isStopMode ? "stop_before_pay" : "approval_required" };
@@ -352,10 +355,25 @@ function executeDslAction(rawAction, runtime) {
         };
       }
 
+      // Allow approval dialog to dismiss and target app window to regain focus before executing tap
+      if (adapter && typeof adapter.sleep === "function") {
+        try {
+          adapter.sleep(200);
+        } catch (sleepErr) {
+          if (token && typeof token.isCancelled === "function" && token.isCancelled()) {
+            token.throwIfCancelled();
+          }
+        }
+        if (token && typeof token.throwIfCancelled === "function") {
+          token.throwIfCancelled();
+        }
+      }
+
       // User explicitly approved this single sensitive tap
       const approvedTap = actions.tap(adapter, action.selector, {
         dump: currentDump,
         longClick: Boolean(action.longClick),
+        allowBoundsFallback: rt.allowBoundsFallback,
         token: token,
         waitForSettle: rt.settleOptions || false
       });
@@ -558,12 +576,22 @@ function executeDslAction(rawAction, runtime) {
   }
 
   if (action.type === "confirm_user") {
+    if (skipPermissions) {
+      return {
+        ok: true,
+        approved: true,
+        skippedPermission: true,
+        reason: "skip_permissions"
+      };
+    }
+
     const isStopMode = Boolean(stopBeforePay || action.stopBeforeFinalTap);
     const approval =
       confirmDialog && typeof confirmDialog.requestSensitiveApproval === "function"
         ? confirmDialog.requestSensitiveApproval({
             summaryMessage: action.summaryMessage,
             stopBeforePay: isStopMode,
+            allowOneTimeOverride: true,
             token: token
           })
         : { approved: false, stoppedBeforePay: isStopMode, reason: isStopMode ? "stop_before_pay" : "user_rejected" };

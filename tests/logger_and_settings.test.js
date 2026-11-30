@@ -102,6 +102,11 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   assert.equal(updated.thinkingLevel, "low");
   assert.equal(updated.thinkingBudget, 1024);
   assert.equal(updated.piiMaskingEnabled, false);
+  assert.equal(updated.skipPermissions, false);
+
+  const skipEnabled = store.updateConfig({ stopBeforePay: false, skipPermissions: true });
+  assert.equal(skipEnabled.stopBeforePay, false);
+  assert.equal(skipEnabled.skipPermissions, true);
   assert.equal(
     Object.prototype.hasOwnProperty.call(storagesByName[CONFIG_STORAGE_NAME]._raw, "apiKey"),
     false
@@ -149,6 +154,8 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
     "gemini-2.5-pro"
   ]);
   assert.equal(reset.piiMaskingEnabled, true);
+  assert.equal(reset.stopBeforePay, true);
+  assert.equal(reset.skipPermissions, false);
 
   store.clearApiKey();
   assert.equal(store.hasApiKey(), false);

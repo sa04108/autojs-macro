@@ -121,4 +121,33 @@ test("isBlockedPackage and evaluateActionGuard enforce block / stop_before_pay /
     { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: true }
   );
   assert.equal(resAllow.decision, "allow");
+
+  // Skip permissions allows sensitive tap and confirm_user when stopBeforePay=false
+  const resSkipTap = evaluateActionGuard(
+    { type: "tap", selector: { text: "결제하기" } },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: false, skipPermissions: true }
+  );
+  assert.equal(resSkipTap.decision, "allow");
+  assert.equal(resSkipTap.reason, "skip_permissions");
+
+  const resSkipConfirm = evaluateActionGuard(
+    { type: "confirm_user", summaryMessage: "최종 결제 확인", stopBeforeFinalTap: true },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: false, skipPermissions: true }
+  );
+  assert.equal(resSkipConfirm.decision, "allow");
+  assert.equal(resSkipConfirm.reason, "skip_permissions");
+
+  // Safe mode (stopBeforePay=true) always overrides skipPermissions=true
+  const resSafeWins = evaluateActionGuard(
+    { type: "tap", selector: { text: "결제하기" } },
+    { currentPackage: "com.example.meal", blockedPackages: blocked, stopBeforePay: true, skipPermissions: true }
+  );
+  assert.equal(resSafeWins.decision, "stop_before_pay");
+
+  // Blocked packages still block even when skipPermissions=true and stopBeforePay=false
+  const resSkipBlocked = evaluateActionGuard(
+    { type: "tap", selector: { text: "결제하기" } },
+    { currentPackage: "com.kakaobank.channel", blockedPackages: blocked, stopBeforePay: false, skipPermissions: true }
+  );
+  assert.equal(resSkipBlocked.decision, "block");
 });
