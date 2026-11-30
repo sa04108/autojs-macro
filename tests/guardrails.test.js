@@ -151,3 +151,47 @@ test("isBlockedPackage and evaluateActionGuard enforce block / stop_before_pay /
   );
   assert.equal(resSkipBlocked.decision, "block");
 });
+
+test("CancellationToken supports cooperative pause, resume, epoch tracking, and cancel-while-paused", () => {
+  const token = createCancellationToken();
+  const events = [];
+  token.onPauseChange((isPaused, reason) => {
+    events.push({ isPaused: isPaused, reason: reason });
+  });
+
+  assert.equal(token.isPaused(), false);
+  assert.equal(token.getPauseEpoch(), 0);
+  assert.equal(token.waitIfPaused(() => {}), false);
+
+  assert.equal(token.pause("user_input"), true);
+  assert.equal(token.pause("user_input"), false); // already paused
+  assert.equal(token.isPaused(), true);
+  assert.equal(token.getPauseReason(), "user_input");
+  assert.equal(token.getPauseEpoch(), 1);
+
+  let ticks = 0;
+  const waited = token.waitIfPaused(() => {
+    ticks += 1;
+    if (ticks === 3) {
+      token.resume();
+    }
+  }, 50);
+  assert.equal(waited, true);
+  assert.equal(ticks, 3);
+  assert.equal(token.isPaused(), false);
+  assert.deepEqual(events, [
+    { isPaused: true, reason: "user_input" },
+    { isPaused: false, reason: null }
+  ]);
+
+  // Cancelling while paused throws CancellationError inside waitIfPaused
+  token.pause("user_input");
+  assert.throws(
+    () => {
+      token.waitIfPaused(() => {
+        token.cancel("stop_clicked");
+      }, 50);
+    },
+    (err) => err && err.isCancelledError === true && err.reason === "stop_clicked"
+  );
+});

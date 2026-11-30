@@ -1055,3 +1055,69 @@ test("playMacro waits for user approval and continues remaining steps on approve
   assert.equal(approvalRequests.length, 2);
   assert.deepEqual(clicked, ["pay", "done"]);
 });
+
+test("playMacro pauses at step boundary when token is paused and continues after resume", () => {
+  const token = createCancellationToken();
+  const events = [];
+  let pauseSleeps = 0;
+
+  const adapter = createAutoJsAdapter({
+    getRootNode: () => ({
+    packageName: "com.example.app",
+    bounds: [0, 0, 1080, 2400],
+    children: [
+      {
+        text: "첫번째",
+        id: "btn_1",
+        className: "android.widget.Button",
+        clickable: true,
+        bounds: [10, 10, 200, 100],
+        click: () => {
+          events.push("step1");
+          // Simulate user touching screen right after step 1
+          token.pause("user_input");
+          return true;
+        }
+      },
+      {
+        text: "두번째",
+        id: "btn_2",
+        className: "android.widget.Button",
+        clickable: true,
+        bounds: [10, 120, 200, 220],
+        click: () => {
+          events.push("step2");
+          return true;
+        }
+      }
+    ]
+  })
+  });
+
+  adapter.sleep = () => {
+    if (token.isPaused()) {
+      pauseSleeps += 1;
+      if (pauseSleeps === 2) {
+        events.push("resumed");
+        token.resume();
+      }
+    }
+  };
+
+  const macro = {
+    schemaVersion: 1,
+    id: "m_pause",
+    name: "일시중지 테스트",
+    params: [],
+    steps: [
+      { type: "tap", selector: { id: "btn_1" }, onFailure: "abort" },
+      { type: "tap", selector: { id: "btn_2" }, onFailure: "abort" },
+      { type: "finish", resultMessage: "완료" }
+    ]
+  };
+
+  const res = playMacro({ macro, adapter, token });
+  assert.equal(res.ok, true);
+  assert.equal(pauseSleeps, 2);
+  assert.deepEqual(events, ["step1", "resumed", "step2"]);
+});

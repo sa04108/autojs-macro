@@ -21,7 +21,7 @@ function checkToken(token) {
 }
 
 function sleepWithCancelCheck(adapter, ms, token) {
-  checkToken(token);
+  guardrails.waitIfTokenPaused(token, adapter);
   if (!adapter || typeof adapter.sleep !== "function" || ms <= 0) {
     return;
   }
@@ -33,7 +33,7 @@ function sleepWithCancelCheck(adapter, ms, token) {
     }
     throw err;
   }
-  checkToken(token);
+  guardrails.waitIfTokenPaused(token, adapter);
 }
 
 function bindMacroParams(macro, paramValues, options) {
@@ -379,7 +379,7 @@ function playMacro(params) {
   }
 
   for (let i = 0; i < macro.steps.length; i += 1) {
-    checkToken(token);
+    guardrails.waitIfTokenPaused(token, adapter);
     const step = macro.steps[i];
     const stepStart = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
 
@@ -671,7 +671,7 @@ function playMacro(params) {
         const remainingSteps = macro.steps.slice(i + 1, i + 4);
 
         for (let attempt = 1; attempt <= maxHealAttempts && !execRes.ok; attempt += 1) {
-          checkToken(token);
+          guardrails.waitIfTokenPaused(token, adapter);
           emitProgress({
             source: "macro",
             phase: "ai_heal",

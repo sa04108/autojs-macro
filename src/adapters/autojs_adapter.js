@@ -551,6 +551,136 @@ function createAutoJsAdapter(overrides) {
       return false;
     },
 
+    // --- Soft keyboard (IME) window ---
+    getInputMethodWindowRoots: function () {
+      const TYPE_INPUT_METHOD = 2; // AccessibilityWindowInfo.TYPE_INPUT_METHOD
+      const wins = adapter.getAccessibilityWindows();
+      const roots = [];
+      for (let i = 0; i < wins.length; i += 1) {
+        const w = wins[i];
+        if (!w) {
+          continue;
+        }
+        try {
+          const type = typeof w.getType === "function" ? Number(w.getType()) : Number(w.type);
+          if (type !== TYPE_INPUT_METHOD) {
+            continue;
+          }
+          const root = typeof w.getRoot === "function" ? w.getRoot() : w.root;
+          if (root) {
+            roots.push(root);
+          }
+        } catch (err) {
+          // Skip windows that disappear mid-enumeration
+        }
+      }
+      return roots;
+    },
+
+    // --- Outside touch watcher (user input detection without blocking touches) ---
+    startOutsideTouchWatcher: function (onTouch) {
+      if (typeof onTouch !== "function") {
+        return null;
+      }
+      if (
+        typeof android === "undefined" ||
+        !android ||
+        typeof context === "undefined" ||
+        !context ||
+        typeof java === "undefined"
+      ) {
+        return null;
+      }
+      const handle = { view: null, wm: null, removed: false };
+      try {
+        const WindowManager = android.view.WindowManager;
+        const LayoutParams = WindowManager.LayoutParams;
+        const MotionEvent = android.view.MotionEvent;
+        const sdkInt = adapter.getAndroidSdkInt();
+        const windowType =
+          sdkInt >= 26 ? LayoutParams.TYPE_APPLICATION_OVERLAY : LayoutParams.TYPE_PHONE;
+        const flags =
+          LayoutParams.FLAG_NOT_FOCUSABLE |
+          LayoutParams.FLAG_NOT_TOUCH_MODAL |
+          LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH |
+          LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        const mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        mainHandler.post(
+          new java.lang.Runnable({
+            run: function () {
+              if (handle.removed) {
+                return;
+              }
+              try {
+                const wm = context.getSystemService(android.content.Context.WINDOW_SERVICE);
+                const view = new android.view.View(context);
+                view.setOnTouchListener(
+                  new android.view.View.OnTouchListener({
+                    onTouch: function (v, ev) {
+                      try {
+                        if (ev.getActionMasked() === MotionEvent.ACTION_OUTSIDE) {
+                          onTouch({
+                            x: Number(ev.getRawX()) || 0,
+                            y: Number(ev.getRawY()) || 0,
+                            at: Date.now()
+                          });
+                        }
+                      } catch (cbErr) {
+                        // Isolate consumer errors from the UI thread
+                      }
+                      return false;
+                    }
+                  })
+                );
+                const lp = new LayoutParams(1, 1, windowType, flags, android.graphics.PixelFormat.TRANSLUCENT);
+                lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+                lp.x = 0;
+                lp.y = 0;
+                lp.alpha = 0;
+                wm.addView(view, lp);
+                handle.view = view;
+                handle.wm = wm;
+              } catch (addErr) {
+                handle.removed = true;
+              }
+            }
+          })
+        );
+        handle.mainHandler = mainHandler;
+        return handle;
+      } catch (err) {
+        return null;
+      }
+    },
+
+    stopOutsideTouchWatcher: function (handle) {
+      if (!handle || handle.removed) {
+        return false;
+      }
+      handle.removed = true;
+      const removeNow = function () {
+        try {
+          if (handle.wm && handle.view) {
+            handle.wm.removeView(handle.view);
+          }
+        } catch (err) {
+          // Ignore remove errors (window already gone)
+        }
+        handle.view = null;
+        handle.wm = null;
+      };
+      try {
+        if (handle.mainHandler) {
+          handle.mainHandler.post(new java.lang.Runnable({ run: removeNow }));
+          return true;
+        }
+      } catch (postErr) {
+        // Fall through to direct removal
+      }
+      removeNow();
+      return true;
+    },
+
     getClip: function () {
       if (typeof getClip === "function") {
         return String(getClip() || "");

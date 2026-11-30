@@ -804,3 +804,103 @@ test("floating_service shows inline feedback on empty command, runs linked demo 
     }
   }
 });
+
+test("floating_service pauses running macro on outside user touch and resumes on resumeCurrentTask", () => {
+  let now = 10000;
+  let outsideTouchCb = null;
+  let watcherStopped = false;
+  let pauseSleeps = 0;
+  const stepOrder = [];
+
+  const filesMap = {};
+  const adapter = createAutoJsAdapter({
+    now: () => now,
+    hasAccessibility: () => true,
+    ensureDir: () => true,
+    exists: (p) => Object.prototype.hasOwnProperty.call(filesMap, p),
+    readFile: (p) => (Object.prototype.hasOwnProperty.call(filesMap, p) ? filesMap[p] : null),
+    writeFile: (p, c) => {
+      filesMap[p] = String(c);
+      return true;
+    },
+    listFiles: (dir) =>
+      Object.keys(filesMap)
+        .filter((k) => k.indexOf(dir) === 0)
+        .map((k) => k.slice(k.lastIndexOf("/") + 1)),
+    startOutsideTouchWatcher: (cb) => {
+      outsideTouchCb = cb;
+      return { id: "watcher_1" };
+    },
+    stopOutsideTouchWatcher: () => {
+      watcherStopped = true;
+      outsideTouchCb = null;
+      return true;
+    },
+    getRootNode: () => ({
+      packageName: "com.example.app",
+      bounds: [0, 0, 1080, 2400],
+      children: [
+        {
+          text: "1단계",
+          id: "btn_1",
+          className: "android.widget.Button",
+          clickable: true,
+          bounds: [10, 10, 200, 100],
+          click: () => {
+            stepOrder.push("step1");
+            // Advance past initial resumeGraceMs, then simulate a genuine user touch (0,0)
+            now += 2000;
+            if (outsideTouchCb) {
+              outsideTouchCb({ x: 0, y: 0, at: now });
+            }
+            return true;
+          }
+        },
+        {
+          text: "2단계",
+          id: "btn_2",
+          className: "android.widget.Button",
+          clickable: true,
+          bounds: [10, 120, 200, 220],
+          click: () => {
+            stepOrder.push("step2");
+            return true;
+          }
+        }
+      ]
+    })
+  });
+
+  const controller = createFloatingServiceController(adapter);
+
+  // Override sleep so when worker blocks in waitIfPaused, we verify paused state and resume it
+  adapter.sleep = () => {
+    now += 200;
+    if (stepOrder.length === 1 && pauseSleeps < 2) {
+      pauseSleeps += 1;
+      if (pauseSleeps === 2) {
+        stepOrder.push("resumed");
+        assert.equal(controller.resumeCurrentTask(), true);
+      }
+    }
+  };
+
+  // Save a 2-step macro
+  const macroRepo = require("../src/store/macro_repo").createMacroRepo(adapter);
+  macroRepo.save({
+    schemaVersion: 1,
+    id: "macro_pause_e2e",
+    name: "터치 일시중지 테스트",
+    params: [],
+    steps: [
+      { type: "tap", selector: { id: "btn_1" }, onFailure: "abort" },
+      { type: "tap", selector: { id: "btn_2" }, onFailure: "abort" },
+      { type: "finish", resultMessage: "완료" }
+    ]
+  });
+
+  controller.runSavedMacro("macro_pause_e2e");
+
+  assert.deepEqual(stepOrder, ["step1", "resumed", "step2"]);
+  assert.equal(watcherStopped, true);
+});

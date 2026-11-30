@@ -39,6 +39,10 @@ const autojsAdapterModule = requireProjectModule("../adapters/autojs_adapter", "
 const settingsModule = requireProjectModule("../config/settings", "./src/config/settings");
 const loggerModule = requireProjectModule("../utils/logger", "./src/utils/logger");
 const guardrailsModule = requireProjectModule("../safety/guardrails", "./src/safety/guardrails");
+const userInputMonitorModule = requireProjectModule(
+  "../safety/user_input_monitor",
+  "./src/safety/user_input_monitor"
+);
 const uiDumperModule = requireProjectModule("../perception/ui_dumper", "./src/perception/ui_dumper");
 const visionCaptureModule = requireProjectModule("../perception/vision_capture", "./src/perception/vision_capture");
 const geminiClientModule = requireProjectModule("../ai/gemini_client", "./src/ai/gemini_client");
@@ -197,6 +201,8 @@ function createFloatingServiceController(adapter, deps) {
 
   let activeToken = null;
   let activeWorker = null;
+  let activeInputMonitor = null;
+  let activeTouchWatcher = null;
   let panel = null;
 
   const demoRecorder = demoRecorderModule.createDemoRecorder({
@@ -308,6 +314,123 @@ function createFloatingServiceController(adapter, deps) {
     }
   }
 
+  function stopActiveInputWatcher() {
+    if (activeInputMonitor) {
+      try {
+        activeInputMonitor.disarm();
+      } catch (err) {
+        // Ignore disarm error
+      }
+      activeInputMonitor = null;
+    }
+    if (activeTouchWatcher) {
+      if (typeof adapter.stopOutsideTouchWatcher === "function") {
+        try {
+          adapter.stopOutsideTouchWatcher(activeTouchWatcher);
+        } catch (err2) {
+          // Ignore watcher stop error
+        }
+      }
+      activeTouchWatcher = null;
+    }
+  }
+
+  function startUserInputGuard(token) {
+    stopActiveInputWatcher();
+    if (
+      currentConfig.pauseOnUserInput === false ||
+      typeof adapter.startOutsideTouchWatcher !== "function"
+    ) {
+      return adapter;
+    }
+    const monitor = userInputMonitorModule.createUserInputMonitor({
+      now: function () {
+        return adapter.now();
+      },
+      onUserInput: function () {
+        if (activeToken === token && !token.isCancelled()) {
+          pauseCurrentTask("user_input");
+        }
+      }
+    });
+    monitor.arm();
+    const watcher = adapter.startOutsideTouchWatcher(function (evt) {
+      const ownWindow = userInputMonitorModule.isOwnWindowTouch(evt && evt.x, evt && evt.y);
+      monitor.handleTouch({
+        x: evt && evt.x,
+        y: evt && evt.y,
+        at: evt && evt.at,
+        ownWindow: ownWindow
+      });
+    });
+    if (!watcher) {
+      monitor.disarm();
+      return adapter;
+    }
+    activeInputMonitor = monitor;
+    activeTouchWatcher = watcher;
+    return userInputMonitorModule.wrapAdapterWithSelfActions(adapter, monitor);
+  }
+
+  function pauseCurrentTask(reason) {
+    const pauseReason = reason || "user_input";
+    if (!activeToken || activeToken.isCancelled() || typeof activeToken.pause !== "function") {
+      return false;
+    }
+    if (!activeToken.pause(pauseReason)) {
+      return false;
+    }
+    if (activeInputMonitor) {
+      activeInputMonitor.disarm();
+    }
+    if (panel) {
+      if (typeof panel.setPausedState === "function") {
+        panel.setPausedState(true, pauseReason);
+      }
+      if (typeof panel.appendLog === "function") {
+        const timeTag = floatingDragModule.formatClockTime(adapter.now());
+        panel.appendLog(
+          `[${timeTag}] [일시중지] ${
+            pauseReason === "user_input"
+              ? "사용자 입력 감지로 일시중지했습니다"
+              : pauseReason
+          }`
+        );
+      }
+    }
+    if (pauseReason === "user_input") {
+      adapter.toast("사용자 입력 감지로 일시중지되었습니다. [재개]를 눌러 계속하세요.");
+    }
+    logger.info("task_paused", { reason: pauseReason });
+    return true;
+  }
+
+  function resumeCurrentTask() {
+    if (
+      !activeToken ||
+      activeToken.isCancelled() ||
+      typeof activeToken.isPaused !== "function" ||
+      !activeToken.isPaused()
+    ) {
+      return false;
+    }
+    if (activeInputMonitor) {
+      activeInputMonitor.arm();
+    }
+    activeToken.resume();
+    if (panel) {
+      if (typeof panel.setPausedState === "function") {
+        panel.setPausedState(false);
+      }
+      if (typeof panel.appendLog === "function") {
+        const timeTag = floatingDragModule.formatClockTime(adapter.now());
+        panel.appendLog(`[${timeTag}] [재개] 작업을 계속 진행합니다`);
+      }
+    }
+    logger.info("task_resumed");
+    return true;
+  }
+
   function stopCurrentTask(reason) {
     const cancelReason = reason || "user_stop";
     const isSilentCancel =
@@ -315,6 +438,8 @@ function createFloatingServiceController(adapter, deps) {
     const isPanelRunning = Boolean(
       panel && typeof panel.getState === "function" && panel.getState().mode === "running"
     );
+
+    stopActiveInputWatcher();
 
     if (!activeToken && !activeWorker) {
       if (!isSilentCancel && isPanelRunning && panel) {
@@ -366,15 +491,20 @@ function createFloatingServiceController(adapter, deps) {
     return true;
   }
 
-  function runInWorker(taskName, taskFn) {
+  function runInWorker(taskName, taskFn, workerOpts) {
+    const wOpts = workerOpts && typeof workerOpts === "object" ? workerOpts : {};
     if (activeToken && !activeToken.isCancelled()) {
       stopCurrentTask("superseded_by_" + taskName);
     }
 
     const token = guardrailsModule.createCancellationToken();
     activeToken = token;
+    const taskAdapter = wOpts.watchUserInput ? startUserInputGuard(token) : adapter;
 
     if (panel) {
+      if (typeof panel.setPausedState === "function") {
+        panel.setPausedState(false);
+      }
       if (typeof panel.updateProgress === "function") {
         panel.updateProgress({
           title: taskName,
@@ -390,7 +520,7 @@ function createFloatingServiceController(adapter, deps) {
       const startedAt = adapter.now();
       try {
         token.throwIfCancelled();
-        const taskResult = taskFn(token);
+        const taskResult = taskFn(token, taskAdapter);
         if (!token.isCancelled() && panel && !(taskResult && taskResult.statusHandled)) {
           if (typeof panel.showResult === "function") {
             panel.showResult({
@@ -442,6 +572,7 @@ function createFloatingServiceController(adapter, deps) {
           status: token.isCancelled() ? "cancelled" : "finished"
         });
         if (activeToken === token) {
+          stopActiveInputWatcher();
           activeToken = null;
           activeWorker = null;
         }
@@ -641,48 +772,51 @@ function createFloatingServiceController(adapter, deps) {
         }
       : null;
 
-    runInWorker("AI 자동 실행", function (token) {
-      token.throwIfCancelled();
-      currentConfig = settingsStore.getConfig();
+    runInWorker(
+      "AI 자동 실행",
+      function (token, taskAdapter) {
+        const execAdapter = taskAdapter || adapter;
+        token.throwIfCancelled();
+        currentConfig = settingsStore.getConfig();
 
-      if (panel && typeof panel.appendLog === "function") {
-        if (explicitDemo) {
-          panel.appendLog(
-            `[직접 녹화 연결] "${explicitDemo.title || explicitDemo.id}" 기록을 기준으로 AI 실행을 시작합니다.`
-          );
+        if (panel && typeof panel.appendLog === "function") {
+          if (explicitDemo) {
+            panel.appendLog(
+              `[직접 녹화 연결] "${explicitDemo.title || explicitDemo.id}" 기록을 기준으로 AI 실행을 시작합니다.`
+            );
+          }
+          panel.appendLog(`[AI 시작] "${effectiveGoal.slice(0, 36)}"`);
         }
-        panel.appendLog(`[AI 시작] "${effectiveGoal.slice(0, 36)}"`);
-      }
-      adapter.sleep(150);
-      token.throwIfCancelled();
+        adapter.sleep(150);
+        token.throwIfCancelled();
 
-      const geminiClient =
-        typeof injected.createGeminiClient === "function"
-          ? injected.createGeminiClient(currentConfig)
-          : geminiClientModule.createGeminiClient({
-              adapter: adapter,
-              getApiKey: function () {
-                return settingsStore.getApiKey();
-              },
-              model: currentConfig.model,
-              thinkingLevel: currentConfig.thinkingLevel,
-              thinkingBudget: currentConfig.thinkingBudget,
-              timeoutMs: currentConfig.httpTimeoutMs
-            });
+        const geminiClient =
+          typeof injected.createGeminiClient === "function"
+            ? injected.createGeminiClient(currentConfig)
+            : geminiClientModule.createGeminiClient({
+                adapter: adapter,
+                getApiKey: function () {
+                  return settingsStore.getApiKey();
+                },
+                model: currentConfig.model,
+                thinkingLevel: currentConfig.thinkingLevel,
+                thinkingBudget: currentConfig.thinkingBudget,
+                timeoutMs: currentConfig.httpTimeoutMs
+              });
 
-      const visionCapture = visionCaptureModule.createVisionCapture({
-        adapter: adapter,
-        overlayController: panel
-      });
+        const visionCapture = visionCaptureModule.createVisionCapture({
+          adapter: adapter,
+          overlayController: panel
+        });
 
-      const confirmDialog = confirmDialogModule.createConfirmDialog({
-        adapter: adapter
-      });
+        const confirmDialog = confirmDialogModule.createConfirmDialog({
+          adapter: adapter
+        });
 
-      let lastLoggedDemoId = "";
-      const result = agentRunnerModule.runAgentTask({
-        goal: effectiveGoal,
-        adapter: adapter,
+        let lastLoggedDemoId = "";
+        const result = agentRunnerModule.runAgentTask({
+          goal: effectiveGoal,
+          adapter: execAdapter,
         geminiClient: geminiClient,
         visionCapture: visionCapture,
         confirmDialog: confirmDialog,
@@ -796,7 +930,7 @@ function createFloatingServiceController(adapter, deps) {
         }
         return { statusHandled: true };
       }
-    });
+    }, { watchUserInput: true });
   }
 
   function runSavedMacro(macroId, paramValues) {
@@ -818,59 +952,62 @@ function createFloatingServiceController(adapter, deps) {
       return;
     }
 
-    runInWorker("매크로 재생", function (token) {
-      token.throwIfCancelled();
-      currentConfig = settingsStore.getConfig();
+    runInWorker(
+      "매크로 재생",
+      function (token, taskAdapter) {
+        const execAdapter = taskAdapter || adapter;
+        token.throwIfCancelled();
+        currentConfig = settingsStore.getConfig();
 
-      const macro = macroRepo.get(String(macroId));
-      if (!macro) {
-        adapter.toast("저장된 매크로를 찾을 수 없습니다.");
-        if (panel && typeof panel.showResult === "function") {
-          panel.showResult({
-            type: "error",
-            title: "매크로를 찾을 수 없음",
-            subtitle: String(macroId),
-            autoDismissMs: 0
-          });
+        const macro = macroRepo.get(String(macroId));
+        if (!macro) {
+          adapter.toast("저장된 매크로를 찾을 수 없습니다.");
+          if (panel && typeof panel.showResult === "function") {
+            panel.showResult({
+              type: "error",
+              title: "매크로를 찾을 수 없음",
+              subtitle: String(macroId),
+              autoDismissMs: 0
+            });
+          }
+          return { statusHandled: true };
         }
-        return { statusHandled: true };
-      }
 
-      if (panel && typeof panel.appendLog === "function") {
-        panel.appendLog(`[매크로 시작] ${macro.name || macro.id}`);
-      }
-      adapter.sleep(150);
-      token.throwIfCancelled();
+        if (panel && typeof panel.appendLog === "function") {
+          panel.appendLog(`[매크로 시작] ${macro.name || macro.id}`);
+        }
+        adapter.sleep(150);
+        token.throwIfCancelled();
 
-      const geminiClient =
-        typeof injected.createGeminiClient === "function"
-          ? injected.createGeminiClient(currentConfig)
-          : settingsStore.hasApiKey()
-            ? geminiClientModule.createGeminiClient({
-                adapter: adapter,
-                getApiKey: function () {
-                  return settingsStore.getApiKey();
-                },
-                model: currentConfig.model,
-                thinkingLevel: currentConfig.thinkingLevel,
-                thinkingBudget: currentConfig.thinkingBudget,
-                timeoutMs: currentConfig.httpTimeoutMs
-              })
-            : null;
+        const geminiClient =
+          typeof injected.createGeminiClient === "function"
+            ? injected.createGeminiClient(currentConfig)
+            : settingsStore.hasApiKey()
+              ? geminiClientModule.createGeminiClient({
+                  adapter: adapter,
+                  getApiKey: function () {
+                    return settingsStore.getApiKey();
+                  },
+                  model: currentConfig.model,
+                  thinkingLevel: currentConfig.thinkingLevel,
+                  thinkingBudget: currentConfig.thinkingBudget,
+                  timeoutMs: currentConfig.httpTimeoutMs
+                })
+              : null;
 
-      const visionCapture = visionCaptureModule.createVisionCapture({
-        adapter: adapter,
-        overlayController: panel
-      });
+        const visionCapture = visionCaptureModule.createVisionCapture({
+          adapter: adapter,
+          overlayController: panel
+        });
 
-      const confirmDialog = confirmDialogModule.createConfirmDialog({
-        adapter: adapter
-      });
+        const confirmDialog = confirmDialogModule.createConfirmDialog({
+          adapter: adapter
+        });
 
-      const playRes = macroPlayerModule.playMacro({
-        macro: macro,
-        paramValues: paramValues || {},
-        adapter: adapter,
+        const playRes = macroPlayerModule.playMacro({
+          macro: macro,
+          paramValues: paramValues || {},
+          adapter: execAdapter,
         geminiClient: geminiClient,
         visionCapture: visionCapture,
         demoRepo: demoRepo,
@@ -952,7 +1089,7 @@ function createFloatingServiceController(adapter, deps) {
         }
         return { statusHandled: true };
       }
-    });
+    }, { watchUserInput: true });
   }
 
   const sharedDemoDialog =
@@ -1289,6 +1426,9 @@ function createFloatingServiceController(adapter, deps) {
         }
         return stopCurrentTask("floating_stop_button");
       },
+      onResume: function () {
+        return resumeCurrentTask();
+      },
       onDump: function () {
         runScreenDump();
       },
@@ -1431,6 +1571,8 @@ function createFloatingServiceController(adapter, deps) {
 
   return {
     start: start,
+    pauseCurrentTask: pauseCurrentTask,
+    resumeCurrentTask: resumeCurrentTask,
     stopCurrentTask: stopCurrentTask,
     runInWorker: runInWorker,
     runScreenDump: runScreenDump,

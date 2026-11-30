@@ -149,6 +149,7 @@ function makeMockPanelRuntime() {
       runTitle: makeView("runTitle", 500, 40),
       runSubtitle: makeView("runSubtitle", 500, 40),
       btnToggleRunLog: makeView("btnToggleRunLog", 144, 96),
+      btnResumeRunning: makeView("btnResumeRunning", 186, 96),
       btnStopRunning: makeView("btnStopRunning", 186, 96),
       runningLogDrawer: makeView("runningLogDrawer", 984, 540),
       runningLogDivider: makeView("runningLogDivider", 984, 3),
@@ -1012,6 +1013,46 @@ test("floating_panel renders Skip permissions badge when stopBeforePay is false 
     });
     assert.equal(mock.textMap.tvReadinessBadge, "안전모드 ON");
     assert.equal(mock.textMap.tvAiMeta.includes("결제 직전 정지 ON"), true);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel shows paused HUD with [▶ 재개] button and triggers onResume callback", () => {
+  const mock = makeMockPanelRuntime();
+  let resumeClicks = 0;
+  try {
+    const adapter = createAutoJsAdapter({
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({
+      adapter,
+      onResume: () => {
+        resumeClicks += 1;
+      }
+    });
+    panel.show();
+    panel.updateProgress({ title: "매크로 재생", subtitle: "1/3 단계", dotState: "running" });
+
+    assert.equal(panel.getState().paused, false);
+    assert.equal(mock.visibilityMap.btnResumeRunning, globalThis.android.view.View.GONE);
+
+    panel.setPausedState(true, "user_input");
+    assert.equal(panel.getState().paused, true);
+    assert.equal(mock.textMap.runTitle, "일시중지됨");
+    assert.equal(mock.textMap.runSubtitle.includes("사용자 입력"), true);
+    assert.equal(mock.visibilityMap.btnResumeRunning, globalThis.android.view.View.VISIBLE);
+
+    // Click [▶ 재개] button
+    mock.clickHandlers.btnResumeRunning();
+    assert.equal(resumeClicks, 1);
+
+    // Clearing paused state hides [▶ 재개]
+    panel.setPausedState(false);
+    assert.equal(panel.getState().paused, false);
+    assert.equal(mock.visibilityMap.btnResumeRunning, globalThis.android.view.View.GONE);
 
     panel.destroy();
   } finally {

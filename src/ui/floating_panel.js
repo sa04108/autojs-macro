@@ -146,6 +146,7 @@ function createFloatingPanel(deps) {
   const options = deps || {};
   const adapter = options.adapter;
   const onStop = typeof options.onStop === "function" ? options.onStop : function () {};
+  const onResume = typeof options.onResume === "function" ? options.onResume : function () {};
   const onDump = typeof options.onDump === "function" ? options.onDump : function () {};
   const onCommand = typeof options.onCommand === "function" ? options.onCommand : function () {};
   const onRunMacro = typeof options.onRunMacro === "function" ? options.onRunMacro : function () {};
@@ -227,6 +228,8 @@ function createFloatingPanel(deps) {
   };
 
   let stopPending = false;
+  let paused = false;
+  let pauseReason = "";
   let runningLogExpanded = false;
   let runningHudDragged = false;
   let currentResult = null;
@@ -2284,14 +2287,36 @@ function createFloatingPanel(deps) {
     }
     runUi(function () {
       try {
+        const pausedSubtitle =
+          pauseReason === "user_input"
+            ? "사용자 입력 감지 · [재개]를 눌러 계속"
+            : pauseReason || "[재개]를 눌러 계속";
         if (floatWin.runTitle) {
-          floatWin.runTitle.setText(runningTicker.title || "작업 실행 중");
+          floatWin.runTitle.setText(paused ? "일시중지됨" : runningTicker.title || "작업 실행 중");
         }
         if (floatWin.runSubtitle) {
-          floatWin.runSubtitle.setText(runningTicker.subtitle || "진행 중...");
+          floatWin.runSubtitle.setText(
+            paused ? pausedSubtitle : runningTicker.subtitle || "진행 중..."
+          );
         }
-        const dotColor = runningTicker.dotState === "warning" ? COLORS.warning : COLORS.blueDot;
+        const dotColor =
+          paused || runningTicker.dotState === "warning" ? COLORS.warning : COLORS.blueDot;
         setTextColorSafe(floatWin.runDot, dotColor);
+
+        if (
+          floatWin.btnResumeRunning &&
+          typeof floatWin.btnResumeRunning.setVisibility === "function"
+        ) {
+          const VISIBLE =
+            typeof android !== "undefined" && android.view && android.view.View
+              ? android.view.View.VISIBLE
+              : 0;
+          const GONE =
+            typeof android !== "undefined" && android.view && android.view.View
+              ? android.view.View.GONE
+              : 8;
+          floatWin.btnResumeRunning.setVisibility(paused && !stopPending ? VISIBLE : GONE);
+        }
 
         if (floatWin.btnStopRunning) {
           if (stopPending) {
@@ -2386,6 +2411,7 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnConfirmExit, COLORS.danger, 10);
     applyBackgroundDrawable(created.viewRunning, COLORS.surface, 14, 1, COLORS.border);
     applyBackgroundDrawable(created.btnToggleRunLog, COLORS.elevatedStrong, 8);
+    applyBackgroundDrawable(created.btnResumeRunning, COLORS.success, 8);
     applyBackgroundDrawable(created.btnStopRunning, COLORS.danger, 8);
     applyBackgroundDrawable(created.btnCopyRunLog, COLORS.elevatedStrong, 6);
     applyBackgroundDrawable(created.runningLogScroll, COLORS.inset, 8, 1, COLORS.border);
@@ -2536,6 +2562,7 @@ function createFloatingPanel(deps) {
       '        <text id="runSubtitle" text="진행 중..." textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end"/>' +
       "      </vertical>" +
       '      <text id="btnToggleRunLog" text="로그" w="48" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp" textStyle="bold" marginRight="6"/>' +
+      '      <text id="btnResumeRunning" text="▶ 재개" visibility="gone" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
       '      <text id="btnStopRunning" text="■ 중단" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "    </horizontal>" +
       '    <vertical id="runningLogDrawer" visibility="gone" w="*" paddingLeft="10" paddingRight="10" paddingBottom="10">' +
@@ -2783,6 +2810,20 @@ function createFloatingPanel(deps) {
       });
     }
 
+    // Running HUD resume button (visible while paused)
+    if (created.btnResumeRunning && typeof created.btnResumeRunning.on === "function") {
+      created.btnResumeRunning.on("click", function () {
+        if (currentMode !== "running" || !paused || stopPending) {
+          return;
+        }
+        try {
+          onResume();
+        } catch (err) {
+          // Ignore resume callback error
+        }
+      });
+    }
+
     // Running HUD stop button (ONLY visible in running mode)
     if (created.btnStopRunning && typeof created.btnStopRunning.on === "function") {
       created.btnStopRunning.on("click", function () {
@@ -2899,6 +2940,8 @@ function createFloatingPanel(deps) {
     }
     if (nextMode !== "running") {
       stopPending = false;
+      paused = false;
+      pauseReason = "";
       runningLogExpanded = false;
       runningHudDragged = false;
       stopDecisionTracking();
@@ -3029,10 +3072,23 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function setPausedState(isPaused, reason) {
+    paused = Boolean(isPaused);
+    pauseReason = paused ? String(reason || "user_input") : "";
+    if (paused) {
+      stopDecisionTracking();
+    }
+    if (currentMode === "running") {
+      renderRunningView();
+    }
+  }
+
   function showResult(info) {
     const data = info && typeof info === "object" ? info : {};
     clearResultTimer();
     stopPending = false;
+    paused = false;
+    pauseReason = "";
     stopDecisionTracking();
     currentResult = {
       type: data.type || "success",
@@ -3225,6 +3281,7 @@ function createFloatingPanel(deps) {
     setRunningLogExpanded: setRunningLogExpanded,
     handleConfigurationChange: handleConfigurationChange,
     setStatus: setStatus,
+    setPausedState: setPausedState,
     setRecordingState: setRecordingState,
     updateProgress: updateProgress,
     showResult: showResult,
@@ -3260,6 +3317,8 @@ function createFloatingPanel(deps) {
         runningLogScrollHeightDp: runningLogScrollHeightDp,
         status: lastStatus,
         statusState: lastStatusState,
+        paused: paused,
+        pauseReason: pauseReason,
         recording: isRecordingDemo,
         recordingStepCount: recordingStepCount,
         dockEdge: dockEdge,
