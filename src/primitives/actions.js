@@ -4,12 +4,14 @@
  * Universal UI Actions (tap, inputText, pressBack, swipeScreen, launchApp)
  * - tap: guardrail check -> node click -> clickable parent walk -> coord fallback
  * - inputText: focus -> clearFirst -> setText + verify -> ACTION_PASTE (with clipboard restore) -> adapter.inputText -> dismissKeyboard
+ *   (inputMethod "keyboard": tap field -> real soft-keyboard key taps -> verify, optional fallback to the chain above)
  * - swipeScreen & pressBack & launchApp with blocked-package protection
  */
 
 const uiDumper = require("../perception/ui_dumper");
 const waiter = require("./waiter");
 const guardrails = require("../safety/guardrails");
+const keyboardTyper = require("./keyboard_typer");
 
 const ACCESSIBILITY_ACTIONS = {
   ACTION_FOCUS: 1,
@@ -536,6 +538,103 @@ function dismissSoftKeyboard(adapter, rawNode, mode) {
   }
 }
 
+const INPUT_METHODS = ["inject", "keyboard"];
+
+function normalizeInputMethod(method) {
+  const m = String(method || "").trim().toLowerCase();
+  if (m === "keyboard" || m === "type" || m === "typing" || m === "ime") {
+    return "keyboard";
+  }
+  return "inject";
+}
+
+/**
+ * Real typing path: tap the field (shows IME) -> optional clear -> soft-keyboard key taps -> verify.
+ * The target app receives genuine IME input instead of a direct setText().
+ */
+function inputTextWithKeyboard(adapter, selector, node, rawNode, strValue, options) {
+  const opts = options || {};
+  const token = opts.token || null;
+
+  // A real tap is required: ACTION_FOCUS alone often does not bring up the soft keyboard.
+  const center = getBoundsCenter(node && node.bounds);
+  let focused = false;
+  if (center && typeof adapter.clickCoord === "function") {
+    focused = Boolean(adapter.clickCoord(center.x, center.y));
+  }
+  if (!focused) {
+    focused = tryClickRawNode(rawNode) || tryFocusRawNode(rawNode);
+  }
+  checkToken(token);
+
+  const layout = keyboardTyper.waitForKeyboard(adapter, {
+    timeoutMs: typeof opts.keyboardWaitMs === "number" ? opts.keyboardWaitMs : 2500,
+    token: token
+  });
+  if (!layout) {
+    return { ok: false, reason: "keyboard_not_visible", method: "keyboard", node: node };
+  }
+
+  if (opts.clearFirst) {
+    const currentText = String((node && node.text) || "");
+    const clearedBySetText = rawNode ? trySetTextRawNode(rawNode, "") : false;
+    if (!clearedBySetText && currentText && layout.specials.delete) {
+      // Fall back to pressing the keyboard delete key (also counts as genuine key input)
+      const deleteCount = Math.min(currentText.length + 2, 80);
+      const delCenter = getBoundsCenter(layout.specials.delete.bounds);
+      for (let d = 0; d < deleteCount && delCenter; d += 1) {
+        checkToken(token);
+        adapter.clickCoord(delCenter.x, delCenter.y);
+        if (typeof adapter.sleep === "function") {
+          adapter.sleep(30);
+        }
+      }
+    }
+  }
+
+  const typeRes = keyboardTyper.typeTextWithKeyboard(adapter, strValue, {
+    token: token,
+    keyDelayMs: opts.keyDelayMs,
+    waitTimeoutMs: 800
+  });
+  if (!typeRes.ok) {
+    return {
+      ok: false,
+      reason: `keyboard_${typeRes.reason || "typing_failed"}`,
+      method: "keyboard",
+      typedCount: typeRes.typedCount,
+      node: node
+    };
+  }
+
+  if (!opts.verifyAfterInput) {
+    dismissSoftKeyboard(adapter, rawNode, opts.dismissKeyboard);
+    return { ok: true, method: "keyboard", verified: false, node: node };
+  }
+
+  if (typeof adapter.sleep === "function") {
+    adapter.sleep(150);
+  }
+  const check = verifyNodeText(adapter, selector, node, strValue, opts.numericCompare);
+  if (!check.verified) {
+    return {
+      ok: false,
+      reason: "keyboard_verification_failed",
+      method: "keyboard",
+      actualText: check.actualText,
+      node: node
+    };
+  }
+  dismissSoftKeyboard(adapter, rawNode, opts.dismissKeyboard);
+  return {
+    ok: true,
+    method: "keyboard",
+    verified: true,
+    actualText: check.actualText,
+    node: node
+  };
+}
+
 function inputText(adapter, selector, value, options) {
   if (!adapter) {
     throw new Error("inputText requires an adapter");
@@ -565,6 +664,32 @@ function inputText(adapter, selector, value, options) {
 
   const node = resolved.node;
   const rawNode = resolved.rawNode;
+
+  const inputMethod = normalizeInputMethod(opts.inputMethod);
+  if (inputMethod === "keyboard") {
+    const kbRes = inputTextWithKeyboard(adapter, selector, node, rawNode, strValue, {
+      token: token,
+      clearFirst: clearFirst,
+      numericCompare: numericCompare,
+      verifyAfterInput: verifyAfterInput,
+      dismissKeyboard: dismissKeyboard,
+      keyDelayMs: opts.keyDelayMs,
+      keyboardWaitMs: opts.keyboardWaitMs
+    });
+    if (kbRes.ok || opts.keyboardFallback === false) {
+      return kbRes;
+    }
+    checkToken(token);
+    const fallbackOpts = {};
+    const optKeys = Object.keys(opts);
+    for (let k = 0; k < optKeys.length; k += 1) {
+      fallbackOpts[optKeys[k]] = opts[optKeys[k]];
+    }
+    fallbackOpts.inputMethod = "inject";
+    const fallbackRes = inputText(adapter, selector, value, fallbackOpts);
+    fallbackRes.keyboardFallbackReason = kbRes.reason;
+    return fallbackRes;
+  }
 
   // Focus input field
   if (!tryFocusRawNode(rawNode)) {
@@ -864,6 +989,8 @@ function launchApp(adapter, target, options) {
 
 module.exports = {
   ACCESSIBILITY_ACTIONS: ACCESSIBILITY_ACTIONS,
+  INPUT_METHODS: INPUT_METHODS,
+  normalizeInputMethod: normalizeInputMethod,
   getBoundsCenter: getBoundsCenter,
   resolveNode: resolveNode,
   tap: tap,

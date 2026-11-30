@@ -32,6 +32,8 @@ const ON_FAILURE_POLICIES = ["retry", "ai_heal", "abort"];
 
 const VALID_SWIPE_DIRECTIONS = ["up", "down", "left", "right"];
 
+const VALID_INPUT_METHODS = ["inject", "keyboard"];
+
 const SELECTOR_KEYS = [
   "id",
   "text",
@@ -98,6 +100,12 @@ function buildAgentStepResponseSchema() {
           scrollToTop: { type: "BOOLEAN" },
           expectedTotal: { type: "STRING" },
           value: { type: "STRING" },
+          inputMethod: {
+            type: "STRING",
+            enum: VALID_INPUT_METHODS.slice(),
+            description:
+              "Use 'keyboard' to tap real soft-keyboard keys when the app ignores direct setText/paste; default 'inject'"
+          },
           clearFirst: { type: "BOOLEAN" },
           dismissKeyboard: { type: "BOOLEAN" },
           count: { type: "INTEGER" },
@@ -371,6 +379,13 @@ function validateAction(action, options) {
     if (action.value === undefined || action.value === null) {
       errors.push("input requires value");
     }
+    if (
+      action.inputMethod !== undefined &&
+      (typeof action.inputMethod !== "string" ||
+        VALID_INPUT_METHODS.indexOf(action.inputMethod.toLowerCase()) === -1)
+    ) {
+      errors.push("input.inputMethod must be 'inject' or 'keyboard'");
+    }
   } else if (type === "back") {
     if (
       action.count !== undefined &&
@@ -596,6 +611,7 @@ module.exports = {
   ACTION_TYPES: ACTION_TYPES,
   MACRO_ONLY_ACTION_TYPES: MACRO_ONLY_ACTION_TYPES,
   ON_FAILURE_POLICIES: ON_FAILURE_POLICIES,
+  VALID_INPUT_METHODS: VALID_INPUT_METHODS,
   buildAgentStepResponseSchema: buildAgentStepResponseSchema,
   buildDemoSummaryResponseSchema: buildDemoSummaryResponseSchema,
   buildHealStepResponseSchema: buildHealStepResponseSchema,

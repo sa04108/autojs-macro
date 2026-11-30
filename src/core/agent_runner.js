@@ -397,6 +397,9 @@ function executeDslAction(rawAction, runtime) {
   if (action.type === "input") {
     const inputRes = actions.inputText(adapter, action.selector, action.value, {
       dump: currentDump,
+      inputMethod: action.inputMethod,
+      keyboardFallback: action.keyboardFallback,
+      keyDelayMs: action.keyDelayMs,
       clearFirst: action.clearFirst,
       dismissKeyboard: action.dismissKeyboard,
       numericCompare: action.numericCompare,
@@ -696,11 +699,10 @@ function runAgentTask(params) {
   let requestVisionNext = false;
 
   for (let step = 1; step <= maxSteps; step += 1) {
-    if (token && typeof token.throwIfCancelled === "function") {
-      token.throwIfCancelled();
-    }
+    guardrails.waitIfTokenPaused(token, adapter);
 
     const stepStart = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
+    const pauseEpochAtObserve = guardrails.getTokenPauseEpoch(token);
     stepsExecuted = step;
 
     // 1. Observe: dump current screen (with PII masking for LLM)
@@ -915,7 +917,12 @@ function runAgentTask(params) {
       continue;
     }
 
-    // 6. Act: execute DSL action on unmasked fresh dump (for accurate value/node matching)
+    // 6. Act: check if user paused during Think before executing a potentially stale action
+    const waitedBeforeAct = guardrails.waitIfTokenPaused(token, adapter);
+    if (waitedBeforeAct || guardrails.getTokenPauseEpoch(token) !== pauseEpochAtObserve) {
+      continue;
+    }
+
     emitProgress({
       source: "agent",
       phase: "act",

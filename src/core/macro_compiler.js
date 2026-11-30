@@ -206,6 +206,19 @@ function sanitizeCompiledStep(step) {
   if (step.type !== "compute" && step.expressionType !== undefined) {
     delete step.expressionType;
   }
+  if (step.inputMethod !== undefined) {
+    const normalizedMethod =
+      typeof step.inputMethod === "string" ? step.inputMethod.trim().toLowerCase() : "";
+    if (
+      step.type !== "input" ||
+      !schemas.VALID_INPUT_METHODS ||
+      schemas.VALID_INPUT_METHODS.indexOf(normalizedMethod) === -1
+    ) {
+      delete step.inputMethod;
+    } else {
+      step.inputMethod = normalizedMethod;
+    }
+  }
   if (step.type === "finish" && (typeof step.resultMessage !== "string" || !step.resultMessage.trim())) {
     step.resultMessage = "완료";
   }

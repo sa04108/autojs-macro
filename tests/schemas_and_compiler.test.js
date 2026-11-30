@@ -429,3 +429,41 @@ test("ai_step is allowed in macro definitions but rejected in real-time agent st
   assert.equal(compiled.params.some((p) => p.name === "totalAmount"), true);
   assert.equal(validateMacroDefinition(compiled).valid, true);
 });
+
+test("validateAction validates input.inputMethod and compiler preserves valid inputMethod", () => {
+  const validKb = validateAction({
+    type: "input",
+    selector: { id: "et_code" },
+    value: "1234",
+    inputMethod: "keyboard"
+  });
+  assert.equal(validKb.valid, true);
+
+  const invalidMethod = validateAction({
+    type: "input",
+    selector: { id: "et_code" },
+    value: "1234",
+    inputMethod: "shell"
+  });
+  assert.equal(invalidMethod.valid, false);
+  assert.ok(invalidMethod.errors.some((e) => e.includes("inputMethod")));
+
+  const compiled = compileTraceToMacro({
+    name: "키보드 입력 테스트",
+    trace: [
+      {
+        ok: true,
+        packageName: "com.example.app",
+        action: {
+          type: "input",
+          selector: { id: "et_code" },
+          value: "1234",
+          inputMethod: "keyboard"
+        },
+        resolvedNodeSnapshot: { id: "et_code", className: "android.widget.EditText" }
+      }
+    ]
+  });
+  assert.equal(compiled.steps[0].inputMethod, "keyboard");
+  assert.equal(validateMacroDefinition(compiled).valid, true);
+});

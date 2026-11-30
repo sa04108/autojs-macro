@@ -461,3 +461,119 @@ test("launchApp skips redundant launchPackage when currentPackage already matche
   assert.equal(launchCalls, 1);
 });
 
+
+test("inputText with inputMethod='keyboard' types via IME keys without calling setText", () => {
+  let fieldText = "";
+  let setTextCalled = 0;
+  let keyboardVisible = false;
+
+  const inputRaw = {
+    text: () => fieldText,
+    id: () => "com.example.app:id/et_code",
+    className: () => "android.widget.EditText",
+    editable: () => true,
+    clickable: () => true,
+    visibleToUser: () => true,
+    bounds: () => [40, 200, 600, 300],
+    setText: () => {
+      setTextCalled += 1;
+      return true;
+    },
+    performAction: () => false
+  };
+
+  const imeRoot = {
+    text: "",
+    desc: "",
+    bounds: [0, 1500, 1080, 2400],
+    visibleToUser: true,
+    children: [
+      { text: "1", desc: "", bounds: [0, 1600, 100, 1700], visibleToUser: true, children: [] },
+      { text: "2", desc: "", bounds: [100, 1600, 200, 1700], visibleToUser: true, children: [] }
+    ]
+  };
+
+  const adapter = createAutoJsAdapter({
+    getRootNode: () => ({
+      packageName: "com.example.app",
+      bounds: [0, 0, 1080, 2400],
+      children: [inputRaw]
+    }),
+    getInputMethodWindowRoots: () => (keyboardVisible ? [imeRoot] : []),
+    clickCoord: (x, y) => {
+      if (y >= 200 && y <= 300) {
+        keyboardVisible = true;
+        return true;
+      }
+      if (y === 1650 && x === 50) {
+        fieldText += "1";
+        return true;
+      }
+      if (y === 1650 && x === 150) {
+        fieldText += "2";
+        return true;
+      }
+      return false;
+    }
+  });
+
+  const res = inputText(adapter, { id: "com.example.app:id/et_code" }, "12", {
+    inputMethod: "keyboard",
+    clearFirst: false,
+    keyDelayMs: 0,
+    keyboardWaitMs: 200
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.method, "keyboard");
+  assert.equal(res.verified, true);
+  assert.equal(fieldText, "12");
+  assert.equal(setTextCalled, 0);
+});
+
+test("inputText with inputMethod='keyboard' falls back to inject unless keyboardFallback is false", () => {
+  let fieldText = "";
+  const inputRaw = {
+    text: () => fieldText,
+    id: () => "com.example.app:id/et_msg",
+    className: () => "android.widget.EditText",
+    editable: () => true,
+    visibleToUser: () => true,
+    bounds: () => [40, 200, 600, 300],
+    setText: (v) => {
+      fieldText = String(v);
+      return true;
+    },
+    performAction: () => true
+  };
+
+  let now = 0;
+  const adapter = createAutoJsAdapter({
+    now: () => now,
+    sleep: (ms) => {
+      now += ms;
+    },
+    getRootNode: () => ({
+      packageName: "com.example.app",
+      bounds: [0, 0, 1080, 2400],
+      children: [inputRaw]
+    }),
+    getInputMethodWindowRoots: () => []
+  });
+
+  const strictRes = inputText(adapter, { id: "com.example.app:id/et_msg" }, "hi", {
+    inputMethod: "keyboard",
+    keyboardFallback: false,
+    keyboardWaitMs: 100
+  });
+  assert.equal(strictRes.ok, false);
+  assert.equal(strictRes.reason, "keyboard_not_visible");
+
+  const fallbackRes = inputText(adapter, { id: "com.example.app:id/et_msg" }, "hi", {
+    inputMethod: "keyboard",
+    keyboardWaitMs: 100
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.method, "set_text");
+  assert.equal(fallbackRes.keyboardFallbackReason, "keyboard_not_visible");
+  assert.equal(fieldText, "hi");
+});

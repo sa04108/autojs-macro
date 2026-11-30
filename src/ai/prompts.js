@@ -220,12 +220,13 @@ function buildAgentStepPrompt(params) {
     "4. Before any irreversible payment/transfer/delete action, use confirm_user with a clear summaryMessage.",
     "5. If required information (amount, target person, etc.) is missing or multiple UI choices are ambiguous, DO NOT guess — emit action.type = 'ask_user' with promptMessage, fields (include options array for multiple-choice selections), and askPurpose ('clarify_once' for one-time disambiguation during recording, or 'runtime_param' for values that change on every replay).",
     "6. If the goal is achieved, emit action.type = 'finish' with resultMessage.",
-    "7. If a needed icon/button (e.g. search magnifying glass, close X, or unlabeled ImageView) cannot be identified reliably from text/desc in the CURRENT screen tree, set needVision: true or target its bounds from the Reference Demonstration."
+    "7. If a needed icon/button (e.g. search magnifying glass, close X, or unlabeled ImageView) cannot be identified reliably from text/desc in the CURRENT screen tree, set needVision: true or target its bounds from the Reference Demonstration.",
+    "8. For action.type = 'input', default is fast direct injection (inputMethod: 'inject'). If the app did not enable the next button/screen after a previous input or requires real keystrokes, set inputMethod: 'keyboard' to tap the soft keyboard keys directly."
   ];
 
   if (demoText) {
     rules.push(
-      "8. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors (including bounds for unlabeled icon buttons), but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree. If the current screen package does not match TargetPackage, launch TargetPackage first."
+      "9. A Reference Demonstration recorded by the user is provided. Follow its proven navigation flow and stable selectors (including bounds for unlabeled icon buttons), but adapt values, insert extra steps, or skip steps as needed to satisfy the current Goal using the CURRENT screen tree. If the current screen package does not match TargetPackage, launch TargetPackage first."
     );
   }
 

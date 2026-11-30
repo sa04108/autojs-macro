@@ -787,3 +787,75 @@ test("runAgentTask and healStep automatically escalate to vision capture after n
   assert.equal(healImageAttached, true);
 });
 
+
+test("runAgentTask pauses on user input during think and re-observes instead of executing stale action", () => {
+  const token = createCancellationToken();
+  let llmCalls = 0;
+  let tapCalls = 0;
+  let pauseSleeps = 0;
+
+  const adapter = createAutoJsAdapter({
+    sleep: () => {
+      if (token.isPaused()) {
+        pauseSleeps += 1;
+        if (pauseSleeps === 2) {
+          token.resume();
+        }
+      }
+    },
+    getRootNode: () => ({
+      packageName: "com.example.app",
+      bounds: [0, 0, 1080, 2400],
+      children: [
+        {
+          text: "확인",
+          id: "btn_ok",
+          className: "android.widget.Button",
+          clickable: true,
+          bounds: [10, 10, 200, 100],
+          click: () => {
+            tapCalls += 1;
+            return true;
+          }
+        }
+      ]
+    })
+  });
+
+  const geminiClient = {
+    generateJson: () => {
+      llmCalls += 1;
+      if (llmCalls === 1) {
+        // User touches screen while LLM is thinking on step 1
+        token.pause("user_input");
+        return {
+          ok: true,
+          data: {
+            thought: "Stale tap before user intervened",
+            action: { type: "tap", selector: { id: "btn_ok" } }
+          }
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          thought: "User already handled it, finish now",
+          action: { type: "finish", resultMessage: "완료" }
+        }
+      };
+    }
+  };
+
+  const res = runAgentTask({
+    goal: "확인 누르기",
+    adapter,
+    geminiClient,
+    token,
+    config: { maxSteps: 5, piiMaskingEnabled: false }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(pauseSleeps, 2);
+  assert.equal(llmCalls, 2);
+  assert.equal(tapCalls, 0); // stale tap was skipped after pause/resume
+});

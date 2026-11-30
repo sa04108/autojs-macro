@@ -154,6 +154,91 @@ function createCancellationToken() {
     };
   }
 
+  // --- Cooperative pause / resume ---
+  // Pause never interrupts an in-flight action. Workers block only at explicit
+  // checkpoints (waitIfPaused) placed on step boundaries, so waiter deadlines and
+  // retry budgets are not consumed while the user is interacting with the screen.
+  let paused = false;
+  let pauseReason = null;
+  let pauseEpoch = 0;
+  const pauseListeners = [];
+
+  function notifyPauseListeners() {
+    const snapshot = pauseListeners.slice();
+    for (let i = 0; i < snapshot.length; i += 1) {
+      safeInvoke(function () {
+        snapshot[i](paused, pauseReason);
+      });
+    }
+  }
+
+  function isPaused() {
+    return paused;
+  }
+
+  function getPauseReason() {
+    return pauseReason;
+  }
+
+  function getPauseEpoch() {
+    return pauseEpoch;
+  }
+
+  function pause(reason) {
+    if (cancelled || paused) {
+      return false;
+    }
+    paused = true;
+    pauseReason = reason ? String(reason) : "paused";
+    pauseEpoch += 1;
+    notifyPauseListeners();
+    return true;
+  }
+
+  function resume() {
+    if (!paused) {
+      return false;
+    }
+    paused = false;
+    pauseReason = null;
+    notifyPauseListeners();
+    return true;
+  }
+
+  function onPauseChange(callback) {
+    if (typeof callback !== "function") {
+      return function () {};
+    }
+    pauseListeners.push(callback);
+    return function unsubscribe() {
+      const idx = pauseListeners.indexOf(callback);
+      if (idx !== -1) {
+        pauseListeners.splice(idx, 1);
+      }
+    };
+  }
+
+  /**
+   * Blocks the calling worker while paused. Returns true if it actually waited.
+   * Throws CancellationError if cancelled before or during the pause.
+   */
+  function waitIfPaused(sleepFn, intervalMs) {
+    throwIfCancelled();
+    if (!paused) {
+      return false;
+    }
+    const interval = typeof intervalMs === "number" && intervalMs > 0 ? intervalMs : 200;
+    if (typeof sleepFn !== "function") {
+      throw new Error("waitIfPaused requires a sleep function while paused");
+    }
+    while (paused) {
+      throwIfCancelled();
+      sleepFn(interval);
+    }
+    throwIfCancelled();
+    return true;
+  }
+
   return {
     isCancelled: isCancelled,
     getReason: getReason,
@@ -161,8 +246,50 @@ function createCancellationToken() {
     throwIfCancelled: throwIfCancelled,
     onCancel: onCancel,
     registerCancellable: registerCancellable,
-    registerThread: registerThread
+    registerThread: registerThread,
+    pause: pause,
+    resume: resume,
+    isPaused: isPaused,
+    getPauseReason: getPauseReason,
+    getPauseEpoch: getPauseEpoch,
+    onPauseChange: onPauseChange,
+    waitIfPaused: waitIfPaused
   };
+}
+
+/**
+ * Null-safe pause checkpoint for workers that may receive mock/legacy tokens.
+ * Returns true if the worker waited for a resume.
+ */
+function waitIfTokenPaused(token, adapter, intervalMs) {
+  if (!token) {
+    return false;
+  }
+  if (typeof token.waitIfPaused !== "function") {
+    if (typeof token.throwIfCancelled === "function") {
+      token.throwIfCancelled();
+    }
+    return false;
+  }
+  const sleepFn =
+    adapter && typeof adapter.sleep === "function"
+      ? function (ms) {
+          adapter.sleep(ms);
+        }
+      : null;
+  if (!sleepFn && typeof token.isPaused === "function" && token.isPaused()) {
+    // No way to block safely; treat as cancellation-only checkpoint.
+    token.throwIfCancelled();
+    return false;
+  }
+  return token.waitIfPaused(sleepFn, intervalMs);
+}
+
+function getTokenPauseEpoch(token) {
+  if (token && typeof token.getPauseEpoch === "function") {
+    return token.getPauseEpoch();
+  }
+  return 0;
 }
 
 function buildKeywordList(customKeywords) {
@@ -333,6 +460,8 @@ module.exports = {
   DEFAULT_SENSITIVE_KEYWORDS: DEFAULT_SENSITIVE_KEYWORDS,
   CancellationError: CancellationError,
   createCancellationToken: createCancellationToken,
+  waitIfTokenPaused: waitIfTokenPaused,
+  getTokenPauseEpoch: getTokenPauseEpoch,
   checkSensitiveTarget: checkSensitiveTarget,
   isBlockedPackage: isBlockedPackage,
   evaluateActionGuard: evaluateActionGuard
