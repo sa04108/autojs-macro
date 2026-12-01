@@ -46,6 +46,9 @@ const MAX_MAX_STEPS = 200;
 const DEFAULT_CONFIG = {
   model: "gemini-2.5-flash",
   compileModel: "gemini-2.5-flash",
+  useDecisionRouter: true,
+  decisionModel: "gemini-decision-1",
+  decisionConfidenceThreshold: 0.75,
   availableModels: DEFAULT_MODEL_OPTIONS.slice(),
   thinkingLevel: "low",
   thinkingBudget: 0,
@@ -78,6 +81,15 @@ function clampDockYRatio(value) {
   return Math.round(clamped * 1000) / 1000;
 }
 
+function clampDecisionConfidenceThreshold(value) {
+  const num = Number(value);
+  if (isNaN(num) || !isFinite(num)) {
+    return DEFAULT_CONFIG.decisionConfidenceThreshold;
+  }
+  const clamped = Math.max(0.3, Math.min(0.99, num));
+  return Math.round(clamped * 100) / 100;
+}
+
 function clampMaxSteps(value) {
   const num = Number(value);
   if (isNaN(num) || !isFinite(num)) {
@@ -97,6 +109,9 @@ function buildDefaultConfig() {
   return {
     model: DEFAULT_CONFIG.model,
     compileModel: DEFAULT_CONFIG.compileModel,
+    useDecisionRouter: DEFAULT_CONFIG.useDecisionRouter,
+    decisionModel: DEFAULT_CONFIG.decisionModel,
+    decisionConfidenceThreshold: DEFAULT_CONFIG.decisionConfidenceThreshold,
     availableModels: cloneArray(DEFAULT_CONFIG.availableModels),
     thinkingLevel: DEFAULT_CONFIG.thinkingLevel,
     thinkingBudget: DEFAULT_CONFIG.thinkingBudget,
@@ -261,6 +276,8 @@ function getConfig() {
           if (!isNaN(parsed) && isFinite(parsed)) {
             if (key === "floatingDockYRatio") {
               config[key] = clampDockYRatio(parsed);
+            } else if (key === "decisionConfidenceThreshold") {
+              config[key] = clampDecisionConfidenceThreshold(parsed);
             } else if (key === "maxSteps" || key === "maxApiCalls") {
               config[key] = clampMaxSteps(parsed);
             } else {
@@ -335,6 +352,8 @@ function getConfig() {
         if (!isNaN(num) && isFinite(num)) {
           if (key === "floatingDockYRatio") {
             configStorage.put(key, clampDockYRatio(num));
+          } else if (key === "decisionConfidenceThreshold") {
+            configStorage.put(key, clampDecisionConfidenceThreshold(num));
           } else if (key === "maxSteps" || key === "maxApiCalls") {
             configStorage.put(key, clampMaxSteps(num));
           } else if (num >= 0) {
