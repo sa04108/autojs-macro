@@ -19,6 +19,7 @@ const FALLBACK_MODELS = [
 ];
 
 const VALID_THINKING_LEVELS = ["low", "medium", "high", "xhigh"];
+const DEFAULT_DECISION_MODEL = "gemini-decision-1";
 
 function GeminiError(code, message, details) {
   const err = new Error(message || code);
@@ -431,6 +432,108 @@ function sleepWithCancelCheck(adapter, ms, token) {
   }
 }
 
+function buildDecisionRequest(options) {
+  const opts = options || {};
+  const apiKey = String(opts.apiKey || "").trim();
+  if (!apiKey) {
+    throw GeminiError("MISSING_API_KEY", "Gemini API key is not configured", { retryable: false });
+  }
+  if (!opts.questions || typeof opts.questions !== "object" || Object.keys(opts.questions).length === 0) {
+    throw GeminiError("INVALID_DECISION_QUESTIONS", "Decisions API requires a non-empty questions map", {
+      retryable: false
+    });
+  }
+
+  const model = normalizeModelId(opts.model || DEFAULT_DECISION_MODEL);
+  const baseUrl = String(opts.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, "");
+  const url = `${baseUrl}/decisions`;
+
+  let inputPayload;
+  if (Array.isArray(opts.input)) {
+    inputPayload = opts.input.slice();
+    if (opts.imageBase64) {
+      inputPayload.push({
+        type: "image",
+        data: String(opts.imageBase64),
+        mime_type: opts.imageMimeType || "image/jpeg",
+        resolution: opts.imageResolution || "medium"
+      });
+    }
+  } else if (opts.imageBase64) {
+    inputPayload = [
+      { type: "text", text: String(opts.input || "") },
+      {
+        type: "image",
+        data: String(opts.imageBase64),
+        mime_type: opts.imageMimeType || "image/jpeg",
+        resolution: opts.imageResolution || "medium"
+      }
+    ];
+  } else {
+    inputPayload = String(opts.input || "");
+  }
+
+  const body = {
+    model: model,
+    input: inputPayload,
+    questions: opts.questions
+  };
+
+  return {
+    url: url,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey
+    },
+    body: body
+  };
+}
+
+function parseDecisionResponse(rawBody) {
+  let payload = rawBody;
+  if (typeof rawBody === "string") {
+    try {
+      payload = JSON.parse(rawBody);
+    } catch (err) {
+      throw GeminiError("INVALID_JSON", `Failed to parse Gemini Decisions response body: ${err.message}`, {
+        retryable: false
+      });
+    }
+  }
+
+  if (!payload || typeof payload !== "object") {
+    throw GeminiError("EMPTY_RESPONSE", "Gemini Decisions API returned empty response", { retryable: true });
+  }
+
+  if (payload.error) {
+    const errMsg = payload.error.message || JSON.stringify(payload.error);
+    const errCode = payload.error.code || "DECISION_API_ERROR";
+    throw GeminiError(String(errCode), `Gemini Decisions API error: ${errMsg}`, {
+      retryable: false
+    });
+  }
+
+  if (!payload.answers || typeof payload.answers !== "object") {
+    throw GeminiError("MISSING_ANSWERS", "Gemini Decisions API response missing answers map", {
+      retryable: true
+    });
+  }
+
+  const usageRaw = payload.usage && typeof payload.usage === "object" ? payload.usage : {};
+  const usage = {
+    totalInputTokens: Number(usageRaw.total_input_tokens || usageRaw.input_tokens || 0),
+    totalOutputTokens: Number(usageRaw.total_output_tokens || usageRaw.output_tokens || 0),
+    totalTokens: Number(usageRaw.total_tokens || 0)
+  };
+
+  return {
+    answers: payload.answers,
+    usage: usage,
+    raw: payload
+  };
+}
+
 function createGeminiClient(options) {
   const opts = options || {};
   const adapter = opts.adapter || null;
@@ -689,6 +792,36 @@ function createGeminiClient(options) {
     };
   }
 
+  function decide(callOpts) {
+    const cOpts = callOpts || {};
+    const token = cOpts.token || cOpts.cancellationToken || null;
+    if (token && typeof token.throwIfCancelled === "function") {
+      token.throwIfCancelled();
+    }
+
+    const req = buildDecisionRequest({
+      apiKey: resolveApiKey(cOpts),
+      model: cOpts.model || DEFAULT_DECISION_MODEL,
+      baseUrl: baseUrl,
+      input: cOpts.input,
+      imageBase64: cOpts.imageBase64,
+      imageMimeType: cOpts.imageMimeType,
+      imageResolution: cOpts.imageResolution,
+      questions: cOpts.questions
+    });
+
+    const httpRes = executeWithRetry(req, cOpts);
+    const parsed = parseDecisionResponse(httpRes.body);
+    return {
+      ok: true,
+      answers: parsed.answers,
+      usage: parsed.usage,
+      status: httpRes.status,
+      attempts: httpRes.attempts,
+      durationMs: httpRes.durationMs
+    };
+  }
+
   function listModels(callOpts) {
     const cOpts = callOpts || {};
     const token = cOpts.token || cOpts.cancellationToken || null;
@@ -781,6 +914,7 @@ function createGeminiClient(options) {
 
   return {
     generateJson: generateJson,
+    decide: decide,
     listModels: listModels
   };
 }
@@ -789,11 +923,14 @@ module.exports = {
   GEMINI_API_BASE_URL: GEMINI_API_BASE_URL,
   FALLBACK_MODELS: FALLBACK_MODELS,
   VALID_THINKING_LEVELS: VALID_THINKING_LEVELS,
+  DEFAULT_DECISION_MODEL: DEFAULT_DECISION_MODEL,
   GeminiError: GeminiError,
   normalizeModelId: normalizeModelId,
   supportsThinkingConfig: supportsThinkingConfig,
   supportsThinkingLevel: supportsThinkingLevel,
   buildGenerateContentRequest: buildGenerateContentRequest,
+  buildDecisionRequest: buildDecisionRequest,
+  parseDecisionResponse: parseDecisionResponse,
   buildListModelsRequest: buildListModelsRequest,
   parseListModelsResponse: parseListModelsResponse,
   extractJsonFromGeminiResponse: extractJsonFromGeminiResponse,

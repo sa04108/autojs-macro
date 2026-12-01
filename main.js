@@ -253,6 +253,7 @@ function renderMainUi() {
       `        <input id="etThinkingBudget" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
       `        <text text="최대 실행 단계 수 (기본 25, 1~200)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
       `        <input id="etMaxSteps" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
+      `        <Switch id="swUseDecisionRouter" w="*" text="하이브리드 모드 (Gemini Decision 1 우선 판단)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swPiiMasking" w="*" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swSkipPermissions" w="*" text="Skip permissions (안전 모드 OFF 시 승인 없이 자동 진행)" textColor="${theme.body}" marginBottom="8"/>` +
@@ -499,6 +500,9 @@ function renderMainUi() {
       if (ui.etMaxSteps) {
         ui.etMaxSteps.setText(String(cfg.maxSteps));
       }
+      if (ui.swUseDecisionRouter) {
+        ui.swUseDecisionRouter.setChecked(cfg.useDecisionRouter !== false);
+      }
       ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
       ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
       if (ui.swSkipPermissions) {
@@ -567,6 +571,7 @@ function renderMainUi() {
       maxSteps: maxSteps,
       maxApiCalls: maxSteps,
       updateChannel: selectedChannel,
+      useDecisionRouter: ui.swUseDecisionRouter ? Boolean(ui.swUseDecisionRouter.isChecked()) : true,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
       stopBeforePay: Boolean(ui.swStopBeforePay.isChecked()),
       skipPermissions: ui.swSkipPermissions ? Boolean(ui.swSkipPermissions.isChecked()) : false

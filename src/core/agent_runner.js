@@ -17,6 +17,7 @@ const computeSandbox = require("../primitives/compute_sandbox");
 const guardrails = require("../safety/guardrails");
 const schemas = require("../ai/schemas");
 const prompts = require("../ai/prompts");
+const decisionRouter = require("../ai/decision_router");
 
 function lookupVarPath(vars, pathStr) {
   if (!vars || typeof vars !== "object") {
@@ -794,51 +795,152 @@ function runAgentTask(params) {
       requestVisionNext = false;
     }
 
-    // 4. Think: call Gemini with sliding history prompt
+    // 4. Think: Hybrid routing (Gemini Decision 1 fast path -> Generative Gemini fallback)
     const thinkStart = adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
+    const canTryDecision =
+      config.useDecisionRouter !== false &&
+      typeof geminiClient.decide === "function" &&
+      !stuckFeedback &&
+      !activeDemo;
+    const decisionModelName = config.decisionModel || "gemini-decision-1";
+
     emitProgress({
       source: "agent",
       phase: "think",
       step: step,
       maxSteps: maxSteps,
-      model: config.model || "",
+      model: canTryDecision ? decisionModelName : config.model || "",
+      route: canTryDecision ? "decision" : "generative",
       hasImage: Boolean(imageBase64),
       nodeCount: Array.isArray(llmScreenDump.nodes) ? llmScreenDump.nodes.length : 0
     });
 
-    const promptObj = prompts.buildAgentStepPrompt({
-      goal: goal,
-      screenDump: llmScreenDump,
-      history: history,
-      vars: vars,
-      demonstration: activeDemo,
-      stuckFeedback: stuckFeedback,
-      stepNumber: step,
-      maxSteps: maxSteps
-    });
-    stuckFeedback = null;
+    let agentOutput = null;
+    let thinkAttempts = 1;
+    let thinkRoute = "generative";
+    let decisionConfidence = null;
+    let decisionFallbackReason = null;
 
-    const apiRes = geminiClient.generateJson({
-      systemInstruction: promptObj.systemInstruction,
-      userPrompt: promptObj.userPrompt,
-      imageBase64: imageBase64,
-      imageMimeType: imageMimeType,
-      responseSchema: responseSchema,
-      model: config.model,
-      thinkingLevel: config.thinkingLevel,
-      thinkingBudget: config.thinkingBudget,
-      token: token,
-      onStatus: function (apiEvt) {
+    if (canTryDecision) {
+      try {
+        const decRes = decisionRouter.decideNextStep({
+          geminiClient: geminiClient,
+          decisionModel: decisionModelName,
+          confidenceThreshold: config.decisionConfidenceThreshold,
+          goal: goal,
+          screenDump: llmScreenDump,
+          history: history,
+          vars: vars,
+          stepNumber: step,
+          maxSteps: maxSteps,
+          imageBase64: imageBase64,
+          imageMimeType: imageMimeType,
+          token: token,
+          onStatus: function (apiEvt) {
+            emitProgress({
+              source: "agent",
+              phase: "think_status",
+              step: step,
+              maxSteps: maxSteps,
+              apiEvent: apiEvt
+            });
+          }
+        });
+        if (decRes && decRes.reason !== "loading_indicator_active" && decRes.reason !== "insufficient_candidates") {
+          apiCalls += 1;
+        }
+        if (decRes && !decRes.useFallback && decRes.agentOutput) {
+          agentOutput = decRes.agentOutput;
+          thinkAttempts = decRes.attempts || 1;
+          thinkRoute = "decision";
+          decisionConfidence = typeof decRes.confidence === "number" ? decRes.confidence : null;
+        } else {
+          decisionFallbackReason = (decRes && decRes.reason) || "fallback_requested";
+          decisionConfidence = decRes && typeof decRes.confidence === "number" ? decRes.confidence : null;
+          emitProgress({
+            source: "agent",
+            phase: "decision_fallback",
+            step: step,
+            maxSteps: maxSteps,
+            reason: decisionFallbackReason,
+            confidence: decisionConfidence,
+            rawChoice: decRes && decRes.rawChoice ? decRes.rawChoice : ""
+          });
+        }
+      } catch (decErr) {
+        if (decErr && decErr.isCancelledError) {
+          throw decErr;
+        }
+        decisionFallbackReason = `decision_error:${(decErr && decErr.code) || "unknown"}`;
+        if (logger && typeof logger.warn === "function") {
+          logger.warn("Decision router failed; falling back to generative Gemini", {
+            step: step,
+            error: (decErr && decErr.message) || String(decErr)
+          });
+        }
         emitProgress({
           source: "agent",
-          phase: "think_status",
+          phase: "decision_fallback",
           step: step,
           maxSteps: maxSteps,
-          apiEvent: apiEvt
+          reason: decisionFallbackReason
         });
       }
-    });
-    apiCalls += 1;
+    }
+
+    if (!agentOutput) {
+      if (apiCalls >= maxApiCalls) {
+        return {
+          ok: false,
+          status: "budget_exceeded",
+          reason: "max_api_calls_reached",
+          vars: vars,
+          trace: trace,
+          history: history,
+          steps: stepsExecuted,
+          apiCalls: apiCalls
+        };
+      }
+
+      const promptObj = prompts.buildAgentStepPrompt({
+        goal: goal,
+        screenDump: llmScreenDump,
+        history: history,
+        vars: vars,
+        demonstration: activeDemo,
+        stuckFeedback: stuckFeedback,
+        stepNumber: step,
+        maxSteps: maxSteps
+      });
+      stuckFeedback = null;
+
+      const apiRes = geminiClient.generateJson({
+        systemInstruction: promptObj.systemInstruction,
+        userPrompt: promptObj.userPrompt,
+        imageBase64: imageBase64,
+        imageMimeType: imageMimeType,
+        responseSchema: responseSchema,
+        model: config.model,
+        thinkingLevel: config.thinkingLevel,
+        thinkingBudget: config.thinkingBudget,
+        token: token,
+        onStatus: function (apiEvt) {
+          emitProgress({
+            source: "agent",
+            phase: "think_status",
+            step: step,
+            maxSteps: maxSteps,
+            apiEvent: apiEvt
+          });
+        }
+      });
+      apiCalls += 1;
+      agentOutput = apiRes.data;
+      thinkAttempts = apiRes.attempts || 1;
+      thinkRoute = decisionFallbackReason ? "fallback_llm" : "generative";
+    } else {
+      stuckFeedback = null;
+    }
 
     if (token && typeof token.throwIfCancelled === "function") {
       token.throwIfCancelled();
@@ -849,7 +951,6 @@ function runAgentTask(params) {
       (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - thinkStart
     );
 
-    const agentOutput = apiRes.data;
     const validation = schemas.validateAgentResponse(agentOutput);
     emitProgress({
       source: "agent",
@@ -857,7 +958,10 @@ function runAgentTask(params) {
       step: step,
       maxSteps: maxSteps,
       durationMs: thinkDurationMs,
-      attempts: apiRes.attempts || 1,
+      attempts: thinkAttempts,
+      route: thinkRoute,
+      confidence: decisionConfidence,
+      fallbackReason: decisionFallbackReason,
       valid: validation.valid,
       errors: validation.valid ? [] : validation.errors,
       thought: agentOutput && agentOutput.thought ? String(agentOutput.thought) : "",
