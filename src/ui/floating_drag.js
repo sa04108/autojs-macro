@@ -665,6 +665,50 @@ function formatProgressTicker(evt) {
   };
 }
 
+function computeBoundsOverlayRect(bounds, screenW, screenH) {
+  if (!Array.isArray(bounds) || bounds.length < 4) {
+    return null;
+  }
+  const rawL = Number(bounds[0]);
+  const rawT = Number(bounds[1]);
+  const rawR = Number(bounds[2]);
+  const rawB = Number(bounds[3]);
+  if (
+    isNaN(rawL) ||
+    isNaN(rawT) ||
+    isNaN(rawR) ||
+    isNaN(rawB) ||
+    !isFinite(rawL) ||
+    !isFinite(rawT) ||
+    !isFinite(rawR) ||
+    !isFinite(rawB) ||
+    rawR <= rawL ||
+    rawB <= rawT
+  ) {
+    return null;
+  }
+
+  const sw = Math.max(1, Number(screenW) || 1080);
+  const sh = Math.max(1, Number(screenH) || 2400);
+  const left = Math.max(0, Math.min(sw - 1, Math.round(rawL)));
+  const top = Math.max(0, Math.min(sh - 1, Math.round(rawT)));
+  const right = Math.max(left + 1, Math.min(sw, Math.round(rawR)));
+  const bottom = Math.max(top + 1, Math.min(sh, Math.round(rawB)));
+  const width = Math.max(12, right - left);
+  const height = Math.max(12, bottom - top);
+
+  return {
+    left: left,
+    top: top,
+    right: right,
+    bottom: bottom,
+    width: width,
+    height: height,
+    centerX: Math.round((rawL + rawR) / 2),
+    centerY: Math.round((rawT + rawB) / 2)
+  };
+}
+
 module.exports = {
   DEFAULT_TOUCH_SLOP_PX: DEFAULT_TOUCH_SLOP_PX,
   DEFAULT_MAX_TAP_DURATION_MS: DEFAULT_MAX_TAP_DURATION_MS,
@@ -677,6 +721,7 @@ module.exports = {
   computePanelPosition: computePanelPosition,
   computeRunningHudPosition: computeRunningHudPosition,
   computeResponsiveOverlayLayout: computeResponsiveOverlayLayout,
+  computeBoundsOverlayRect: computeBoundsOverlayRect,
   interpolate: interpolate,
   formatClockTime: formatClockTime,
   formatMacroStepLabel: formatMacroStepLabel,

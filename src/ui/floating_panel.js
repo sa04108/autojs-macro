@@ -234,6 +234,10 @@ function createFloatingPanel(deps) {
   let idleDimTimer = null;
   let resultDismissTimer = null;
   let snapAnimator = null;
+  let highlightWin = null;
+  let highlightTimer = null;
+  let highlightingBounds = null;
+  let panelHiddenForHighlight = false;
   let configCallbacks = null;
 
   function runUi(fn) {
@@ -1479,6 +1483,100 @@ function createFloatingPanel(deps) {
     return true;
   }
 
+  function clearHighlightTimer() {
+    if (highlightTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+  }
+
+  function hideBoundsHighlight(options) {
+    const opts = options || {};
+    clearHighlightTimer();
+    const targetWin = highlightWin;
+    highlightWin = null;
+    highlightingBounds = null;
+    const shouldRestore = panelHiddenForHighlight && opts.restorePanel !== false;
+    panelHiddenForHighlight = false;
+
+    if (targetWin) {
+      runUi(function () {
+        try {
+          if (typeof targetWin.close === "function") {
+            targetWin.close();
+          }
+        } catch (err) {
+          // Ignore highlight close error
+        }
+      });
+    }
+    if (shouldRestore && floatWin) {
+      setVisible(true);
+    }
+  }
+
+  function showBoundsHighlight(bounds, label, durationMs) {
+    const metrics = getScreenMetrics();
+    const rect = floatingDrag.computeBoundsOverlayRect(bounds, metrics.width, metrics.height);
+    if (!rect) {
+      return false;
+    }
+
+    hideBoundsHighlight({ restorePanel: false });
+    highlightingBounds = [rect.left, rect.top, rect.right, rect.bottom];
+
+    if (floatWin && isVisible) {
+      panelHiddenForHighlight = true;
+      setVisible(false);
+    }
+
+    if (typeof floaty !== "undefined" && floaty && typeof floaty.rawWindow === "function") {
+      runUi(function () {
+        try {
+          const markerText = label ? `● ${String(label)}` : "●";
+          const created = floaty.rawWindow(
+            '<frame id="highlightBox" w="*" h="*" gravity="center">' +
+              `  <text id="highlightMarker" text="${markerText}" textColor="#FFFFFF" textSize="11sp" textStyle="bold" gravity="center" paddingLeft="4" paddingRight="4" paddingTop="2" paddingBottom="2" singleLine="true"/>` +
+              "</frame>"
+          );
+          if (created) {
+            highlightWin = created;
+            if (typeof created.setTouchable === "function") {
+              created.setTouchable(false);
+            }
+            if (typeof created.disableFocus === "function") {
+              created.disableFocus();
+            }
+            applyBackgroundDrawable(created.highlightBox, "#33EF4444", 6, 3, "#EF4444");
+            applyBackgroundDrawable(created.highlightMarker, "#CCEF4444", 6);
+            if (typeof created.setSize === "function") {
+              created.setSize(rect.width, rect.height);
+            }
+            if (typeof created.setPosition === "function") {
+              created.setPosition(rect.left, rect.top);
+            }
+          }
+        } catch (err) {
+          highlightWin = null;
+        }
+      });
+    }
+
+    const displayMs =
+      typeof durationMs === "number" && isFinite(durationMs) && durationMs > 0
+        ? Math.floor(durationMs)
+        : 2000;
+
+    if (typeof setTimeout === "function") {
+      highlightTimer = setTimeout(function () {
+        highlightTimer = null;
+        hideBoundsHighlight({ restorePanel: true });
+      }, displayMs);
+    }
+
+    return true;
+  }
+
   function buildMacroCardView(macro, index) {
     const macroId = String((macro && macro.id) || index);
     const steps = macro && Array.isArray(macro.steps) ? macro.steps : [];
@@ -1648,6 +1746,35 @@ function createFloatingPanel(deps) {
       detailLp.setMargins(0, dpToPx(8), 0, 0);
       detailTv.setLayoutParams(detailLp);
       card.addView(detailTv);
+
+      const stepBounds =
+        step && step.selector && Array.isArray(step.selector.bounds) && step.selector.bounds.length >= 4
+          ? step.selector.bounds
+          : null;
+      const validRect = stepBounds
+        ? floatingDrag.computeBoundsOverlayRect(stepBounds, getScreenMetrics().width, getScreenMetrics().height)
+        : null;
+      if (validRect) {
+        const boundsBtn = new android.widget.TextView(context);
+        boundsBtn.setText(
+          `📍 위치: [${stepBounds[0]}, ${stepBounds[1]}, ${stepBounds[2]}, ${stepBounds[3]}] (중심 ${validRect.centerX}, ${validRect.centerY}) · 화면에 표시`
+        );
+        boundsBtn.setTextSize(10);
+        boundsBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        setTextColorSafe(boundsBtn, "#93C5FD");
+        applyBackgroundDrawable(boundsBtn, COLORS.elevatedStrong, 8, 1, COLORS.blueDot);
+        boundsBtn.setPadding(dpToPx(8), dpToPx(6), dpToPx(8), dpToPx(6));
+        const boundsBtnLp = new android.widget.LinearLayout.LayoutParams(
+          android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+          android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        boundsBtnLp.setMargins(0, dpToPx(6), 0, 0);
+        boundsBtn.setLayoutParams(boundsBtnLp);
+        boundsBtn.setOnClickListener(function () {
+          showBoundsHighlight(stepBounds, `${stepIndex + 1}단계`);
+        });
+        card.addView(boundsBtn);
+      }
 
       if (step && step.type === "input") {
         const currentMethod =
@@ -2898,6 +3025,7 @@ function createFloatingPanel(deps) {
   }
 
   function destroy() {
+    hideBoundsHighlight({ restorePanel: false });
     clearIdleDimTimer();
     clearResultTimer();
     stopDecisionTracking();
@@ -2983,6 +3111,8 @@ function createFloatingPanel(deps) {
     closeMacroEditor: closeMacroEditor,
     toggleEditStepExpanded: toggleEditStepExpanded,
     updateEditingStepInputMethod: updateEditingStepInputMethod,
+    showBoundsHighlight: showBoundsHighlight,
+    hideBoundsHighlight: hideBoundsHighlight,
     appendLog: appendLog,
     getLogs: function () {
       return executionLogs.slice();
@@ -3019,6 +3149,7 @@ function createFloatingPanel(deps) {
         macroCount: macrosList.length,
         editingMacroId: editingMacroId,
         expandedStepIndices: Object.assign({}, expandedStepIndices),
+        highlightingBounds: highlightingBounds ? highlightingBounds.slice() : null,
         stopPending: stopPending,
         result: currentResult
       };

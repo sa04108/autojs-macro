@@ -233,3 +233,26 @@ test("formatMacroStepDetails formats selector id, bounds center, value, and inpu
   assert.equal(details.includes('입력값: "아메리카노"'), true);
   assert.equal(details.includes("입력 방식: keyboard (소프트키)"), true);
 });
+
+test("computeBoundsOverlayRect clamps bounds to screen and rejects invalid rects", () => {
+  const { computeBoundsOverlayRect } = require("../src/ui/floating_drag");
+  assert.equal(computeBoundsOverlayRect(null, 1080, 2400), null);
+  assert.equal(computeBoundsOverlayRect([200, 200, 100, 300], 1080, 2400), null);
+
+  const rect = computeBoundsOverlayRect([100, 120, 900, 220], 1080, 2400);
+  assert.deepEqual(rect, {
+    left: 100,
+    top: 120,
+    right: 900,
+    bottom: 220,
+    width: 800,
+    height: 100,
+    centerX: 500,
+    centerY: 170
+  });
+
+  const clamped = computeBoundsOverlayRect([-50, 2350, 1200, 2500], 1080, 2400);
+  assert.equal(clamped.left, 0);
+  assert.equal(clamped.right, 1080);
+  assert.equal(clamped.bottom, 2400);
+});
