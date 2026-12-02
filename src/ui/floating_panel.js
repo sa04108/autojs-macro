@@ -2603,6 +2603,25 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.tvAnalysisMeta, COLORS.elevated, 8);
     applyBackgroundDrawable(created.analysisScroll, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.exitConfirmCard, COLORS.modalCard, 14, 1, COLORS.modalBorder);
+    if (created.exitConfirmCard && typeof created.exitConfirmCard.getLayoutParams === "function") {
+      try {
+        const cardLp = created.exitConfirmCard.getLayoutParams();
+        if (cardLp) {
+          cardLp.height =
+            typeof android !== "undefined" && android.view && android.view.ViewGroup
+              ? android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+              : -2;
+          if (typeof android !== "undefined" && android.view && android.view.Gravity) {
+            cardLp.gravity = android.view.Gravity.CENTER;
+          }
+          if (typeof created.exitConfirmCard.setLayoutParams === "function") {
+            created.exitConfirmCard.setLayoutParams(cardLp);
+          }
+        }
+      } catch (modalLpErr) {
+        // Ignore modal layout param error outside Android
+      }
+    }
     applyBackgroundDrawable(created.btnCancelExit, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnConfirmExit, COLORS.danger, 10);
     applyBackgroundDrawable(created.viewRunning, COLORS.surface, 14, 1, COLORS.border);
@@ -2731,7 +2750,7 @@ function createFloatingPanel(deps) {
       "      </vertical>" +
       "    </vertical>" +
       '    <frame id="exitConfirmOverlay" visibility="gone" w="*" h="*" bg="#B3000000" clickable="true" gravity="center" padding="10">' +
-      '      <vertical id="exitConfirmCard" w="260" layout_gravity="center" padding="16" gravity="center_horizontal">' +
+      '      <vertical id="exitConfirmCard" w="260" h="auto" layout_gravity="center" padding="16" gravity="center_horizontal" clickable="true">' +
       '        <text id="tvExitConfirmTitle" text="종료하시겠습니까?" textColor="#F9FAFB" textSize="14sp" textStyle="bold" gravity="center"/>' +
       '        <text id="tvExitConfirmSub" text="실행 중인 작업이 있다면 안전하게 중단됩니다." textColor="#9CA3AF" textSize="11sp" gravity="center" marginTop="6"/>' +
       '        <horizontal w="*" h="36" marginTop="14" gravity="center_vertical">' +
@@ -2872,7 +2891,12 @@ function createFloatingPanel(deps) {
       });
     }
 
-    // Exit confirmation modal buttons
+    // Exit confirmation modal buttons & backdrop dismiss
+    if (created.exitConfirmOverlay && typeof created.exitConfirmOverlay.on === "function") {
+      created.exitConfirmOverlay.on("click", function () {
+        setExitConfirmVisible(false);
+      });
+    }
     if (created.btnCancelExit && typeof created.btnCancelExit.on === "function") {
       created.btnCancelExit.on("click", function () {
         setExitConfirmVisible(false);

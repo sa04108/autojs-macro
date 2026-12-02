@@ -298,7 +298,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(src.includes('text="⛶"'), true);
   assert.equal(src.includes('text="─"'), true);
   assert.equal(src.includes("⤡"), false, "tiny ⤡ glyph must not be used");
-  assert.equal(src.includes('id="exitConfirmCard" w="260" layout_gravity="center"'), true);
+  assert.equal(src.includes('id="exitConfirmCard" w="260" h="auto" layout_gravity="center"'), true);
   assert.equal(
     src.includes('id="btnToggleFullscreen" text="⛶" w="36" h="34" padding="0" includeFontPadding="false"'),
     true
