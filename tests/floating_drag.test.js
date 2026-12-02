@@ -256,3 +256,16 @@ test("computeBoundsOverlayRect clamps bounds to screen and rejects invalid rects
   assert.equal(clamped.right, 1080);
   assert.equal(clamped.bottom, 2400);
 });
+
+test("toWindowPosition and toScreenPosition convert cleanly between physical screen space and floaty window space", () => {
+  const { normalizeOrigin, toWindowPosition, toScreenPosition } = require("../src/ui/floating_drag");
+
+  assert.deepEqual(normalizeOrigin(null), { x: 0, y: 0 });
+  assert.deepEqual(normalizeOrigin({ x: 0, y: 108.4 }), { x: 0, y: 108 });
+
+  const origin = { x: 0, y: 108 };
+  const winPos = toWindowPosition(100, 500, origin);
+  assert.deepEqual(winPos, { x: 100, y: 392 });
+  assert.deepEqual(toScreenPosition(winPos.x, winPos.y, origin), { x: 100, y: 500 });
+});
+

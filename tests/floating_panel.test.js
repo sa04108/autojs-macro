@@ -1200,3 +1200,82 @@ test("floating_panel showBoundsHighlight hides panel temporarily, renders highli
     mock.restore();
   }
 });
+
+test("floating_panel compensates for status-bar WindowManager origin offset in showBoundsHighlight and dock drag clamping", async () => {
+  const mock = makeMockPanelRuntime();
+  const prevRawWindow = globalThis.floaty.rawWindow;
+  const STATUS_BAR_OFFSET_Y = 108;
+  const highlightCalls = { pos: null, size: null };
+  let mainWinRef = null;
+
+  globalThis.floaty.rawWindow = (xml) => {
+    if (String(xml || "").includes('id="highlightBox"')) {
+      return {
+        highlightBox: { setBackground: () => {} },
+        highlightMarker: { setBackground: () => {}, setText: () => {} },
+        setTouchable: () => {},
+        disableFocus: () => {},
+        setSize: (w, h) => {
+          highlightCalls.size = [w, h];
+        },
+        setPosition: (x, y) => {
+          highlightCalls.pos = [x, y];
+        },
+        close: () => {}
+      };
+    }
+    const win = prevRawWindow(xml);
+    mainWinRef = win;
+    // Simulate Android floaty.rawWindow whose window y=0 starts at physical y=108 (below status bar)
+    win.rootBox.getWidth = () => 186;
+    win.rootBox.getHeight = () => 132;
+    win.rootBox.getLocationOnScreen = (out) => {
+      out[0] = win.getX();
+      out[1] = win.getY() + STATUS_BAR_OFFSET_Y;
+    };
+    return win;
+  };
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 20000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({ adapter });
+    panel.show();
+    panel.setMode("panel");
+
+    // 1. Highlight box for physical bounds [100, 500, 900, 620] must be placed at window y = 500 - 108 = 392
+    assert.equal(panel.showBoundsHighlight([100, 500, 900, 620], "2단계", 15), true);
+    assert.deepEqual(highlightCalls.size, [800, 120]);
+    assert.deepEqual(highlightCalls.pos, [100, 392]);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 2. Dock drag clamping must keep physical dock bottom within screen height (2400 - bottomInset)
+    panel.setMode("dock");
+    const dockTouch = mock.touchHandlers.viewDock;
+    assert.equal(typeof dockTouch, "function");
+
+    // Drag way past bottom of screen
+    dockTouch(mainWinRef.viewDock, { getAction: () => 0, getRawX: () => 50, getRawY: () => 500 });
+    dockTouch(mainWinRef.viewDock, { getAction: () => 2, getRawX: () => 50, getRawY: () => 4000 });
+    const maxWinY = mainWinRef.getY();
+    const dockH = 132; // dpToPx(44) at density=3
+    const bottomInset = 96 + 18; // fallback navBarPx(32dp=96) + 6dp(18) = 114
+    const physicalBottom = maxWinY + STATUS_BAR_OFFSET_Y + dockH;
+    assert.equal(physicalBottom, 2400 - bottomInset);
+    assert.equal(physicalBottom <= 2400, true);
+
+    // Drag way past top of screen
+    dockTouch(mainWinRef.viewDock, { getAction: () => 2, getRawX: () => 50, getRawY: () => -2000 });
+    const minWinY = mainWinRef.getY();
+    const topInset = 84 + 12; // fallback statusBarPx(28dp=84) + 4dp(12) = 96
+    const physicalTop = minWinY + STATUS_BAR_OFFSET_Y;
+    assert.equal(physicalTop, topInset);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+

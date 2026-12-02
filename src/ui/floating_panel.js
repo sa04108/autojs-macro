@@ -297,9 +297,65 @@ function createFloatingPanel(deps) {
     return dpToPx(fallbackDp);
   }
 
+  let lastMeasuredWindowOrigin = null;
+
+  function readWindowSystemInsets() {
+    try {
+      if (
+        typeof android === "undefined" ||
+        !android ||
+        !android.os ||
+        !android.os.Build ||
+        !android.os.Build.VERSION ||
+        Number(android.os.Build.VERSION.SDK_INT) < 30 ||
+        typeof context === "undefined" ||
+        !context ||
+        typeof context.getSystemService !== "function"
+      ) {
+        return null;
+      }
+      const wm = context.getSystemService(android.content.Context.WINDOW_SERVICE);
+      if (!wm || typeof wm.getCurrentWindowMetrics !== "function") {
+        return null;
+      }
+      const wmMetrics = wm.getCurrentWindowMetrics();
+      if (!wmMetrics || typeof wmMetrics.getWindowInsets !== "function") {
+        return null;
+      }
+      const wi = wmMetrics.getWindowInsets();
+      if (!wi || typeof wi.getInsetsIgnoringVisibility !== "function") {
+        return null;
+      }
+      const typeMask =
+        android.view.WindowInsets.Type.systemBars() |
+        android.view.WindowInsets.Type.displayCutout();
+      const ins = wi.getInsetsIgnoringVisibility(typeMask);
+      if (!ins) {
+        return null;
+      }
+      return {
+        top: Math.max(0, Number(ins.top) || 0),
+        bottom: Math.max(0, Number(ins.bottom) || 0),
+        left: Math.max(0, Number(ins.left) || 0),
+        right: Math.max(0, Number(ins.right) || 0)
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
   function getSafeInsets() {
     const metrics = getScreenMetrics();
     const isLandscape = metrics.width > metrics.height;
+    const sysInsets = readWindowSystemInsets();
+    if (sysInsets) {
+      return {
+        top: sysInsets.top + dpToPx(4),
+        bottom: Math.max(sysInsets.bottom + dpToPx(6), isLandscape ? dpToPx(12) : dpToPx(6)),
+        left: sysInsets.left + (isLandscape ? dpToPx(8) : 0),
+        right: sysInsets.right + (isLandscape ? dpToPx(8) : 0)
+      };
+    }
     const statusBarPx = readSystemDimenPx("status_bar_height", 28);
     const navBarPx = readSystemDimenPx("navigation_bar_height", 32);
     return {
@@ -308,6 +364,76 @@ function createFloatingPanel(deps) {
       left: isLandscape ? dpToPx(8) : 0,
       right: isLandscape ? dpToPx(8) : 0
     };
+  }
+
+  function measureWindowOriginOffset() {
+    if (!floatWin || !isVisible) {
+      return null;
+    }
+    if (typeof floatWin.getX !== "function" || typeof floatWin.getY !== "function") {
+      return null;
+    }
+    const targetView = floatWin.rootBox || floatWin.viewDock || floatWin.viewPanel;
+    if (!targetView || typeof targetView.getLocationOnScreen !== "function") {
+      return null;
+    }
+    try {
+      if (typeof targetView.getWidth === "function" && Number(targetView.getWidth()) <= 0) {
+        return null;
+      }
+      if (typeof targetView.getHeight === "function" && Number(targetView.getHeight()) <= 0) {
+        return null;
+      }
+      let loc;
+      if (typeof java !== "undefined" && java.lang && java.lang.reflect && java.lang.reflect.Array) {
+        loc = java.lang.reflect.Array.newInstance(java.lang.Integer.TYPE, 2);
+      } else {
+        loc = [0, 0];
+      }
+      targetView.getLocationOnScreen(loc);
+      const screenX = Number(loc[0]);
+      const screenY = Number(loc[1]);
+      const winX = Number(floatWin.getX());
+      const winY = Number(floatWin.getY());
+      if (!isFinite(screenX) || !isFinite(screenY) || !isFinite(winX) || !isFinite(winY)) {
+        return null;
+      }
+      const ox = Math.round(screenX - winX);
+      const oy = Math.round(screenY - winY);
+      if (ox < -200 || ox > 400 || oy < -200 || oy > 400) {
+        return null;
+      }
+      lastMeasuredWindowOrigin = { x: ox, y: oy };
+      return lastMeasuredWindowOrigin;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function getWindowOriginOffset() {
+    const measured = measureWindowOriginOffset();
+    if (measured) {
+      return measured;
+    }
+    if (lastMeasuredWindowOrigin) {
+      return lastMeasuredWindowOrigin;
+    }
+    // Before first layout on real Android, floaty.rawWindow coordinates start below the status bar.
+    if (
+      typeof context !== "undefined" &&
+      context &&
+      typeof context.getResources === "function"
+    ) {
+      const metrics = getScreenMetrics();
+      const isLandscape = metrics.width > metrics.height;
+      const sysInsets = readWindowSystemInsets();
+      const topBarPx = sysInsets ? sysInsets.top : readSystemDimenPx("status_bar_height", 28);
+      return {
+        x: sysInsets ? sysInsets.left : 0,
+        y: isLandscape ? 0 : topBarPx
+      };
+    }
+    return { x: 0, y: 0 };
   }
 
   function parseColorInt(hex) {
@@ -1002,6 +1128,7 @@ function createFloatingPanel(deps) {
     if (!force && key === lastMetricsKey && floatWin) {
       return false;
     }
+    lastMeasuredWindowOrigin = null;
     computeCurrentResponsiveLayout();
     if (!floatWin) {
       return true;
@@ -1067,6 +1194,7 @@ function createFloatingPanel(deps) {
     const preserveRunningPos = Boolean(opts && opts.preserveRunningPos);
     const metrics = getScreenMetrics();
     const insets = getSafeInsets();
+    const origin = getWindowOriginOffset();
 
     if (currentMode === "dock") {
       const dockSize = useExpected
@@ -1084,7 +1212,8 @@ function createFloatingPanel(deps) {
       dockEdge = pos.edge;
       dockYRatio = pos.yRatio;
       styleDockEdgeShape(dockEdge);
-      floatWin.setPosition(pos.x, pos.y);
+      const winPos = floatingDrag.toWindowPosition(pos.x, pos.y, origin);
+      floatWin.setPosition(winPos.x, winPos.y);
       return;
     }
 
@@ -1120,7 +1249,8 @@ function createFloatingPanel(deps) {
         insets,
         dpToPx(8)
       );
-      floatWin.setPosition(pos.x, pos.y);
+      const winPos = floatingDrag.toWindowPosition(pos.x, pos.y, origin);
+      floatWin.setPosition(winPos.x, winPos.y);
       return;
     }
 
@@ -1130,18 +1260,20 @@ function createFloatingPanel(deps) {
         ? { w: dpToPx(hudBaseWidthDp), h: dpToPx(expectedHdp) }
         : getViewSize(floatWin.viewRunning, hudBaseWidthDp, expectedHdp);
       if (preserveRunningPos && runningHudDragged && typeof floatWin.getX === "function" && typeof floatWin.getY === "function") {
-        const curX = Number(floatWin.getX()) || 0;
-        const curY = Number(floatWin.getY()) || 0;
+        const curWinX = Number(floatWin.getX()) || 0;
+        const curWinY = Number(floatWin.getY()) || 0;
+        const curScreen = floatingDrag.toScreenPosition(curWinX, curWinY, origin);
         const clamped = floatingDrag.clampPosition(
-          curX,
-          curY,
+          curScreen.x,
+          curScreen.y,
           hudSize.w,
           hudSize.h,
           metrics.width,
           metrics.height,
           insets
         );
-        floatWin.setPosition(clamped.x, clamped.y);
+        const winPos = floatingDrag.toWindowPosition(clamped.x, clamped.y, origin);
+        floatWin.setPosition(winPos.x, winPos.y);
         return;
       }
       const pos = floatingDrag.computeRunningHudPosition(
@@ -1152,7 +1284,8 @@ function createFloatingPanel(deps) {
         insets,
         dpToPx(8)
       );
-      floatWin.setPosition(pos.x, pos.y);
+      const winPos = floatingDrag.toWindowPosition(pos.x, pos.y, origin);
+      floatWin.setPosition(winPos.x, winPos.y);
       return;
     }
 
@@ -1168,7 +1301,8 @@ function createFloatingPanel(deps) {
         insets,
         dpToPx(8)
       );
-      floatWin.setPosition(pos.x, pos.y);
+      const winPos = floatingDrag.toWindowPosition(pos.x, pos.y, origin);
+      floatWin.setPosition(winPos.x, winPos.y);
     }
   }
 
@@ -1222,11 +1356,17 @@ function createFloatingPanel(deps) {
 
       if (full) {
         const insets = getSafeInsets();
+        const origin = getWindowOriginOffset();
         setLayoutDimsSafe(floatWin.rootBox, MATCH_PARENT, MATCH_PARENT);
         setLayoutDimsSafe(floatWin.panelContainer, MATCH_PARENT, MATCH_PARENT);
         setLayoutDimsSafe(floatWin.viewPanel, MATCH_PARENT, MATCH_PARENT);
         if (floatWin.viewPanel && typeof floatWin.viewPanel.setPadding === "function") {
-          floatWin.viewPanel.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+          floatWin.viewPanel.setPadding(
+            Math.max(0, insets.left - origin.x),
+            Math.max(0, insets.top - origin.y),
+            insets.right,
+            insets.bottom
+          );
         }
         applyBackgroundDrawable(floatWin.viewPanel, COLORS.surfaceFullscreen, 0);
         applyBackgroundDrawable(floatWin.panelHeader, COLORS.elevated, 0);
@@ -1424,22 +1564,25 @@ function createFloatingPanel(deps) {
 
         const metrics = getScreenMetrics();
         const insets = getSafeInsets();
+        const origin = getWindowOriginOffset();
         const size = getViewSize(
           cfg.measureView || targetView,
           cfg.fallbackWdp || 62,
           cfg.fallbackHdp || 44
         );
-        const clamped = floatingDrag.clampPosition(
-          winX + dx,
-          winY + dy,
+        const targetScreen = floatingDrag.toScreenPosition(winX + dx, winY + dy, origin);
+        const clampedScreen = floatingDrag.clampPosition(
+          targetScreen.x,
+          targetScreen.y,
           size.w,
           size.h,
           metrics.width,
           metrics.height,
           insets
         );
+        const clampedWin = floatingDrag.toWindowPosition(clampedScreen.x, clampedScreen.y, origin);
         if (typeof floatWin.setPosition === "function") {
-          floatWin.setPosition(clamped.x, clamped.y);
+          floatWin.setPosition(clampedWin.x, clampedWin.y);
         }
         if (now && cfg.isDock) {
           setDockAlpha(1.0);
@@ -1464,6 +1607,8 @@ function createFloatingPanel(deps) {
         const curY = typeof floatWin.getY === "function" ? Number(floatWin.getY()) || 0 : winY + dy;
         const metrics = getScreenMetrics();
         const insets = getSafeInsets();
+        const origin = getWindowOriginOffset();
+        const curScreen = floatingDrag.toScreenPosition(curX, curY, origin);
         const size = getViewSize(
           cfg.measureView || targetView,
           cfg.fallbackWdp || 62,
@@ -1472,8 +1617,8 @@ function createFloatingPanel(deps) {
 
         if (cfg.isDock) {
           const snapped = floatingDrag.computeEdgeSnap(
-            curX,
-            curY,
+            curScreen.x,
+            curScreen.y,
             size.w,
             size.h,
             metrics.width,
@@ -1483,7 +1628,8 @@ function createFloatingPanel(deps) {
           dockEdge = snapped.edge;
           dockYRatio = snapped.yRatio;
           styleDockEdgeShape(dockEdge);
-          animateSnapPosition(snapped.x, snapped.y);
+          const snappedWin = floatingDrag.toWindowPosition(snapped.x, snapped.y, origin);
+          animateSnapPosition(snappedWin.x, snappedWin.y);
           scheduleIdleDim();
           onDockPositionChange({
             edge: dockEdge,
@@ -1491,19 +1637,20 @@ function createFloatingPanel(deps) {
           });
         } else {
           const clampedUp = floatingDrag.clampPosition(
-            curX,
-            curY,
+            curScreen.x,
+            curScreen.y,
             size.w,
             size.h,
             metrics.width,
             metrics.height,
             insets
           );
+          const clampedUpWin = floatingDrag.toWindowPosition(clampedUp.x, clampedUp.y, origin);
           if (typeof floatWin.setPosition === "function") {
-            floatWin.setPosition(clampedUp.x, clampedUp.y);
+            floatWin.setPosition(clampedUpWin.x, clampedUpWin.y);
           }
           if (dragged && typeof cfg.onDragEnd === "function") {
-            cfg.onDragEnd(clampedUp);
+            cfg.onDragEnd(clampedUpWin);
           }
         }
         return true;
@@ -1740,6 +1887,10 @@ function createFloatingPanel(deps) {
       return false;
     }
 
+    // Measure origin while floatWin is still visible (before setVisible(false))
+    const origin = getWindowOriginOffset();
+    const highlightPos = floatingDrag.toWindowPosition(rect.left, rect.top, origin);
+
     hideBoundsHighlight({ restorePanel: false });
     highlightingBounds = [rect.left, rect.top, rect.right, rect.bottom];
 
@@ -1771,7 +1922,7 @@ function createFloatingPanel(deps) {
               created.setSize(rect.width, rect.height);
             }
             if (typeof created.setPosition === "function") {
-              created.setPosition(rect.left, rect.top);
+              created.setPosition(highlightPos.x, highlightPos.y);
             }
           }
         } catch (err) {

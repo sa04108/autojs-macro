@@ -734,12 +734,41 @@ function computeBoundsOverlayRect(bounds, screenW, screenH) {
   };
 }
 
+function normalizeOrigin(origin) {
+  const src = origin && typeof origin === "object" ? origin : {};
+  const ox = Number(src.x);
+  const oy = Number(src.y);
+  return {
+    x: isFinite(ox) ? Math.round(ox) : 0,
+    y: isFinite(oy) ? Math.round(oy) : 0
+  };
+}
+
+function toWindowPosition(screenX, screenY, origin) {
+  const o = normalizeOrigin(origin);
+  return {
+    x: Math.round((Number(screenX) || 0) - o.x),
+    y: Math.round((Number(screenY) || 0) - o.y)
+  };
+}
+
+function toScreenPosition(winX, winY, origin) {
+  const o = normalizeOrigin(origin);
+  return {
+    x: Math.round((Number(winX) || 0) + o.x),
+    y: Math.round((Number(winY) || 0) + o.y)
+  };
+}
+
 module.exports = {
   DEFAULT_TOUCH_SLOP_PX: DEFAULT_TOUCH_SLOP_PX,
   DEFAULT_MAX_TAP_DURATION_MS: DEFAULT_MAX_TAP_DURATION_MS,
   DEFAULT_SAFE_INSETS: DEFAULT_SAFE_INSETS,
   isTapGesture: isTapGesture,
   normalizeInsets: normalizeInsets,
+  normalizeOrigin: normalizeOrigin,
+  toWindowPosition: toWindowPosition,
+  toScreenPosition: toScreenPosition,
   clampPosition: clampPosition,
   computeEdgeSnap: computeEdgeSnap,
   computeDockPositionFromState: computeDockPositionFromState,

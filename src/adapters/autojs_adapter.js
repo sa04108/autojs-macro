@@ -1179,6 +1179,48 @@ function createAutoJsAdapter(overrides) {
     getScreenMetrics: function () {
       try {
         if (
+          typeof android !== "undefined" &&
+          android &&
+          typeof context !== "undefined" &&
+          context &&
+          typeof context.getSystemService === "function"
+        ) {
+          const wm = context.getSystemService(android.content.Context.WINDOW_SERVICE);
+          if (wm) {
+            const sdkInt = adapter.getAndroidSdkInt();
+            if (sdkInt >= 30 && typeof wm.getMaximumWindowMetrics === "function") {
+              const maxMetrics = wm.getMaximumWindowMetrics();
+              const bounds =
+                maxMetrics && typeof maxMetrics.getBounds === "function"
+                  ? maxMetrics.getBounds()
+                  : null;
+              if (bounds && Number(bounds.width()) > 0 && Number(bounds.height()) > 0) {
+                return {
+                  width: Number(bounds.width()),
+                  height: Number(bounds.height())
+                };
+              }
+            }
+            if (typeof wm.getDefaultDisplay === "function" && android.util && android.util.DisplayMetrics) {
+              const display = wm.getDefaultDisplay();
+              if (display && typeof display.getRealMetrics === "function") {
+                const realDm = new android.util.DisplayMetrics();
+                display.getRealMetrics(realDm);
+                if (Number(realDm.widthPixels) > 0 && Number(realDm.heightPixels) > 0) {
+                  return {
+                    width: Number(realDm.widthPixels),
+                    height: Number(realDm.heightPixels)
+                  };
+                }
+              }
+            }
+          }
+        }
+      } catch (realErr) {
+        // Fallback to resources DisplayMetrics below
+      }
+      try {
+        if (
           typeof context !== "undefined" &&
           context &&
           typeof context.getResources === "function"
