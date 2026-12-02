@@ -200,6 +200,7 @@ function createFloatingServiceController(adapter, deps) {
   let activeTouchWatcher = null;
   let panel = null;
   let recordedCompilableCount = 0;
+  let appendTargetMacroId = "";
 
   const demoRecorder = demoRecorderModule.createDemoRecorder({
     adapter: adapter,
@@ -856,7 +857,8 @@ function createFloatingServiceController(adapter, deps) {
     return "저장된 매크로";
   }
 
-  function startDemoRecording() {
+  function startDemoRecording(startOpts) {
+    const opts = startOpts || {};
     if (demoRecorder.isRecording()) {
       adapter.toast("이미 녹화 중입니다.");
       return { ok: false, reason: "already_recording" };
@@ -868,6 +870,7 @@ function createFloatingServiceController(adapter, deps) {
     }
 
     stopCurrentTask("superseded_by_recording");
+    appendTargetMacroId = opts.appendTargetMacroId ? String(opts.appendTargetMacroId) : "";
 
     if (panel && typeof panel.setMode === "function") {
       panel.setMode("dock");
@@ -881,13 +884,18 @@ function createFloatingServiceController(adapter, deps) {
       }
       logger.info("recording_started", {
         initialPackage: startRes.initialPackage || "",
-        listenerAttached: Boolean(startRes.listenerAttached)
+        listenerAttached: Boolean(startRes.listenerAttached),
+        appendTargetMacroId: appendTargetMacroId || ""
       });
       if (startRes.listenerAttached === false) {
         adapter.toast("접근성 이벤트 리스너 연결에 실패했습니다. AutoJs6 접근성 서비스를 다시 켜주세요.");
+      } else if (appendTargetMacroId) {
+        adapter.toast("이어서 녹화를 시작했습니다. 대상 앱에서 조작하면 기존 매크로 뒤에 추가됩니다.");
       } else {
         adapter.toast("녹화를 시작했습니다. 대상 앱에서 조작하면 ● 숫자가 올라갑니다.");
       }
+    } else {
+      appendTargetMacroId = "";
     }
     return startRes;
   }
@@ -920,10 +928,54 @@ function createFloatingServiceController(adapter, deps) {
     };
   }
 
+  function appendRecordedStepsToMacro(demo, targetMacroId) {
+    const existing = macroRepo.get(String(targetMacroId || ""));
+    if (!existing || !Array.isArray(existing.steps)) {
+      return { saved: false, macro: null, addedCount: 0, error: "macro_not_found" };
+    }
+    const trace = demoRecorderModule.demoToCompilerTrace(demo, { autoLaunchApp: false });
+    if (!trace || trace.length === 0) {
+      return { saved: false, macro: null, addedCount: 0, error: "empty_trace" };
+    }
+    const compiledAppend = macroCompilerModule.compileTraceToMacro({
+      trace: trace,
+      name: existing.name || "매크로",
+      targetPackage: existing.targetPackage || demo.targetPackage,
+      now: adapter.now()
+    });
+    const addedSteps = Array.isArray(compiledAppend.steps) ? compiledAppend.steps : [];
+    if (addedSteps.length === 0) {
+      return { saved: false, macro: null, addedCount: 0, error: "empty_steps" };
+    }
+    const updated = JSON.parse(JSON.stringify(existing));
+    for (let i = 0; i < addedSteps.length; i += 1) {
+      updated.steps.push(addedSteps[i]);
+    }
+    updated.updatedAt = new Date(adapter.now()).toISOString();
+    macroRepo.save(updated);
+    logger.info("macro_steps_appended", {
+      macroId: updated.id,
+      addedSteps: addedSteps.length,
+      totalSteps: updated.steps.length
+    });
+    if (panel && typeof panel.setMacros === "function") {
+      panel.setMacros(macroRepo.list());
+    }
+    return {
+      saved: true,
+      macro: updated,
+      addedCount: addedSteps.length,
+      error: ""
+    };
+  }
+
   function stopDemoRecording(stopOpts) {
     if (!demoRecorder.isRecording()) {
       return { ok: false, reason: "not_recording" };
     }
+
+    const targetAppendId = appendTargetMacroId;
+    appendTargetMacroId = "";
 
     const recRes = demoRecorder.stop();
     recordedCompilableCount = 0;
@@ -940,6 +992,39 @@ function createFloatingServiceController(adapter, deps) {
     }
 
     const demo = recRes.demonstration;
+
+    if (targetAppendId) {
+      let appendRes = null;
+      try {
+        appendRes = appendRecordedStepsToMacro(demo, targetAppendId);
+      } catch (appendErr) {
+        const appendErrMsg = (appendErr && appendErr.message) || String(appendErr);
+        logger.warn("macro_append_failed", { macroId: targetAppendId, reason: appendErrMsg });
+        adapter.toast("이어서 녹화 저장 실패: " + appendErrMsg);
+        return { ok: false, reason: "append_failed", error: appendErrMsg };
+      }
+      if (!appendRes || !appendRes.saved || !appendRes.macro) {
+        adapter.toast("추가할 수 있는 매크로 단계가 없어 저장하지 않았습니다.");
+        return { ok: false, reason: (appendRes && appendRes.error) || "empty_macro", stepCount: 0 };
+      }
+      if (panel && typeof panel.appendLog === "function") {
+        panel.appendLog(
+          `[이어서 녹화] "${appendRes.macro.name}"에 ${appendRes.addedCount}개 단계 추가 (총 ${appendRes.macro.steps.length}단계)`
+        );
+      }
+      adapter.toast(`"${appendRes.macro.name}"에 ${appendRes.addedCount}개 단계를 추가했습니다.`);
+      if (panel && typeof panel.setMode === "function") {
+        panel.setMode("panel");
+      }
+      return {
+        ok: true,
+        appended: true,
+        addedCount: appendRes.addedCount,
+        stepCount: appendRes.macro.steps.length,
+        macroId: appendRes.macro.id
+      };
+    }
+
     const defaultTitle = buildDefaultMacroTitle(demo);
 
     // Pre-save macro immediately so cancelling/closing dialog never loses the recording
@@ -1020,6 +1105,18 @@ function createFloatingServiceController(adapter, deps) {
       return stopDemoRecording();
     }
     return startDemoRecording();
+  }
+
+  function toggleAppendRecording(macroId) {
+    if (demoRecorder.isRecording()) {
+      return stopDemoRecording();
+    }
+    const target = macroRepo.get(String(macroId || ""));
+    if (!target) {
+      adapter.toast("이어서 녹화할 매크로를 찾을 수 없습니다.");
+      return { ok: false, reason: "macro_not_found" };
+    }
+    return startDemoRecording({ appendTargetMacroId: String(target.id) });
   }
 
   function shutdownService() {
@@ -1188,6 +1285,9 @@ function createFloatingServiceController(adapter, deps) {
           return { statusHandled: true };
         });
       },
+      onAppendRecord: function (macroId) {
+        toggleAppendRecording(macroId);
+      },
       onCloseService: function () {
         shutdownService();
       },
@@ -1299,6 +1399,7 @@ function createFloatingServiceController(adapter, deps) {
     startDemoRecording: startDemoRecording,
     stopDemoRecording: stopDemoRecording,
     toggleDemoRecording: toggleDemoRecording,
+    toggleAppendRecording: toggleAppendRecording,
     getDemoRecorder: function () {
       return demoRecorder;
     },

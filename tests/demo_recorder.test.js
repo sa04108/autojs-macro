@@ -944,3 +944,76 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
   assert.equal(compiled.steps.some(function (s) { return Boolean(s.unidentified); }), false);
 });
 
+test("floating_service toggleAppendRecording appends newly recorded steps directly to existing macro without duplicating launch_app", function () {
+  const screenTree = {
+    packageName: "com.example.shop",
+    children: [
+      { id: "btn_first", text: "첫번째", className: "android.widget.Button", clickable: true, bounds: [10, 100, 300, 180] },
+      { id: "btn_second", text: "두번째", className: "android.widget.Button", clickable: true, bounds: [10, 220, 300, 300] }
+    ]
+  };
+  const env = createMemoryFileAdapter({
+    getCurrentPackage: function () {
+      return "com.example.shop";
+    },
+    getWindows: function () {
+      return [screenTree];
+    }
+  });
+
+  const macroRepo = macroRepoModule.createMacroRepo(env.adapter);
+  const existing = {
+    schemaVersion: 1,
+    id: "macro_append_target",
+    name: "기존 쇼핑 매크로",
+    targetPackage: "com.example.shop",
+    steps: [
+      { type: "launch_app", packageName: "com.example.shop" },
+      { type: "tap", selector: { id: "btn_first", bounds: [10, 100, 300, 180] }, onFailure: "ai_heal" }
+    ]
+  };
+  macroRepo.save(existing);
+
+  const controller = floatingService.createFloatingServiceController(env.adapter, {
+    confirmDialog: {
+      requestUserInput: function () {
+        throw new Error("Should not prompt for title during append recording");
+      }
+    }
+  });
+
+  const startRes = controller.toggleAppendRecording("macro_append_target");
+  assert.equal(startRes.ok, true);
+
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.shop",
+    timestamp: 2000,
+    source: {
+      id: "btn_second",
+      text: "두번째",
+      className: "android.widget.Button",
+      clickable: true,
+      bounds: [10, 220, 300, 300]
+    }
+  });
+
+  const stopRes = controller.toggleAppendRecording("macro_append_target");
+  assert.equal(stopRes.ok, true);
+  assert.equal(stopRes.appended, true);
+  assert.equal(stopRes.addedCount, 1);
+  assert.equal(stopRes.macroId, "macro_append_target");
+
+  const allMacros = macroRepo.list();
+  assert.equal(allMacros.length, 1);
+  const updated = macroRepo.get("macro_append_target");
+  assert.equal(updated.name, "기존 쇼핑 매크로");
+  assert.equal(updated.steps.length, 3);
+  assert.equal(updated.steps[0].type, "launch_app");
+  assert.equal(updated.steps[1].selector.id, "btn_first");
+  assert.equal(updated.steps[2].type, "tap");
+  assert.equal(updated.steps[2].selector.id, "btn_second");
+  assert.deepEqual(updated.steps[2].selector.bounds, [10, 220, 300, 300]);
+});
+
+

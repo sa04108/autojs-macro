@@ -149,6 +149,8 @@ function createFloatingPanel(deps) {
     typeof options.onRenameMacro === "function" ? options.onRenameMacro : function () {};
   const onEditStepValue =
     typeof options.onEditStepValue === "function" ? options.onEditStepValue : function () {};
+  const onAppendRecord =
+    typeof options.onAppendRecord === "function" ? options.onAppendRecord : function () {};
   const onCloseService =
     typeof options.onCloseService === "function" ? options.onCloseService : function () {};
   const onOpenSettings =
@@ -490,6 +492,107 @@ function createFloatingPanel(deps) {
     if (typeof view.setText === "function") {
       try {
         view.setText(isExitIcon ? "❐" : "⛶");
+      } catch (err3) {
+        // Ignore fallback text error
+      }
+    }
+  }
+
+  function applyEditPencilIconButton(view) {
+    if (!view) {
+      return;
+    }
+    try {
+      if (typeof view.setContentDescription === "function") {
+        view.setContentDescription("매크로 이름 변경");
+      }
+    } catch (err) {
+      // Ignore content description failure
+    }
+
+    try {
+      if (
+        typeof android !== "undefined" &&
+        android.graphics &&
+        android.graphics.Bitmap &&
+        android.graphics.Canvas &&
+        android.graphics.Paint &&
+        android.graphics.Path &&
+        android.graphics.drawable &&
+        android.graphics.drawable.BitmapDrawable &&
+        android.graphics.drawable.LayerDrawable &&
+        typeof context !== "undefined" &&
+        context &&
+        typeof context.getResources === "function" &&
+        typeof view.setBackground === "function"
+      ) {
+        const bgDrawable = createGradientDrawable(COLORS.elevatedStrong, 8);
+        const wPx = Math.max(24, dpToPx(32));
+        const hPx = Math.max(24, dpToPx(30));
+        const bmp = android.graphics.Bitmap.createBitmap(
+          wPx,
+          hPx,
+          android.graphics.Bitmap.Config.ARGB_8888
+        );
+        const canvas = new android.graphics.Canvas(bmp);
+        const paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        const iconColor = parseColorInt("#E5E7EB");
+        if (iconColor !== null) {
+          paint.setColor(iconColor);
+        }
+        paint.setStyle(android.graphics.Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(1.8, dpToPx(1.5)));
+        paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+
+        const cx = wPx / 2;
+        const cy = hPx / 2;
+        const half = dpToPx(6.5);
+        const left = cx - half;
+        const top = cy - half + dpToPx(0.8);
+        const right = cx + half - dpToPx(0.8);
+        const bottom = cy + half;
+
+        // Open square box (left, bottom, partial top, partial right)
+        const boxPath = new android.graphics.Path();
+        boxPath.moveTo(cx + dpToPx(0.8), top);
+        boxPath.lineTo(left, top);
+        boxPath.lineTo(left, bottom);
+        boxPath.lineTo(right, bottom);
+        boxPath.lineTo(right, cy - dpToPx(0.4));
+        canvas.drawPath(boxPath, paint);
+
+        // Diagonal pencil shaft + tip pointing into the box
+        const pTopX = cx + half + dpToPx(0.5);
+        const pTopY = cy - half - dpToPx(0.5);
+        const pMidX = cx - dpToPx(0.6);
+        const pMidY = cy + dpToPx(0.6);
+        canvas.drawLine(pTopX, pTopY, pMidX, pMidY, paint);
+        // Pencil nib triangle hint
+        canvas.drawLine(pMidX, pMidY, pMidX - dpToPx(1.4), pMidY + dpToPx(1.4), paint);
+
+        const iconDrawable = new android.graphics.drawable.BitmapDrawable(
+          context.getResources(),
+          bmp
+        );
+        if (bgDrawable) {
+          view.setBackground(new android.graphics.drawable.LayerDrawable([bgDrawable, iconDrawable]));
+        } else {
+          view.setBackground(iconDrawable);
+        }
+        if (typeof view.setText === "function") {
+          view.setText("");
+        }
+        return;
+      }
+    } catch (err2) {
+      // Fallback to text glyph below
+    }
+
+    applyBackgroundDrawable(view, COLORS.elevatedStrong, 8);
+    if (typeof view.setText === "function") {
+      try {
+        view.setText("✎");
       } catch (err3) {
         // Ignore fallback text error
       }
@@ -2467,9 +2570,28 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnRecordDemo, COLORS.primary, 10);
     applyBackgroundDrawable(created.btnExitApp, COLORS.danger, 10);
     applyBackgroundDrawable(created.btnEditMacroPlay, COLORS.primary, 8);
-    applyBackgroundDrawable(created.btnEditMacroRename, COLORS.elevatedStrong, 8);
+    applyEditPencilIconButton(created.btnEditMacroRename);
+    applyBackgroundDrawable(created.btnEditMacroAppendRecord, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.btnEditMacroDelete, COLORS.danger, 8);
     applyBackgroundDrawable(created.btnEditMacroBack, COLORS.elevatedStrong, 8);
+    if (created.tvEditMacroTitle) {
+      try {
+        if (typeof created.tvEditMacroTitle.setSingleLine === "function") {
+          created.tvEditMacroTitle.setSingleLine(true);
+        }
+        if (
+          typeof created.tvEditMacroTitle.setEllipsize === "function" &&
+          typeof android !== "undefined" &&
+          android.text &&
+          android.text.TextUtils &&
+          android.text.TextUtils.TruncateAt
+        ) {
+          created.tvEditMacroTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
+      } catch (ellipErr) {
+        // Ignore ellipsize error outside Android
+      }
+    }
     applyBackgroundDrawable(created.tvAnalysisMeta, COLORS.elevated, 8);
     applyBackgroundDrawable(created.analysisScroll, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.exitConfirmCard, COLORS.modalCard, 14, 1, COLORS.modalBorder);
@@ -2574,11 +2696,12 @@ function createFloatingPanel(deps) {
       '        <vertical id="macroEditHeader" visibility="gone" w="*" marginBottom="8">' +
       '          <horizontal w="*" h="34" gravity="center_vertical">' +
       '            <text id="tvEditMacroTitle" text="" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '            <text id="btnEditMacroRename" text="✎" w="32" h="30" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="14sp" marginRight="6"/>' +
       '            <text id="btnEditMacroBack" text="뒤로" w="48" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "          </horizontal>" +
       '          <horizontal w="*" h="30" marginTop="6" gravity="center_vertical">' +
       '            <text id="btnEditMacroPlay" text="▶ 재생" w="0" layout_weight="1" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="10sp" textStyle="bold" marginRight="4"/>' +
-      '            <text id="btnEditMacroRename" text="이름 변경" w="0" layout_weight="1" h="30" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp" textStyle="bold" marginRight="4"/>' +
+      '            <text id="btnEditMacroAppendRecord" text="● 이어서 녹화" w="0" layout_weight="1" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="10sp" textStyle="bold" marginRight="4"/>' +
       '            <text id="btnEditMacroDelete" text="삭제" w="52" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="10sp" textStyle="bold"/>' +
       "          </horizontal>" +
       "        </vertical>" +
@@ -2779,6 +2902,14 @@ function createFloatingPanel(deps) {
       created.btnEditMacroRename.on("click", function () {
         if (editingMacroId) {
           onRenameMacro(editingMacroId);
+        }
+      });
+    }
+    if (created.btnEditMacroAppendRecord && typeof created.btnEditMacroAppendRecord.on === "function") {
+      created.btnEditMacroAppendRecord.on("click", function () {
+        if (editingMacroId) {
+          hideSoftKeyboard();
+          onAppendRecord(editingMacroId);
         }
       });
     }
@@ -3290,6 +3421,20 @@ function createFloatingPanel(deps) {
             floatWin.btnRecordDemo,
             isRecordingDemo ? COLORS.danger : COLORS.primary,
             10
+          );
+        }
+        if (floatWin && floatWin.btnEditMacroAppendRecord) {
+          if (typeof floatWin.btnEditMacroAppendRecord.setText === "function") {
+            floatWin.btnEditMacroAppendRecord.setText(
+              isRecordingDemo
+                ? `■ 녹화 종료 (${recordingStepCount})`
+                : "● 이어서 녹화"
+            );
+          }
+          applyBackgroundDrawable(
+            floatWin.btnEditMacroAppendRecord,
+            isRecordingDemo ? COLORS.danger : COLORS.elevatedStrong,
+            8
           );
         }
       } catch (err) {

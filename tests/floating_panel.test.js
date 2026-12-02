@@ -278,6 +278,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="btnConfirmExit"',
     'id="btnEditMacroPlay"',
     'id="btnEditMacroRename"',
+    'id="btnEditMacroAppendRecord"',
     'id="btnEditMacroDelete"',
     'id="btnEditMacroBack"',
     'id="runProgressTrack"',
