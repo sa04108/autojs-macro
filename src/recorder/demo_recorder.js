@@ -16,8 +16,10 @@ const demoSchema = require("./demo_schema");
 const ACCESSIBILITY_EVENT_TYPES = {
   VIEW_CLICKED: 1,
   VIEW_LONG_CLICKED: 2,
+  VIEW_FOCUSED: 8,
   VIEW_TEXT_CHANGED: 16,
   WINDOW_STATE_CHANGED: 32,
+  WINDOW_CONTENT_CHANGED: 2048,
   VIEW_SCROLLED: 4096
 };
 
@@ -64,11 +66,17 @@ function normalizeEventType(rawType) {
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
       return "VIEW_LONG_CLICKED";
     }
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_FOCUSED) {
+      return "VIEW_FOCUSED";
+    }
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_TEXT_CHANGED) {
       return "VIEW_TEXT_CHANGED";
     }
     if (numType === ACCESSIBILITY_EVENT_TYPES.WINDOW_STATE_CHANGED) {
       return "WINDOW_STATE_CHANGED";
+    }
+    if (numType === ACCESSIBILITY_EVENT_TYPES.WINDOW_CONTENT_CHANGED) {
+      return "WINDOW_CONTENT_CHANGED";
     }
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_SCROLLED) {
       return "VIEW_SCROLLED";
@@ -83,11 +91,17 @@ function normalizeEventType(rawType) {
   if (str === "TYPE_VIEW_LONG_CLICKED" || str === "VIEW_LONG_CLICKED" || str === "LONG_CLICK" || str === "LONG_TAP") {
     return "VIEW_LONG_CLICKED";
   }
+  if (str === "TYPE_VIEW_FOCUSED" || str === "VIEW_FOCUSED" || str === "FOCUSED") {
+    return "VIEW_FOCUSED";
+  }
   if (str === "TYPE_VIEW_TEXT_CHANGED" || str === "VIEW_TEXT_CHANGED" || str === "TEXT_CHANGED" || str === "INPUT") {
     return "VIEW_TEXT_CHANGED";
   }
   if (str === "TYPE_WINDOW_STATE_CHANGED" || str === "WINDOW_STATE_CHANGED" || str === "WINDOW") {
     return "WINDOW_STATE_CHANGED";
+  }
+  if (str === "TYPE_WINDOW_CONTENT_CHANGED" || str === "WINDOW_CONTENT_CHANGED" || str === "CONTENT_CHANGED") {
+    return "WINDOW_CONTENT_CHANGED";
   }
   if (str === "TYPE_VIEW_SCROLLED" || str === "VIEW_SCROLLED" || str === "SCROLLED" || str === "SCROLL") {
     return "VIEW_SCROLLED";
@@ -354,6 +368,87 @@ function enrichSnapshotFromDump(snapshot, dump) {
   };
 }
 
+/**
+ * Finds the most specific (smallest-area) clickable or identifiable UI node
+ * containing screen coordinates (x, y). Used when ACTION_OUTSIDE provides valid
+ * non-zero coordinates on WebView/custom elements that omit VIEW_CLICKED.
+ */
+function findNodeSnapshotAtPoint(dump, x, y, options) {
+  const opts = options || {};
+  const maskPii = opts.maskPii !== undefined ? Boolean(opts.maskPii) : true;
+  if (!dump || !Array.isArray(dump.nodes) || dump.nodes.length === 0) {
+    return null;
+  }
+  const px = Number(x);
+  const py = Number(y);
+  if (isNaN(px) || isNaN(py) || !isFinite(px) || !isFinite(py) || (px <= 0 && py <= 0)) {
+    return null;
+  }
+
+  let bestNode = null;
+  let bestScore = -1;
+  let bestArea = Infinity;
+
+  for (let i = 0; i < dump.nodes.length; i += 1) {
+    const node = dump.nodes[i];
+    if (!node || typeof node !== "object" || !isValidBoundsRect(node.bounds)) {
+      continue;
+    }
+    const b = node.bounds;
+    const l = Number(b[0]);
+    const t = Number(b[1]);
+    const r = Number(b[2]);
+    const bot = Number(b[3]);
+    if (px < l || px > r || py < t || py > bot) {
+      continue;
+    }
+    const area = (r - l) * (bot - t);
+    const idStr = node.id ? String(node.id).trim() : "";
+    const textStr = node.text ? String(node.text).trim() : "";
+    const descStr = node.desc ? String(node.desc).trim() : "";
+    const hasIdentity = Boolean(idStr || textStr || descStr);
+
+    if (!node.clickable && !node.editable && !hasIdentity) {
+      continue;
+    }
+
+    let score = 0;
+    if (node.clickable) {
+      score += 50;
+    }
+    if (idStr) {
+      score += 30;
+    }
+    if (textStr || descStr) {
+      score += 20;
+    }
+
+    if (score > bestScore || (score === bestScore && area < bestArea)) {
+      bestScore = score;
+      bestArea = area;
+      bestNode = node;
+    }
+  }
+
+  if (!bestNode) {
+    return null;
+  }
+
+  const rawText = bestNode.text ? String(bestNode.text).trim() : "";
+  const rawDesc = bestNode.desc ? String(bestNode.desc).trim() : "";
+  return {
+    id: bestNode.id ? String(bestNode.id).trim() : "",
+    text: maskValue(rawText, false, maskPii).trim(),
+    desc: maskValue(rawDesc, false, maskPii).trim(),
+    className: simplifyClassName(bestNode.className),
+    bounds: bestNode.bounds.slice(0, 4),
+    clickable: Boolean(bestNode.clickable),
+    editable: Boolean(bestNode.editable),
+    scrollable: Boolean(bestNode.scrollable),
+    password: false
+  };
+}
+
 function buildTargetKey(snapshot) {
   if (!snapshot || typeof snapshot !== "object") {
     return "";
@@ -450,7 +545,7 @@ function buildSelectorFromSnapshot(snapshot) {
     sel.text = snapshot.text;
   } else if (snapshot.desc) {
     sel.desc = snapshot.desc;
-  } else if (snapshot.className) {
+  } else if (snapshot.className && hasValidBounds) {
     sel.className = snapshot.className;
     if (snapshot.clickable) {
       sel.clickable = true;
@@ -463,6 +558,36 @@ function buildSelectorFromSnapshot(snapshot) {
     sel.bounds = snapshot.bounds.slice(0, 4);
   }
   return Object.keys(sel).length > 0 ? sel : null;
+}
+
+/**
+ * Returns true if a recorded demonstration step can be compiled into a macro step.
+ * Uncompilable items (empty-selector clicks/inputs, masked passwords, anchorless transitions)
+ * are excluded from recorded steps so recording count matches compiled steps.
+ */
+function isStepCompilable(step) {
+  if (!step || typeof step !== "object" || !step.eventType) {
+    return false;
+  }
+  if (step.eventType === "launch_app") {
+    return Boolean(step.packageName);
+  }
+  if (step.eventType === "tap" || step.eventType === "long_tap") {
+    return Boolean(buildSelectorFromSnapshot(step.targetSnapshot));
+  }
+  if (step.eventType === "input") {
+    if (step.value === MASKED_PASSWORD_TOKEN) {
+      return false;
+    }
+    return Boolean(buildSelectorFromSnapshot(step.targetSnapshot));
+  }
+  if (step.eventType === "swipe" || step.eventType === "back") {
+    return true;
+  }
+  if (step.eventType === "screen_transition") {
+    return Array.isArray(step.nextScreenAnchors) && step.nextScreenAnchors.length > 0;
+  }
+  return false;
 }
 
 /**
@@ -497,7 +622,7 @@ function demoToCompilerTrace(demo, options) {
 
   for (let i = 0; i < demo.steps.length; i += 1) {
     const s = demo.steps[i];
-    if (!s || !s.eventType) {
+    if (!isStepCompilable(s)) {
       continue;
     }
 
@@ -514,14 +639,13 @@ function demoToCompilerTrace(demo, options) {
       });
     } else if (s.eventType === "tap" || s.eventType === "long_tap") {
       const sel = buildSelectorFromSnapshot(s.targetSnapshot);
-      const isUnidentified = !sel;
+      if (!sel) {
+        continue;
+      }
       const tapAction = {
         type: "tap",
-        selector: sel || { className: "UnidentifiedElement", clickable: true }
+        selector: sel
       };
-      if (isUnidentified) {
-        tapAction.unidentified = true;
-      }
       if (s.eventType === "long_tap") {
         tapAction.longClick = true;
       }
@@ -546,15 +670,14 @@ function demoToCompilerTrace(demo, options) {
         continue;
       }
       const sel2 = buildSelectorFromSnapshot(s.targetSnapshot);
-      const isUnidentifiedInput = !sel2;
+      if (!sel2) {
+        continue;
+      }
       const inputAction = {
         type: "input",
-        selector: sel2 || { className: "UnidentifiedInput", editable: true },
+        selector: sel2,
         value: String(s.value !== undefined && s.value !== null ? s.value : "")
       };
-      if (isUnidentifiedInput) {
-        inputAction.unidentified = true;
-      }
       if (s.inputMethod === "keyboard" || s.inputMethod === "inject") {
         inputAction.inputMethod = s.inputMethod;
       }
@@ -640,10 +763,19 @@ function createDemoRecorder(options) {
     typeof opts.transitionLinkWindowMs === "number" && opts.transitionLinkWindowMs >= 0
       ? opts.transitionLinkWindowMs
       : 2000;
+  const touchFallbackWindowMs =
+    typeof opts.touchFallbackWindowMs === "number" && opts.touchFallbackWindowMs >= 0
+      ? opts.touchFallbackWindowMs
+      : 1200;
+  const contentCheckThrottleMs =
+    typeof opts.contentCheckThrottleMs === "number" && opts.contentCheckThrottleMs >= 0
+      ? opts.contentCheckThrottleMs
+      : 250;
   const onStepRecorded = typeof opts.onStepRecorded === "function" ? opts.onStepRecorded : null;
 
   let recording = false;
   let subscription = null;
+  let touchWatcher = null;
   let startedAt = 0;
   let steps = [];
   let packagesSeen = [];
@@ -652,6 +784,9 @@ function createDemoRecorder(options) {
   let lastScreenAnchors = [];
   let lastPackage = "";
   let lastScrollState = null;
+  let lastTouchEvent = null;
+  let lastActionStepAt = 0;
+  let lastContentCheckAt = 0;
 
   function getNow() {
     return adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
@@ -698,6 +833,50 @@ function createDemoRecorder(options) {
     }
   }
 
+  function hasActiveTouchWindow(ts) {
+    return Boolean(
+      lastTouchEvent &&
+        !lastTouchEvent.handled &&
+        ts >= lastTouchEvent.at &&
+        ts - lastTouchEvent.at <= touchFallbackWindowMs
+    );
+  }
+
+  function handleOutsideTouch(touchEvt) {
+    if (!recording) {
+      return;
+    }
+    const evt = touchEvt && typeof touchEvt === "object" ? touchEvt : {};
+    const at = typeof evt.at === "number" ? evt.at : getNow();
+    const x = Number(evt.x) || 0;
+    const y = Number(evt.y) || 0;
+    let candidateSnap = null;
+    let candidatePackage = "";
+    let candidateHash = "";
+    let candidateAnchors = [];
+
+    if (x > 0 || y > 0) {
+      const dump = safeDumpScreen();
+      if (dump && !isExcludedPackage(dump.packageName)) {
+        candidateSnap = findNodeSnapshotAtPoint(dump, x, y, { maskPii: maskPii });
+        candidatePackage = dump.packageName || "";
+        candidateHash = dump.screenHash || "";
+        candidateAnchors = extractScreenAnchors(dump, { maskPii: maskPii });
+      }
+    }
+
+    lastTouchEvent = {
+      x: x,
+      y: y,
+      at: at,
+      handled: false,
+      candidateSnap: candidateSnap,
+      candidatePackage: candidatePackage,
+      candidateHash: candidateHash,
+      candidateAnchors: candidateAnchors
+    };
+  }
+
   function pushStep(stepObj) {
     stepObj.seq = steps.length + 1;
     steps.push(stepObj);
@@ -731,6 +910,30 @@ function createDemoRecorder(options) {
 
     const ts =
       typeof rawEvent.timestamp === "number" ? rawEvent.timestamp : getNow();
+
+    // Fast-exit high-frequency WebView fallback events BEFORE dumping screen when no user touch is active
+    if (kind === "WINDOW_CONTENT_CHANGED") {
+      if (!hasActiveTouchWindow(ts)) {
+        return;
+      }
+      if (lastActionStepAt > 0 && ts - lastActionStepAt <= 350) {
+        return;
+      }
+      if (lastContentCheckAt > 0 && ts - lastContentCheckAt < contentCheckThrottleMs) {
+        return;
+      }
+      lastContentCheckAt = ts;
+    }
+
+    if (kind === "VIEW_FOCUSED") {
+      if (!hasActiveTouchWindow(ts)) {
+        return;
+      }
+      if (lastActionStepAt > 0 && ts - lastActionStepAt <= 250) {
+        return;
+      }
+    }
+
     const dump = safeDumpScreen();
     const pkg = eventPkg || (dump && dump.packageName) || lastPackage || "";
     if (isExcludedPackage(pkg)) {
@@ -746,7 +949,19 @@ function createDemoRecorder(options) {
 
     if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
       const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
-      const snap = enrichSnapshotFromDump(rawSnap, dump);
+      let snap = enrichSnapshotFromDump(rawSnap, dump);
+      if ((!snap || !buildSelectorFromSnapshot(snap)) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap) {
+        snap = lastTouchEvent.candidateSnap;
+      }
+      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
+        lastTouchEvent.handled = true;
+      }
+      if (!snap || !buildSelectorFromSnapshot(snap)) {
+        lastPackage = pkg;
+        lastScreenHash = screenHash;
+        lastScreenAnchors = screenAnchors;
+        return;
+      }
       const step = {
         seq: 0,
         timestamp: ts,
@@ -761,6 +976,38 @@ function createDemoRecorder(options) {
         nextScreenAnchors: []
       };
       pushStep(step);
+      lastActionStepAt = ts;
+      lastPackage = pkg;
+      lastScreenHash = screenHash;
+      lastScreenAnchors = screenAnchors;
+      return;
+    }
+
+    if (kind === "VIEW_FOCUSED") {
+      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+      let snap = enrichSnapshotFromDump(rawSnap, dump);
+      if ((!snap || !buildSelectorFromSnapshot(snap)) && lastTouchEvent && lastTouchEvent.candidateSnap) {
+        snap = lastTouchEvent.candidateSnap;
+      }
+      if (!snap || snap.editable || !snap.clickable || !buildSelectorFromSnapshot(snap)) {
+        return;
+      }
+      const focusStep = {
+        seq: 0,
+        timestamp: ts,
+        eventType: "tap",
+        packageName: pkg,
+        screenHash: screenHash,
+        screenAnchors: screenAnchors,
+        targetSnapshot: snap,
+        value: null,
+        direction: null,
+        nextScreenHash: "",
+        nextScreenAnchors: []
+      };
+      pushStep(focusStep);
+      lastTouchEvent.handled = true;
+      lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -777,6 +1024,15 @@ function createDemoRecorder(options) {
       const safeVal = maskValue(rawTextVal, pwd, maskPii);
       const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       const snap = enrichSnapshotFromDump(rawSnap, dump);
+      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
+        lastTouchEvent.handled = true;
+      }
+      if (!pwd && (!snap || !buildSelectorFromSnapshot(snap))) {
+        lastPackage = pkg;
+        lastScreenHash = screenHash;
+        lastScreenAnchors = screenAnchors;
+        return;
+      }
       const targetKey = buildTargetKey(snap);
 
       let imeVisible = false;
@@ -811,6 +1067,7 @@ function createDemoRecorder(options) {
         if (snap && hasStableSelectorAttr(snap)) {
           prev.targetSnapshot = snap;
         }
+        lastActionStepAt = ts;
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
@@ -832,6 +1089,7 @@ function createDemoRecorder(options) {
         nextScreenAnchors: []
       };
       pushStep(step);
+      lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -839,6 +1097,9 @@ function createDemoRecorder(options) {
     }
 
     if (kind === "VIEW_SCROLLED") {
+      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
+        lastTouchEvent.handled = true;
+      }
       const dir = inferScrollDirection(rawEvent, lastScrollState);
       const scrollY = readEventProp(rawEvent, "getScrollY", "scrollY");
       const scrollX = readEventProp(rawEvent, "getScrollX", "scrollX");
@@ -860,6 +1121,7 @@ function createDemoRecorder(options) {
         prev.timestamp = ts;
         prev.nextScreenHash = screenHash;
         prev.nextScreenAnchors = screenAnchors;
+        lastActionStepAt = ts;
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
@@ -881,6 +1143,7 @@ function createDemoRecorder(options) {
         nextScreenAnchors: screenAnchors
       };
       pushStep(step);
+      lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -901,9 +1164,62 @@ function createDemoRecorder(options) {
         nextScreenHash: "",
         nextScreenAnchors: []
       });
+      lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
+      return;
+    }
+
+    if (kind === "WINDOW_CONTENT_CHANGED") {
+      const hashChanged = Boolean(screenHash && lastScreenHash && screenHash !== lastScreenHash);
+      const pkgChanged = Boolean(pkg && lastPackage && pkg !== lastPackage);
+      if (!hashChanged && !pkgChanged) {
+        return;
+      }
+
+      if (lastTouchEvent && lastTouchEvent.candidateSnap && buildSelectorFromSnapshot(lastTouchEvent.candidateSnap)) {
+        pushStep({
+          seq: 0,
+          timestamp: ts,
+          eventType: "tap",
+          packageName: lastTouchEvent.candidatePackage || pkg,
+          screenHash: lastTouchEvent.candidateHash || lastScreenHash,
+          screenAnchors:
+            lastTouchEvent.candidateAnchors && lastTouchEvent.candidateAnchors.length > 0
+              ? lastTouchEvent.candidateAnchors.slice()
+              : lastScreenAnchors.slice(),
+          targetSnapshot: lastTouchEvent.candidateSnap,
+          value: null,
+          direction: null,
+          nextScreenHash: screenHash,
+          nextScreenAnchors: screenAnchors
+        });
+        lastTouchEvent.handled = true;
+        lastActionStepAt = ts;
+      } else if (screenAnchors.length > 0) {
+        pushStep({
+          seq: 0,
+          timestamp: ts,
+          eventType: "screen_transition",
+          packageName: pkg,
+          screenHash: lastScreenHash,
+          screenAnchors: lastScreenAnchors.slice(),
+          targetSnapshot: null,
+          value: null,
+          direction: null,
+          nextScreenHash: screenHash,
+          nextScreenAnchors: screenAnchors
+        });
+        lastTouchEvent.handled = true;
+        lastActionStepAt = ts;
+      }
+
+      lastPackage = pkg || lastPackage;
+      lastScreenHash = screenHash || lastScreenHash;
+      if (screenAnchors.length > 0) {
+        lastScreenAnchors = screenAnchors;
+      }
       return;
     }
 
@@ -922,7 +1238,26 @@ function createDemoRecorder(options) {
       ) {
         prev.nextScreenHash = screenHash;
         prev.nextScreenAnchors = screenAnchors;
-      } else if (hashChanged || pkgChanged) {
+      } else if ((hashChanged || pkgChanged) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap && buildSelectorFromSnapshot(lastTouchEvent.candidateSnap)) {
+        pushStep({
+          seq: 0,
+          timestamp: ts,
+          eventType: "tap",
+          packageName: lastTouchEvent.candidatePackage || pkg,
+          screenHash: lastTouchEvent.candidateHash || lastScreenHash,
+          screenAnchors:
+            lastTouchEvent.candidateAnchors && lastTouchEvent.candidateAnchors.length > 0
+              ? lastTouchEvent.candidateAnchors.slice()
+              : lastScreenAnchors.slice(),
+          targetSnapshot: lastTouchEvent.candidateSnap,
+          value: null,
+          direction: null,
+          nextScreenHash: screenHash,
+          nextScreenAnchors: screenAnchors
+        });
+        lastTouchEvent.handled = true;
+        lastActionStepAt = ts;
+      } else if ((hashChanged || pkgChanged) && screenAnchors.length > 0) {
         // Diff fallback when a click event was missed (e.g., WebView or custom canvas)
         pushStep({
           seq: 0,
@@ -937,6 +1272,9 @@ function createDemoRecorder(options) {
           nextScreenHash: screenHash,
           nextScreenAnchors: screenAnchors
         });
+        if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
+          lastTouchEvent.handled = true;
+        }
       }
 
       lastPackage = pkg || lastPackage;
@@ -958,6 +1296,9 @@ function createDemoRecorder(options) {
     packagesSeen = [];
     packagesMap = {};
     lastScrollState = null;
+    lastTouchEvent = null;
+    lastActionStepAt = 0;
+    lastContentCheckAt = 0;
 
     const initialDump = safeDumpScreen();
     lastPackage = (initialDump && initialDump.packageName) || "";
@@ -970,12 +1311,20 @@ function createDemoRecorder(options) {
     if (adapter && typeof adapter.startAccessibilityEventListener === "function") {
       subscription = adapter.startAccessibilityEventListener(handleAccessibilityEvent);
     }
+    if (adapter && typeof adapter.startOutsideTouchWatcher === "function") {
+      try {
+        touchWatcher = adapter.startOutsideTouchWatcher(handleOutsideTouch);
+      } catch (touchErr) {
+        touchWatcher = null;
+      }
+    }
 
     return {
       ok: true,
       startedAt: startedAt,
       initialPackage: lastPackage,
-      listenerAttached: Boolean(subscription)
+      listenerAttached: Boolean(subscription),
+      touchWatcherAttached: Boolean(touchWatcher)
     };
   }
 
@@ -987,6 +1336,16 @@ function createDemoRecorder(options) {
       adapter.stopAccessibilityEventListener(subscription);
     }
     subscription = null;
+
+    if (touchWatcher && adapter && typeof adapter.stopOutsideTouchWatcher === "function") {
+      try {
+        adapter.stopOutsideTouchWatcher(touchWatcher);
+      } catch (stopTouchErr) {
+        // Ignore stop errors
+      }
+    }
+    touchWatcher = null;
+    lastTouchEvent = null;
 
     const info = meta || {};
     const finishedAt = getNow();
@@ -1030,7 +1389,8 @@ function createDemoRecorder(options) {
     stop: stop,
     isRecording: isRecording,
     getStepCount: getStepCount,
-    handleAccessibilityEvent: handleAccessibilityEvent
+    handleAccessibilityEvent: handleAccessibilityEvent,
+    handleOutsideTouch: handleOutsideTouch
   };
 }
 
@@ -1039,6 +1399,8 @@ module.exports = {
   MASKED_PASSWORD_TOKEN: MASKED_PASSWORD_TOKEN,
   normalizeEventType: normalizeEventType,
   extractScreenAnchors: extractScreenAnchors,
+  findNodeSnapshotAtPoint: findNodeSnapshotAtPoint,
+  isStepCompilable: isStepCompilable,
   demoToCompilerTrace: demoToCompilerTrace,
   createDemoRecorder: createDemoRecorder
 };

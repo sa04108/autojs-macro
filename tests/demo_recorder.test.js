@@ -722,8 +722,7 @@ test("demo_recorder preserves touch bounds alongside strong id selector and dete
   assert.deepEqual(compiled.steps[1].selector.bounds, [100, 120, 900, 220]);
 });
 
-test("demo_recorder falls through empty Rhino CharSequence objects, enriches null-source clicks from dump, and still preserves unidentified clicks", function () {
-  const floatingDrag = require("../src/ui/floating_drag");
+test("demo_recorder falls through empty Rhino CharSequence objects, enriches null-source clicks from dump, and skips uncompilable clicks", function () {
   const env = createMemoryFileAdapter({
     getCurrentPackage: function () {
       return "com.example.shop";
@@ -800,7 +799,7 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
     source: null
   });
 
-  // 3. Completely unidentifiable click (source=null, no text/desc/id) -> MUST STILL be recorded and compiled as an unidentified step
+  // 3. Uncompilable click (source=null, no text/desc/id) -> NOT recorded as a step
   env.emitAccessibility({
     eventType: 1,
     packageName: "com.example.shop",
@@ -809,11 +808,11 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
   });
 
   const rec = recorder.stop();
-  assert.equal(recordedCountEvents.length, 3);
-  assert.equal(rec.stepCount, 3);
+  assert.equal(recordedCountEvents.length, 2);
+  assert.equal(rec.stepCount, 2);
 
   const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
-  assert.equal(trace.length, 3);
+  assert.equal(trace.length, 2);
   assert.equal(trace[0].action.type, "tap");
   assert.equal(trace[0].action.selector.id, "com.example.shop:id/btnAddUser");
   assert.deepEqual(trace[0].action.selector.bounds, [700, 100, 1020, 200]);
@@ -821,20 +820,137 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
   assert.equal(trace[1].action.type, "tap");
   assert.equal(trace[1].action.selector.id, "com.example.shop:id/btnConfirm");
   assert.deepEqual(trace[1].action.selector.bounds, [200, 800, 880, 920]);
+});
 
+test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coordinates, VIEW_FOCUSED, and touch-correlated WINDOW_CONTENT_CHANGED", function () {
+  let touchCallback = null;
+  let activeTree = {
+    packageName: "com.bizplay.bizzeropay",
+    className: "android.widget.FrameLayout",
+    children: [
+      { id: "", text: "함께결제", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
+      { id: "btnAball", desc: "ball", className: "android.view.View", clickable: true, bounds: [720, 773, 813, 812] },
+      { id: "addUser", text: "직원추가", className: "android.widget.TextView", clickable: true, bounds: [804, 1880, 1020, 2102] }
+    ]
+  };
+
+  const env = createMemoryFileAdapter({
+    getCurrentPackage: function () {
+      return activeTree.packageName;
+    },
+    getWindows: function () {
+      return [activeTree];
+    },
+    startOutsideTouchWatcher: function (cb) {
+      touchCallback = cb;
+      return { id: "tw_1" };
+    },
+    stopOutsideTouchWatcher: function () {
+      touchCallback = null;
+      return true;
+    }
+  });
+
+  const recorder = demoRecorderModule.createDemoRecorder({
+    adapter: env.adapter,
+    contentCheckThrottleMs: 100
+  });
+  const startRes = recorder.start();
+  assert.equal(startRes.touchWatcherAttached, true);
+  assert.equal(typeof touchCallback, "function");
+
+  // 0. Background WINDOW_CONTENT_CHANGED without any user touch -> must be ignored
+  env.emitAccessibility({
+    eventType: 2048,
+    packageName: "com.bizplay.bizzeropay",
+    timestamp: 500
+  });
+  assert.equal(recorder.getStepCount(), 0);
+
+  // 1. Scenario A: Valid outside touch coordinates inside addUser bounds + WebView DOM change (no VIEW_CLICKED)
+  touchCallback({ x: 910, y: 1990, at: 1000 });
+  activeTree = {
+    packageName: "com.bizplay.bizzeropay",
+    className: "android.widget.FrameLayout",
+    children: [
+      { id: "", text: "직원 검색", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
+      { id: "schKeyword", text: "", className: "android.widget.EditText", editable: true, clickable: true, bounds: [60, 220, 960, 320] }
+    ]
+  };
+  env.emitAccessibility({
+    eventType: 2048, // TYPE_WINDOW_CONTENT_CHANGED
+    packageName: "com.bizplay.bizzeropay",
+    timestamp: 1200
+  });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 2. Scenario B: Android 10+ zeroed (0,0) touch + VIEW_FOCUSED on clickable WebView button
+  activeTree = {
+    packageName: "com.bizplay.bizzeropay",
+    className: "android.widget.FrameLayout",
+    children: [
+      { id: "", text: "함께결제", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
+      { id: "addUser", text: "직원추가", className: "android.widget.TextView", clickable: true, bounds: [804, 1880, 1020, 2102] }
+    ]
+  };
+  touchCallback({ x: 0, y: 0, at: 3000 });
+  env.emitAccessibility({
+    eventType: 8, // TYPE_VIEW_FOCUSED
+    packageName: "com.bizplay.bizzeropay",
+    timestamp: 3050,
+    source: {
+      id: "addUser",
+      text: "직원추가",
+      className: "android.widget.TextView",
+      clickable: true,
+      bounds: [804, 1880, 1020, 2102]
+    }
+  });
+  assert.equal(recorder.getStepCount(), 2);
+
+  // 3. Scenario C: Android 10+ zeroed (0,0) touch + NO VIEW_CLICKED/VIEW_FOCUSED, only WINDOW_CONTENT_CHANGED DOM transition
+  touchCallback({ x: 0, y: 0, at: 5000 });
+  activeTree = {
+    packageName: "com.bizplay.bizzeropay",
+    className: "android.widget.FrameLayout",
+    children: [
+      { id: "", text: "결제 완료", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] }
+    ]
+  };
+  env.emitAccessibility({
+    eventType: 2048,
+    packageName: "com.bizplay.bizzeropay",
+    timestamp: 5300
+  });
+  assert.equal(recorder.getStepCount(), 3);
+
+  const rec = recorder.stop();
+  assert.equal(touchCallback, null);
+
+  const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
+  assert.equal(trace.length, 3);
+  // Step 1: hit-tested addUser from coordinates
+  assert.equal(trace[0].action.type, "tap");
+  assert.equal(trace[0].action.selector.id, "addUser");
+  assert.deepEqual(trace[0].action.selector.bounds, [804, 1880, 1020, 2102]);
+  assert.deepEqual(trace[0].expectedNextScreenAnchors, ["직원 검색"]);
+
+  // Step 2: VIEW_FOCUSED addUser
+  assert.equal(trace[1].action.type, "tap");
+  assert.equal(trace[1].action.selector.id, "addUser");
+
+  // Step 3: screen_transition fallback with nextScreenAnchors
   assert.equal(trace[2].action.type, "tap");
   assert.equal(trace[2].action.unidentified, true);
-  assert.equal(trace[2].action.selector.className, "UnidentifiedElement");
+  assert.equal(trace[2].action.recordedEventType, "screen_transition");
+  assert.deepEqual(trace[2].expectedNextScreenAnchors, ["결제 완료"]);
 
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
-    name: "미식별 보존 테스트",
-    now: 1700000200000
+    name: "비즈제로페이 WebView 테스트",
+    now: 1700000300000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
   assert.equal(compiled.steps.length, 3);
-  assert.equal(compiled.steps[2].unidentified, true);
-  assert.ok(floatingDrag.formatMacroStepLabel(compiled.steps[2], 2).indexOf("[미식별]") !== -1);
-  assert.ok(floatingDrag.formatMacroStepDetails(compiled.steps[2]).indexOf("Decision-1") !== -1);
 });
 

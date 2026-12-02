@@ -387,7 +387,9 @@ function createAutoJsAdapter(overrides) {
         "VIEW_LONG_CLICKED",
         "VIEW_TEXT_CHANGED",
         "VIEW_SCROLLED",
-        "WINDOW_STATE_CHANGED"
+        "VIEW_FOCUSED",
+        "WINDOW_STATE_CHANGED",
+        "WINDOW_CONTENT_CHANGED"
       ];
 
       function makeDispatchHandler(eventName) {
