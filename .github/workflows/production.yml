@@ -78,7 +78,7 @@ jobs:
             exit 1
           fi
 
-      - name: Commit version bump to main
+      - name: Commit version bump locally (no push yet)
         if: steps.ver.outputs.changed == 'true'
         run: |
           node scripts/check_rhino_compat.js
@@ -86,20 +86,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add project.json
           git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
-          git push origin HEAD:main
-
-      - name: Create and push annotated release tag
-        run: |
-          TAG="${{ steps.ver.outputs.tag }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "Release ${TAG}"
-          git push origin "refs/tags/${TAG}"
 
       - name: Package production runtime bundle
         id: pkg
         run: |
           RELEASE_COMMIT=$(git rev-parse HEAD)
+          echo "release_commit=${RELEASE_COMMIT}" >> "$GITHUB_OUTPUT"
           node scripts/package_release.js \
             --channel production \
             --tag "${{ steps.ver.outputs.tag }}" \
@@ -108,13 +100,21 @@ jobs:
             --out-dir dist \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Verify ZIP archive integrity
-        run: unzip -t "dist/${{ steps.pkg.outputs.zip_file }}"
+      - name: Verify ZIP archive and SHA-256 checksums
+        run: |
+          unzip -t "dist/${{ steps.pkg.outputs.zip_file }}"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
 
-      - name: Publish official GitHub Release
+      - name: Push version bump commit to main
+        if: steps.ver.outputs.changed == 'true'
+        run: git push origin HEAD:main
+
+      - name: Publish official GitHub Release and create tag atomically
+        id: publish_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.pkg.outputs.release_commit }}
           ZIP_FILE: ${{ steps.pkg.outputs.zip_file }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
@@ -123,6 +123,7 @@ jobs:
               "dist/${ZIP_FILE}" \
               dist/manifest.json \
               dist/SHA256SUMS.txt \
+              --target "$RELEASE_COMMIT" \
               --title "$TAG" \
               --latest \
               --notes "$CUSTOM_NOTES" \
@@ -132,7 +133,17 @@ jobs:
               "dist/${ZIP_FILE}" \
               dist/manifest.json \
               dist/SHA256SUMS.txt \
+              --target "$RELEASE_COMMIT" \
               --title "$TAG" \
               --latest \
               --generate-notes
           fi
+
+      - name: Rollback partial release or tag on failure
+        if: failure() && steps.ver.outputs.tag != '' && steps.publish_release.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+          git push origin ":refs/tags/${TAG}" >/dev/null 2>&1 || true
