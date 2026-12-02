@@ -285,15 +285,11 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
   assert.equal(demo.steps[4].eventType, "screen_transition");
   assert.deepEqual(demo.steps[4].nextScreenAnchors, ["결제 수단 선택"]);
 
-  // Bridge to macro_compiler: auto-inserts launch_app, skips masked password literal, preserves screen_transition as unidentified step
+  // Bridge to macro_compiler: auto-inserts launch_app, skips masked password and screen_transition, compiles cleanly
   const trace = demoRecorderModule.demoToCompilerTrace(demo);
-  assert.equal(trace.length, 5); // launch_app + tap, phone input, swipe, screen_transition
+  assert.equal(trace.length, 4); // launch_app + tap, phone input, swipe
   assert.equal(trace[0].action.type, "launch_app");
   assert.equal(trace[0].action.packageName, "com.example.shop");
-  assert.equal(trace[4].action.type, "tap");
-  assert.equal(trace[4].action.unidentified, true);
-  assert.equal(trace[4].action.recordedEventType, "screen_transition");
-  assert.deepEqual(trace[4].expectedNextScreenAnchors, ["결제 수단 선택"]);
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
     name: demo.title,
@@ -301,8 +297,7 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
     now: 1732800005000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
-  assert.equal(compiled.steps.length, 5);
-  assert.equal(compiled.steps[4].unidentified, true);
+  assert.equal(compiled.steps.length, 4);
   assert.ok(recordedCounts.length >= 5);
 });
 
@@ -884,7 +879,7 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
   });
   assert.equal(recorder.getStepCount(), 1);
 
-  // 2. Scenario B: Android 10+ zeroed (0,0) touch + VIEW_FOCUSED on clickable WebView button
+  // 2. Scenario B: VIEW_FOCUSED on clickable WebView button even WITHOUT prior ACTION_OUTSIDE
   activeTree = {
     packageName: "com.bizplay.bizzeropay",
     className: "android.widget.FrameLayout",
@@ -893,7 +888,6 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
       { id: "addUser", text: "직원추가", className: "android.widget.TextView", clickable: true, bounds: [804, 1880, 1020, 2102] }
     ]
   };
-  touchCallback({ x: 0, y: 0, at: 3000 });
   env.emitAccessibility({
     eventType: 8, // TYPE_VIEW_FOCUSED
     packageName: "com.bizplay.bizzeropay",
@@ -908,7 +902,8 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
   });
   assert.equal(recorder.getStepCount(), 2);
 
-  // 3. Scenario C: Android 10+ zeroed (0,0) touch + NO VIEW_CLICKED/VIEW_FOCUSED, only WINDOW_CONTENT_CHANGED DOM transition
+  // 3. Scenario C: Android 10+ zeroed (0,0) touch + NO VIEW_CLICKED/VIEW_FOCUSED/VIEW_SELECTED, only WINDOW_CONTENT_CHANGED
+  //    -> Must NOT create an unidentified step
   touchCallback({ x: 0, y: 0, at: 5000 });
   activeTree = {
     packageName: "com.bizplay.bizzeropay",
@@ -922,13 +917,13 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
     packageName: "com.bizplay.bizzeropay",
     timestamp: 5300
   });
-  assert.equal(recorder.getStepCount(), 3);
+  assert.equal(recorder.getStepCount(), 2);
 
   const rec = recorder.stop();
   assert.equal(touchCallback, null);
 
   const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
-  assert.equal(trace.length, 3);
+  assert.equal(trace.length, 2);
   // Step 1: hit-tested addUser from coordinates
   assert.equal(trace[0].action.type, "tap");
   assert.equal(trace[0].action.selector.id, "addUser");
@@ -939,18 +934,13 @@ test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coor
   assert.equal(trace[1].action.type, "tap");
   assert.equal(trace[1].action.selector.id, "addUser");
 
-  // Step 3: screen_transition fallback with nextScreenAnchors
-  assert.equal(trace[2].action.type, "tap");
-  assert.equal(trace[2].action.unidentified, true);
-  assert.equal(trace[2].action.recordedEventType, "screen_transition");
-  assert.deepEqual(trace[2].expectedNextScreenAnchors, ["결제 완료"]);
-
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
     name: "비즈제로페이 WebView 테스트",
     now: 1700000300000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
-  assert.equal(compiled.steps.length, 3);
+  assert.equal(compiled.steps.length, 2);
+  assert.equal(compiled.steps.some(function (s) { return Boolean(s.unidentified); }), false);
 });
 

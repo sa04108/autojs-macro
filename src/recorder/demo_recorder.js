@@ -16,6 +16,7 @@ const demoSchema = require("./demo_schema");
 const ACCESSIBILITY_EVENT_TYPES = {
   VIEW_CLICKED: 1,
   VIEW_LONG_CLICKED: 2,
+  VIEW_SELECTED: 4,
   VIEW_FOCUSED: 8,
   VIEW_TEXT_CHANGED: 16,
   WINDOW_STATE_CHANGED: 32,
@@ -66,6 +67,9 @@ function normalizeEventType(rawType) {
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
       return "VIEW_LONG_CLICKED";
     }
+    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_SELECTED) {
+      return "VIEW_SELECTED";
+    }
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_FOCUSED) {
       return "VIEW_FOCUSED";
     }
@@ -90,6 +94,9 @@ function normalizeEventType(rawType) {
   }
   if (str === "TYPE_VIEW_LONG_CLICKED" || str === "VIEW_LONG_CLICKED" || str === "LONG_CLICK" || str === "LONG_TAP") {
     return "VIEW_LONG_CLICKED";
+  }
+  if (str === "TYPE_VIEW_SELECTED" || str === "VIEW_SELECTED" || str === "SELECTED") {
+    return "VIEW_SELECTED";
   }
   if (str === "TYPE_VIEW_FOCUSED" || str === "VIEW_FOCUSED" || str === "FOCUSED") {
     return "VIEW_FOCUSED";
@@ -584,9 +591,6 @@ function isStepCompilable(step) {
   if (step.eventType === "swipe" || step.eventType === "back") {
     return true;
   }
-  if (step.eventType === "screen_transition") {
-    return Array.isArray(step.nextScreenAnchors) && step.nextScreenAnchors.length > 0;
-  }
   return false;
 }
 
@@ -725,27 +729,6 @@ function demoToCompilerTrace(demo, options) {
           count: 1
         }
       });
-    } else if (s.eventType === "screen_transition") {
-      const transitionEntry = {
-        step: trace.length + 1,
-        packageName: s.packageName || "",
-        screenHash: s.screenHash || "",
-        ok: true,
-        action: {
-          type: "tap",
-          selector: { className: "UnidentifiedElement", clickable: true },
-          unidentified: true,
-          recordedEventType: "screen_transition"
-        },
-        resolvedNodeSnapshot: null
-      };
-      if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
-        transitionEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
-      }
-      if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
-        transitionEntry.expectedNextScreenAnchors = s.nextScreenAnchors.slice(0, 5);
-      }
-      trace.push(transitionEntry);
     }
   }
   return trace;
@@ -925,10 +908,7 @@ function createDemoRecorder(options) {
       lastContentCheckAt = ts;
     }
 
-    if (kind === "VIEW_FOCUSED") {
-      if (!hasActiveTouchWindow(ts)) {
-        return;
-      }
+    if (kind === "VIEW_FOCUSED" || kind === "VIEW_SELECTED") {
       if (lastActionStepAt > 0 && ts - lastActionStepAt <= 250) {
         return;
       }
@@ -983,13 +963,25 @@ function createDemoRecorder(options) {
       return;
     }
 
-    if (kind === "VIEW_FOCUSED") {
+    if (kind === "VIEW_FOCUSED" || kind === "VIEW_SELECTED") {
       const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       let snap = enrichSnapshotFromDump(rawSnap, dump);
-      if ((!snap || !buildSelectorFromSnapshot(snap)) && lastTouchEvent && lastTouchEvent.candidateSnap) {
+      if ((!snap || !buildSelectorFromSnapshot(snap)) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap) {
         snap = lastTouchEvent.candidateSnap;
       }
       if (!snap || snap.editable || !snap.clickable || !buildSelectorFromSnapshot(snap)) {
+        return;
+      }
+      const prevStep = steps.length > 0 ? steps[steps.length - 1] : null;
+      const focusKey = buildTargetKey(snap);
+      if (
+        prevStep &&
+        prevStep.eventType === "tap" &&
+        prevStep.packageName === pkg &&
+        focusKey &&
+        buildTargetKey(prevStep.targetSnapshot) === focusKey &&
+        ts - prevStep.timestamp <= 600
+      ) {
         return;
       }
       const focusStep = {
@@ -1006,7 +998,9 @@ function createDemoRecorder(options) {
         nextScreenAnchors: []
       };
       pushStep(focusStep);
-      lastTouchEvent.handled = true;
+      if (lastTouchEvent && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
+        lastTouchEvent.handled = true;
+      }
       lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
@@ -1197,22 +1191,17 @@ function createDemoRecorder(options) {
         });
         lastTouchEvent.handled = true;
         lastActionStepAt = ts;
-      } else if (screenAnchors.length > 0) {
-        pushStep({
-          seq: 0,
-          timestamp: ts,
-          eventType: "screen_transition",
-          packageName: pkg,
-          screenHash: lastScreenHash,
-          screenAnchors: lastScreenAnchors.slice(),
-          targetSnapshot: null,
-          value: null,
-          direction: null,
-          nextScreenHash: screenHash,
-          nextScreenAnchors: screenAnchors
-        });
-        lastTouchEvent.handled = true;
-        lastActionStepAt = ts;
+      } else {
+        const prevContent = steps.length > 0 ? steps[steps.length - 1] : null;
+        if (
+          prevContent &&
+          prevContent.eventType !== "screen_transition" &&
+          !prevContent.nextScreenHash &&
+          ts - prevContent.timestamp <= transitionLinkWindowMs
+        ) {
+          prevContent.nextScreenHash = screenHash;
+          prevContent.nextScreenAnchors = screenAnchors;
+        }
       }
 
       lastPackage = pkg || lastPackage;
