@@ -121,6 +121,11 @@ function makeMockPanelRuntime() {
       tvAiMeta: makeView("tvAiMeta", 600, 30),
       btnClearCmd: makeView("btnClearCmd", 162, 114),
       btnRunAi: makeView("btnRunAi", 480, 114),
+      macroActionRow: makeView("macroActionRow", 800, 108),
+      macroGuideRow: makeView("macroGuideRow", 800, 78),
+      macroEditHeader: makeView("macroEditHeader", 800, 108),
+      tvEditMacroTitle: makeView("tvEditMacroTitle", 600, 78),
+      btnEditMacroBack: makeView("btnEditMacroBack", 168, 96),
       btnRecordDemo: makeView("btnRecordDemo", 480, 108),
       btnExitApp: makeView("btnExitApp", 174, 114),
       tabContentMacro: makeView("tabContentMacro", 900, 500),
@@ -1008,6 +1013,86 @@ test("floating_panel shows paused HUD with [▶ 재개] button and triggers onRe
     panel.setPausedState(false);
     assert.equal(panel.getState().paused, false);
     assert.equal(mock.visibilityMap.btnResumeRunning, globalThis.android.view.View.GONE);
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel macro editor hides record/exit bar, shows title + 뒤로, expands steps, and updates inputMethod", () => {
+  const mock = makeMockPanelRuntime();
+  const updatedMacros = [];
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 11000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+
+    const panel = createFloatingPanel({
+      adapter,
+      onUpdateMacro: (m) => {
+        updatedMacros.push(m);
+      }
+    });
+
+    panel.show();
+    panel.setMode("panel");
+    panel.setMacros([
+      {
+        schemaVersion: 1,
+        id: "macro_search_1",
+        name: "검색 자동화",
+        targetPackage: "com.example.shop",
+        steps: [
+          { type: "tap", selector: { id: "com.example.shop:id/schKeyword", bounds: [100, 120, 900, 220] } },
+          {
+            type: "input",
+            selector: { id: "com.example.shop:id/schKeyword", bounds: [100, 120, 900, 220] },
+            value: "아메리카노",
+            inputMethod: "keyboard"
+          }
+        ]
+      }
+    ]);
+
+    // Initially in macro list view
+    assert.equal(panel.getState().editingMacroId, "");
+    assert.equal(mock.visibilityMap.macroActionRow, 0);
+    assert.equal(mock.visibilityMap.macroGuideRow, 0);
+    assert.equal(mock.visibilityMap.macroEditHeader, 8);
+
+    // Open editor -> hides record/exit row & guide row, shows title + 뒤로
+    assert.equal(panel.openMacroEditor("macro_search_1"), true);
+    assert.equal(panel.getState().editingMacroId, "macro_search_1");
+    assert.equal(mock.visibilityMap.macroActionRow, 8);
+    assert.equal(mock.visibilityMap.macroGuideRow, 8);
+    assert.equal(mock.visibilityMap.macroEditHeader, 0);
+    assert.equal(mock.textMap.tvEditMacroTitle, "검색 자동화");
+
+    // Expand step 1 (input step)
+    panel.toggleEditStepExpanded(1);
+    assert.equal(panel.getState().expandedStepIndices[1], true);
+
+    // Toggle inputMethod from keyboard -> inject -> keyboard
+    assert.equal(panel.updateEditingStepInputMethod(1, "inject"), true);
+    assert.equal(updatedMacros.length, 1);
+    assert.equal(updatedMacros[0].steps[1].inputMethod, "inject");
+
+    assert.equal(panel.updateEditingStepInputMethod(1, "keyboard"), true);
+    assert.equal(updatedMacros.length, 2);
+    assert.equal(updatedMacros[1].steps[1].inputMethod, "keyboard");
+
+    // Non-input step returns false
+    assert.equal(panel.updateEditingStepInputMethod(0, "inject"), false);
+
+    // Clicking 뒤로 returns to macro list view
+    mock.clickHandlers.btnEditMacroBack();
+    assert.equal(panel.getState().editingMacroId, "");
+    assert.equal(mock.visibilityMap.macroActionRow, 0);
+    assert.equal(mock.visibilityMap.macroGuideRow, 0);
+    assert.equal(mock.visibilityMap.macroEditHeader, 8);
 
     panel.destroy();
   } finally {

@@ -213,3 +213,23 @@ test("formatRunningLogEntry and formatProgressTicker handle AI decision and retr
   assert.ok(doneLine.includes("판단 완료 (4.3초)"));
   assert.ok(doneLine.includes('"확인" 탭'));
 });
+
+test("formatMacroStepDetails formats selector id, bounds center, value, and inputMethod cleanly", () => {
+  const { formatMacroStepDetails } = require("../src/ui/floating_drag");
+  const details = formatMacroStepDetails({
+    type: "input",
+    selector: {
+      id: "com.example.shop:id/schKeyword",
+      className: "EditText",
+      bounds: [100, 120, 900, 220]
+    },
+    value: "아메리카노",
+    inputMethod: "keyboard",
+    onFailure: "ai_heal"
+  });
+  assert.equal(details.includes("동작: input"), true);
+  assert.equal(details.includes("ID: com.example.shop:id/schKeyword"), true);
+  assert.equal(details.includes("위치(bounds): [100, 120, 900, 220] (중심 500, 170)"), true);
+  assert.equal(details.includes('입력값: "아메리카노"'), true);
+  assert.equal(details.includes("입력 방식: keyboard (소프트키)"), true);
+});
