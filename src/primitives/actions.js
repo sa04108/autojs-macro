@@ -654,7 +654,33 @@ function inputText(adapter, selector, value, options) {
     dumpOptions: opts.dumpOptions || { maskPii: false }
   });
 
+  const allowBoundsFallback = opts.allowBoundsFallback !== false;
+  const inputMethod = normalizeInputMethod(opts.inputMethod);
+
   if (!resolved.found) {
+    if (
+      inputMethod === "keyboard" &&
+      allowBoundsFallback &&
+      selector &&
+      Array.isArray(selector.bounds) &&
+      getBoundsCenter(selector.bounds)
+    ) {
+      const syntheticNode = { bounds: selector.bounds.slice(0, 4), text: "" };
+      const kbBoundsRes = inputTextWithKeyboard(adapter, selector, syntheticNode, null, strValue, {
+        token: token,
+        clearFirst: clearFirst,
+        numericCompare: numericCompare,
+        verifyAfterInput: false,
+        dismissKeyboard: dismissKeyboard,
+        keyDelayMs: opts.keyDelayMs,
+        keyboardWaitMs: opts.keyboardWaitMs
+      });
+      if (kbBoundsRes.ok) {
+        kbBoundsRes.method = "keyboard_bounds_fallback";
+        return kbBoundsRes;
+      }
+      return kbBoundsRes;
+    }
     return {
       ok: false,
       reason: "node_not_found",
@@ -665,7 +691,6 @@ function inputText(adapter, selector, value, options) {
   const node = resolved.node;
   const rawNode = resolved.rawNode;
 
-  const inputMethod = normalizeInputMethod(opts.inputMethod);
   if (inputMethod === "keyboard") {
     const kbRes = inputTextWithKeyboard(adapter, selector, node, rawNode, strValue, {
       token: token,

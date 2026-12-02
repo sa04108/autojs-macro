@@ -326,6 +326,7 @@ function executeDslAction(rawAction, runtime) {
       dump: currentDump,
       inputMethod: action.inputMethod,
       keyboardFallback: action.keyboardFallback,
+      allowBoundsFallback: rt.allowBoundsFallback,
       keyDelayMs: action.keyDelayMs,
       clearFirst: action.clearFirst,
       dismissKeyboard: action.dismissKeyboard,
