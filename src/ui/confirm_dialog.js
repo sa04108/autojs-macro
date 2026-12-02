@@ -85,7 +85,7 @@ function createConfirmDialog(options) {
       title: title,
       content: content,
       cancelable: false,
-      negative: params.stopBeforePay ? "직접 확인 후 종료" : "취소"
+      negative: params.negativeText || (params.stopBeforePay ? "직접 확인 후 종료" : "취소")
     };
 
     if (!params.stopBeforePay || params.allowOneTimeOverride) {
