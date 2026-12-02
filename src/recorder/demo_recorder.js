@@ -450,7 +450,7 @@ function buildSelectorFromSnapshot(snapshot) {
     sel.text = snapshot.text;
   } else if (snapshot.desc) {
     sel.desc = snapshot.desc;
-  } else if (snapshot.className && hasValidBounds) {
+  } else if (snapshot.className) {
     sel.className = snapshot.className;
     if (snapshot.clickable) {
       sel.clickable = true;
@@ -514,13 +514,14 @@ function demoToCompilerTrace(demo, options) {
       });
     } else if (s.eventType === "tap" || s.eventType === "long_tap") {
       const sel = buildSelectorFromSnapshot(s.targetSnapshot);
-      if (!sel) {
-        continue;
-      }
+      const isUnidentified = !sel;
       const tapAction = {
         type: "tap",
-        selector: sel
+        selector: sel || { className: "UnidentifiedElement", clickable: true }
       };
+      if (isUnidentified) {
+        tapAction.unidentified = true;
+      }
       if (s.eventType === "long_tap") {
         tapAction.longClick = true;
       }
@@ -545,14 +546,15 @@ function demoToCompilerTrace(demo, options) {
         continue;
       }
       const sel2 = buildSelectorFromSnapshot(s.targetSnapshot);
-      if (!sel2) {
-        continue;
-      }
+      const isUnidentifiedInput = !sel2;
       const inputAction = {
         type: "input",
-        selector: sel2,
+        selector: sel2 || { className: "UnidentifiedInput", editable: true },
         value: String(s.value !== undefined && s.value !== null ? s.value : "")
       };
+      if (isUnidentifiedInput) {
+        inputAction.unidentified = true;
+      }
       if (s.inputMethod === "keyboard" || s.inputMethod === "inject") {
         inputAction.inputMethod = s.inputMethod;
       }
@@ -600,6 +602,27 @@ function demoToCompilerTrace(demo, options) {
           count: 1
         }
       });
+    } else if (s.eventType === "screen_transition") {
+      const transitionEntry = {
+        step: trace.length + 1,
+        packageName: s.packageName || "",
+        screenHash: s.screenHash || "",
+        ok: true,
+        action: {
+          type: "tap",
+          selector: { className: "UnidentifiedElement", clickable: true },
+          unidentified: true,
+          recordedEventType: "screen_transition"
+        },
+        resolvedNodeSnapshot: null
+      };
+      if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
+        transitionEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
+      }
+      if (Array.isArray(s.nextScreenAnchors) && s.nextScreenAnchors.length > 0) {
+        transitionEntry.expectedNextScreenAnchors = s.nextScreenAnchors.slice(0, 5);
+      }
+      trace.push(transitionEntry);
     }
   }
   return trace;
@@ -724,12 +747,6 @@ function createDemoRecorder(options) {
     if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
       const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       const snap = enrichSnapshotFromDump(rawSnap, dump);
-      if (!snap || !buildSelectorFromSnapshot(snap)) {
-        lastPackage = pkg;
-        lastScreenHash = screenHash;
-        lastScreenAnchors = screenAnchors;
-        return;
-      }
       const step = {
         seq: 0,
         timestamp: ts,
