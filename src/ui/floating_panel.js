@@ -2367,7 +2367,8 @@ function createFloatingPanel(deps) {
 
         if (floatWin.runProgressFill) {
           const clampedRatio = Math.max(0, Math.min(1, Number(runningProgressRatio) || 0));
-          const fillWpx = Math.max(0, Math.round(dpToPx(hudBaseWidthDp) * clampedRatio));
+          const trackWdp = Math.max(24, hudBaseWidthDp - 24);
+          const fillWpx = Math.max(0, Math.round(dpToPx(trackWdp) * clampedRatio));
           setLayoutDimsSafe(floatWin.runProgressFill, fillWpx, undefined, undefined);
         }
 
@@ -2475,6 +2476,8 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnCancelExit, COLORS.elevatedStrong, 10);
     applyBackgroundDrawable(created.btnConfirmExit, COLORS.danger, 10);
     applyBackgroundDrawable(created.viewRunning, COLORS.surface, 14, 1, COLORS.border);
+    applyBackgroundDrawable(created.runProgressTrack, COLORS.inset, 99);
+    applyBackgroundDrawable(created.runProgressFill, COLORS.blueDot, 99);
     applyBackgroundDrawable(created.btnToggleRunLog, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.btnResumeRunning, COLORS.success, 8);
     applyBackgroundDrawable(created.btnStopRunning, COLORS.danger, 8);
@@ -2619,8 +2622,8 @@ function createFloatingPanel(deps) {
       '      <text id="btnResumeRunning" text="▶ 재개" visibility="gone" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
       '      <text id="btnStopRunning" text="■ 중단" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "    </horizontal>" +
-      '    <frame id="runProgressTrack" w="*" h="3" bg="#1E293B">' +
-      '      <view id="runProgressFill" w="0" h="3" bg="#3B82F6"/>' +
+      '    <frame id="runProgressTrack" w="*" h="4" marginLeft="12" marginRight="12" marginBottom="7">' +
+      '      <view id="runProgressFill" w="0" h="4"/>' +
       "    </frame>" +
       '    <vertical id="runningLogDrawer" visibility="gone" w="*" paddingLeft="10" paddingRight="10" paddingBottom="10">' +
       '      <view id="runningLogDivider" w="*" h="1" bg="#26FFFFFF" marginBottom="6"/>' +
