@@ -126,7 +126,7 @@ jobs:
               --title "$TAG" \
               --latest \
               --notes "$CUSTOM_NOTES" \
-              --generate-release-notes
+              --generate-notes
           else
             gh release create "$TAG" \
               "dist/${ZIP_FILE}" \
@@ -134,5 +134,5 @@ jobs:
               dist/SHA256SUMS.txt \
               --title "$TAG" \
               --latest \
-              --generate-release-notes
+              --generate-notes
           fi
