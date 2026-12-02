@@ -716,3 +716,107 @@ test("demo_recorder preserves touch bounds alongside strong id selector and dete
   assert.equal(compiled.steps[1].inputMethod, "keyboard");
   assert.deepEqual(compiled.steps[1].selector.bounds, [100, 120, 900, 220]);
 });
+
+test("demo_recorder falls through empty Rhino CharSequence objects, enriches null-source clicks from dump, and skips uncompilable clicks", function () {
+  const env = createMemoryFileAdapter({
+    getCurrentPackage: function () {
+      return "com.example.shop";
+    },
+    getWindows: function () {
+      return [
+        {
+          packageName: "com.example.shop",
+          children: [
+            {
+              id: "com.example.shop:id/btnConfirm",
+              text: "확인",
+              className: "android.widget.Button",
+              clickable: true,
+              bounds: [200, 800, 880, 920]
+            },
+            {
+              id: "com.example.shop:id/btnAddUser",
+              text: "추가",
+              className: "android.widget.Button",
+              clickable: true,
+              bounds: [700, 100, 1020, 200]
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const recordedCountEvents = [];
+  const recorder = demoRecorderModule.createDemoRecorder({
+    adapter: env.adapter,
+    onStepRecorded: function (step, total) {
+      recordedCountEvents.push({ eventType: step.eventType, total: total });
+    }
+  });
+  recorder.start();
+
+  // 1. Rhino empty CharSequence wrapper on source.getText() is truthy in JS,
+  //    but must fall through to event.getText() and enrich from dump.
+  const emptyJavaCharSeq = {
+    toString: function () {
+      return "   ";
+    }
+  };
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.shop",
+    timestamp: 1000,
+    getText: function () {
+      return ["추가"];
+    },
+    source: {
+      getText: function () {
+        return emptyJavaCharSeq;
+      },
+      getClassName: function () {
+        return "android.widget.Button";
+      },
+      isClickable: function () {
+        return true;
+      }
+    }
+  });
+
+  // 2. VIEW_CLICKED with source=null but event.getText()=["확인"] -> enriched from dump with id & bounds
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.shop",
+    timestamp: 1500,
+    getText: function () {
+      return ["확인"];
+    },
+    source: null
+  });
+
+  // 3. Uncompilable click (no id/text/desc, zero-area bounds [0,0,0,0]) -> skipped, must not inflate count
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.shop",
+    timestamp: 2000,
+    source: {
+      className: "android.view.View",
+      bounds: [0, 0, 0, 0]
+    }
+  });
+
+  const rec = recorder.stop();
+  assert.equal(recordedCountEvents.length, 2);
+  assert.equal(rec.stepCount, 2);
+
+  const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].action.type, "tap");
+  assert.equal(trace[0].action.selector.id, "com.example.shop:id/btnAddUser");
+  assert.deepEqual(trace[0].action.selector.bounds, [700, 100, 1020, 200]);
+
+  assert.equal(trace[1].action.type, "tap");
+  assert.equal(trace[1].action.selector.id, "com.example.shop:id/btnConfirm");
+  assert.deepEqual(trace[1].action.selector.bounds, [200, 800, 880, 920]);
+});
+

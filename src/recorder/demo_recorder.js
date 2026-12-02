@@ -159,24 +159,56 @@ function normalizeBounds(rawBounds) {
   return null;
 }
 
+function isValidBoundsRect(bounds) {
+  return (
+    Array.isArray(bounds) &&
+    bounds.length >= 4 &&
+    Number(bounds[2]) > Number(bounds[0]) &&
+    Number(bounds[3]) > Number(bounds[1])
+  );
+}
+
 function readSourceBounds(source) {
   if (!source || typeof source !== "object") {
     return null;
   }
   const direct = readEventProp(source, "bounds", "bounds");
   if (direct) {
-    return normalizeBounds(direct);
+    const norm = normalizeBounds(direct);
+    if (isValidBoundsRect(norm)) {
+      return norm;
+    }
   }
   if (typeof source.getBoundsInScreen === "function" && typeof android !== "undefined" && android.graphics && android.graphics.Rect) {
     try {
       const rect = new android.graphics.Rect();
       source.getBoundsInScreen(rect);
-      return [Number(rect.left) || 0, Number(rect.top) || 0, Number(rect.right) || 0, Number(rect.bottom) || 0];
+      const fromRect = [Number(rect.left) || 0, Number(rect.top) || 0, Number(rect.right) || 0, Number(rect.bottom) || 0];
+      if (isValidBoundsRect(fromRect)) {
+        return fromRect;
+      }
     } catch (err) {
       return null;
     }
   }
   return null;
+}
+
+function firstNonEmptyString(values) {
+  if (!Array.isArray(values)) {
+    return "";
+  }
+  for (let i = 0; i < values.length; i += 1) {
+    const val = values[i];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    const str = readEventTextList(val).trim();
+    if (str) {
+      return str;
+    }
+  }
+  return "";
 }
 
 function isPasswordField(source, event) {
@@ -207,27 +239,29 @@ function extractTargetSnapshot(source, event, options) {
   const maskPii = opts.maskPii !== undefined ? Boolean(opts.maskPii) : true;
   const pwd = isPasswordField(source, event);
 
-  const rawId =
-    readEventProp(source, "id", "id") ||
-    readEventProp(source, "getViewIdResourceName", "resourceId") ||
-    "";
-  const rawText =
-    readEventProp(source, "text", "text") ||
-    readEventProp(source, "getText", "text") ||
-    readEventTextList(readEventProp(event, "getText", "text")) ||
-    "";
-  const rawDesc =
-    readEventProp(source, "desc", "desc") ||
-    readEventProp(source, "getContentDescription", "contentDescription") ||
-    readEventProp(event, "getContentDescription", "contentDescription") ||
-    "";
-  const rawClass =
-    readEventProp(source, "className", "className") ||
-    readEventProp(source, "getClassName", "className") ||
-    readEventProp(event, "getClassName", "className") ||
-    "";
+  // Evaluate each candidate as a trimmed string so empty Rhino/Java CharSequence objects
+  // (which are truthy in JS) do not block fallthrough to event.getText()/getContentDescription().
+  const rawId = firstNonEmptyString([
+    readEventProp(source, "id", "id"),
+    readEventProp(source, "getViewIdResourceName", "resourceId")
+  ]);
+  const rawText = firstNonEmptyString([
+    readEventProp(source, "text", "text"),
+    readEventProp(source, "getText", "text"),
+    readEventProp(event, "getText", "text")
+  ]);
+  const rawDesc = firstNonEmptyString([
+    readEventProp(source, "desc", "desc"),
+    readEventProp(source, "getContentDescription", "contentDescription"),
+    readEventProp(event, "getContentDescription", "contentDescription")
+  ]);
+  const rawClass = firstNonEmptyString([
+    readEventProp(source, "className", "className"),
+    readEventProp(source, "getClassName", "className"),
+    readEventProp(event, "getClassName", "className")
+  ]);
 
-  const idStr = rawId ? String(rawId).trim() : "";
+  const idStr = rawId;
   const textStr = maskValue(rawText, pwd, maskPii).trim();
   const descStr = maskValue(rawDesc, false, maskPii).trim();
   const classStr = simplifyClassName(rawClass);
@@ -250,6 +284,73 @@ function extractTargetSnapshot(source, event, options) {
     editable: editable,
     scrollable: scrollable,
     password: pwd
+  };
+}
+
+/**
+ * When event.getSource() is null or lacks id/bounds (e.g., WebView or transient popup buttons),
+ * enrich the snapshot by matching event text/desc/id against the current screen dump nodes.
+ */
+function enrichSnapshotFromDump(snapshot, dump) {
+  if (!snapshot || typeof snapshot !== "object" || !dump || !Array.isArray(dump.nodes) || dump.nodes.length === 0) {
+    return snapshot;
+  }
+  const hasId = Boolean(snapshot.id);
+  const hasBounds = isValidBoundsRect(snapshot.bounds);
+  if (hasId && hasBounds) {
+    return snapshot;
+  }
+
+  let bestNode = null;
+  let bestScore = 0;
+
+  for (let i = 0; i < dump.nodes.length; i += 1) {
+    const node = dump.nodes[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    let score = 0;
+    if (snapshot.id && node.id && String(node.id) === String(snapshot.id)) {
+      score += 100;
+    }
+    if (snapshot.text && snapshot.text !== MASKED_PASSWORD_TOKEN && node.text && String(node.text).trim() === snapshot.text) {
+      score += 60;
+    }
+    if (snapshot.desc && node.desc && String(node.desc).trim() === snapshot.desc) {
+      score += 60;
+    }
+    if (score === 0) {
+      continue;
+    }
+    if (snapshot.className && node.className && simplifyClassName(node.className) === snapshot.className) {
+      score += 15;
+    }
+    if (node.clickable || node.editable) {
+      score += 10;
+    }
+    if (isValidBoundsRect(node.bounds)) {
+      score += 5;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestNode = node;
+    }
+  }
+
+  if (!bestNode) {
+    return snapshot;
+  }
+
+  return {
+    id: snapshot.id || (bestNode.id ? String(bestNode.id).trim() : ""),
+    text: snapshot.text || (bestNode.text ? String(bestNode.text).trim() : ""),
+    desc: snapshot.desc || (bestNode.desc ? String(bestNode.desc).trim() : ""),
+    className: snapshot.className || simplifyClassName(bestNode.className),
+    bounds: hasBounds ? snapshot.bounds : isValidBoundsRect(bestNode.bounds) ? bestNode.bounds.slice(0, 4) : null,
+    clickable: Boolean(snapshot.clickable || bestNode.clickable),
+    editable: Boolean(snapshot.editable || bestNode.editable),
+    scrollable: Boolean(snapshot.scrollable || bestNode.scrollable),
+    password: Boolean(snapshot.password)
   };
 }
 
@@ -341,6 +442,7 @@ function buildSelectorFromSnapshot(snapshot) {
   if (!snapshot || typeof snapshot !== "object") {
     return null;
   }
+  const hasValidBounds = isValidBoundsRect(snapshot.bounds);
   const sel = {};
   if (snapshot.id) {
     sel.id = snapshot.id;
@@ -348,7 +450,7 @@ function buildSelectorFromSnapshot(snapshot) {
     sel.text = snapshot.text;
   } else if (snapshot.desc) {
     sel.desc = snapshot.desc;
-  } else if (snapshot.className) {
+  } else if (snapshot.className && hasValidBounds) {
     sel.className = snapshot.className;
     if (snapshot.clickable) {
       sel.clickable = true;
@@ -357,11 +459,8 @@ function buildSelectorFromSnapshot(snapshot) {
       sel.editable = true;
     }
   }
-  if (Array.isArray(snapshot.bounds) && snapshot.bounds.length >= 4) {
-    const b = snapshot.bounds;
-    if (Number(b[2]) > Number(b[0]) && Number(b[3]) > Number(b[1])) {
-      sel.bounds = b.slice(0, 4);
-    }
+  if (hasValidBounds) {
+    sel.bounds = snapshot.bounds.slice(0, 4);
   }
   return Object.keys(sel).length > 0 ? sel : null;
 }
@@ -623,7 +722,14 @@ function createDemoRecorder(options) {
     const source = readEventProp(rawEvent, "getSource", "source");
 
     if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
-      const snap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+      const snap = enrichSnapshotFromDump(rawSnap, dump);
+      if (!snap || !buildSelectorFromSnapshot(snap)) {
+        lastPackage = pkg;
+        lastScreenHash = screenHash;
+        lastScreenAnchors = screenAnchors;
+        return;
+      }
       const step = {
         seq: 0,
         timestamp: ts,
@@ -646,13 +752,14 @@ function createDemoRecorder(options) {
 
     if (kind === "VIEW_TEXT_CHANGED") {
       const pwd = isPasswordField(source, rawEvent);
-      const rawTextVal =
-        readEventTextList(readEventProp(rawEvent, "getText", "text")) ||
-        readEventProp(source, "text", "text") ||
-        readEventProp(source, "getText", "text") ||
-        "";
+      const rawTextVal = firstNonEmptyString([
+        readEventProp(rawEvent, "getText", "text"),
+        readEventProp(source, "text", "text"),
+        readEventProp(source, "getText", "text")
+      ]);
       const safeVal = maskValue(rawTextVal, pwd, maskPii);
-      const snap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+      const snap = enrichSnapshotFromDump(rawSnap, dump);
       const targetKey = buildTargetKey(snap);
 
       let imeVisible = false;
