@@ -1099,3 +1099,66 @@ test("floating_panel macro editor hides record/exit bar, shows title + 뒤로, e
     mock.restore();
   }
 });
+
+test("floating_panel showBoundsHighlight hides panel temporarily, renders highlight overlay at bounds, and restores panel", async () => {
+  const mock = makeMockPanelRuntime();
+  const prevRawWindow = globalThis.floaty.rawWindow;
+  const highlightCalls = { created: 0, touchable: null, size: null, pos: null, closed: false };
+
+  globalThis.floaty.rawWindow = (xml) => {
+    if (String(xml || "").includes('id="highlightBox"')) {
+      highlightCalls.created += 1;
+      return {
+        highlightBox: { setBackground: () => {} },
+        highlightMarker: { setBackground: () => {}, setText: () => {} },
+        setTouchable: (v) => {
+          highlightCalls.touchable = v;
+        },
+        disableFocus: () => {},
+        setSize: (w, h) => {
+          highlightCalls.size = [w, h];
+        },
+        setPosition: (x, y) => {
+          highlightCalls.pos = [x, y];
+        },
+        close: () => {
+          highlightCalls.closed = true;
+        }
+      };
+    }
+    return prevRawWindow(xml);
+  };
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 12000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({ adapter });
+    panel.show();
+    panel.setMode("panel");
+
+    // Invalid bounds rejected without hiding panel
+    assert.equal(panel.showBoundsHighlight([200, 200, 100, 300], "1단계", 25), false);
+    assert.equal(mock.visibilityMap.rootBox, 0);
+
+    // Valid bounds hides panel temporarily and shows non-touchable highlight at exact rect
+    assert.equal(panel.showBoundsHighlight([100, 120, 900, 220], "1단계", 25), true);
+    assert.deepEqual(panel.getState().highlightingBounds, [100, 120, 900, 220]);
+    assert.equal(mock.visibilityMap.rootBox, 4); // INVISIBLE during highlight
+    assert.equal(highlightCalls.created, 1);
+    assert.equal(highlightCalls.touchable, false);
+    assert.deepEqual(highlightCalls.size, [800, 100]);
+    assert.deepEqual(highlightCalls.pos, [100, 120]);
+
+    // After duration elapses, highlight closes and panel becomes visible again
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(highlightCalls.closed, true);
+    assert.equal(panel.getState().highlightingBounds, null);
+    assert.equal(mock.visibilityMap.rootBox, 0); // VISIBLE restored
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
