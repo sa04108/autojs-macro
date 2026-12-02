@@ -741,14 +741,62 @@ function createFloatingServiceController(adapter, deps) {
         });
 
         if (playRes.ok) {
+          if (activeInputMonitor && typeof activeInputMonitor.disarm === "function") {
+            try {
+              activeInputMonitor.disarm();
+            } catch (disarmErr) {
+              // Ignore disarm errors
+            }
+          }
           adapter.toast(playRes.resultMessage || "매크로 실행 완료");
           if (panel && typeof panel.appendLog === "function") {
             panel.appendLog(`[매크로 완료] ${macro.name || macro.id}`);
           }
+          let appliedPatchCount = 0;
+          if (
+            Array.isArray(playRes.healPatches) &&
+            playRes.healPatches.length > 0 &&
+            confirmDialog &&
+            typeof confirmDialog.requestSensitiveApproval === "function"
+          ) {
+            const approval = confirmDialog.requestSensitiveApproval({
+              title: "복구 동작 매크로에 반영",
+              summaryMessage: macroPlayerModule.formatHealPatchSummary(playRes.healPatches),
+              positiveText: "매크로에 반영",
+              negativeText: "이번만 사용",
+              stopBeforePay: false,
+              token: token
+            });
+            if (approval && approval.approved) {
+              const patched = macroPlayerModule.applyHealPatchesToMacro(
+                macro,
+                playRes.healPatches,
+                adapter.now()
+              );
+              if (patched && patched.ok && patched.macro) {
+                macroRepo.save(patched.macro);
+                appliedPatchCount = patched.appliedCount;
+                if (panel && typeof panel.setMacros === "function") {
+                  panel.setMacros(macroRepo.list());
+                }
+                adapter.toast(`복구 동작 ${appliedPatchCount}개를 매크로에 반영했습니다.`);
+                if (panel && typeof panel.appendLog === "function") {
+                  panel.appendLog(
+                    `[매크로 보완] "${patched.macro.name}"에 ${appliedPatchCount}개 복구 동작 반영 (총 ${patched.macro.steps.length}단계)`
+                  );
+                }
+              }
+            } else if (panel && typeof panel.appendLog === "function") {
+              panel.appendLog("[매크로 보완 건너뜀] 복구 동작을 이번 실행에만 적용했습니다.");
+            }
+          }
           return {
             statusHandled: false,
-            title: "매크로 실행 완료",
-            subtitle: playRes.resultMessage || macro.name || "완료"
+            title: appliedPatchCount > 0 ? "매크로 완료 · 보완 저장됨" : "매크로 실행 완료",
+            subtitle:
+              appliedPatchCount > 0
+                ? `${macro.name || macro.id} (+${appliedPatchCount}개 복구 반영)`
+                : playRes.resultMessage || macro.name || "완료"
           };
         } else if (playRes.status === "stopped_before_pay") {
           adapter.toast("결제/민감 액션 직전에서 안전 정지했습니다.");

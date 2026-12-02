@@ -367,6 +367,7 @@ function playMacro(params) {
 
   const vars = bound.vars;
   const stepResults = [];
+  const healPatches = [];
   let healedCount = 0;
 
   for (let i = 0; i < macro.steps.length; i += 1) {
@@ -519,6 +520,7 @@ function playMacro(params) {
             ? Math.floor(config.maxHealAttempts)
             : 3;
         const remainingSteps = macro.steps.slice(i + 1, i + 4);
+        const pendingStepPatches = [];
 
         for (let attempt = 1; attempt <= maxHealAttempts && !execRes.ok; attempt += 1) {
           guardrails.waitIfTokenPaused(token, adapter);
@@ -569,6 +571,17 @@ function playMacro(params) {
 
           healedCount += 1;
 
+          const sanitizedPatchStep = sanitizeHealedActionForMacro(healRes.action, step);
+          if (sanitizedPatchStep) {
+            pendingStepPatches.push({
+              stepIndex: i,
+              mode: healRes.replacesFailedStep ? "replace" : "insert_before",
+              step: sanitizedPatchStep,
+              routedChoice: healRes.routedChoice || "",
+              confidence: typeof healRes.confidence === "number" ? healRes.confidence : 0
+            });
+          }
+
           if (healRes.replacesFailedStep) {
             execRes = {
               ok: true,
@@ -597,6 +610,12 @@ function playMacro(params) {
           if (execRes.stopExecution) {
             stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
             return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+          }
+        }
+
+        if (execRes.ok && pendingStepPatches.length > 0) {
+          for (let hp = 0; hp < pendingStepPatches.length; hp += 1) {
+            healPatches.push(pendingStepPatches[hp]);
           }
         }
       }
@@ -642,6 +661,7 @@ function playMacro(params) {
         status: "finished",
         resultMessage: execRes.resultMessage,
         healedCount: healedCount,
+        healPatches: healPatches,
         vars: vars,
         stepResults: stepResults
       };
@@ -654,6 +674,7 @@ function playMacro(params) {
         reason: execRes.reason || "step_failed",
         failedStepIndex: i,
         healedCount: healedCount,
+        healPatches: healPatches,
         vars: vars,
         stepResults: stepResults
       };
@@ -665,9 +686,187 @@ function playMacro(params) {
     status: "finished",
     resultMessage: `"${macro.name || macro.id}" 매크로 실행 완료`,
     healedCount: healedCount,
+    healPatches: healPatches,
     vars: vars,
     stepResults: stepResults
   };
+}
+
+function deepCloneJson(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function sanitizeHealedActionForMacro(action, templateStep) {
+  if (!action || typeof action !== "object") {
+    return null;
+  }
+  const type = String(action.type || "");
+  if (type !== "tap" && type !== "input") {
+    return null;
+  }
+  const rawSel = action.selector && typeof action.selector === "object" ? action.selector : null;
+  if (!rawSel) {
+    return null;
+  }
+
+  const sel = {};
+  if (typeof rawSel.id === "string" && rawSel.id.trim()) {
+    sel.id = rawSel.id.trim();
+  }
+  if (typeof rawSel.text === "string" && rawSel.text.trim()) {
+    sel.text = rawSel.text.trim();
+  }
+  if (typeof rawSel.desc === "string" && rawSel.desc.trim()) {
+    sel.desc = rawSel.desc.trim();
+  }
+  if (typeof rawSel.className === "string" && rawSel.className.trim()) {
+    sel.className = rawSel.className.trim();
+  }
+  if (Array.isArray(rawSel.bounds) && rawSel.bounds.length >= 4) {
+    const l = Number(rawSel.bounds[0]);
+    const t = Number(rawSel.bounds[1]);
+    const r = Number(rawSel.bounds[2]);
+    const b = Number(rawSel.bounds[3]);
+    if (!isNaN(l) && !isNaN(t) && !isNaN(r) && !isNaN(b) && r > l && b > t) {
+      sel.bounds = [Math.round(l), Math.round(t), Math.round(r), Math.round(b)];
+    }
+  }
+  // Require at least one stable identity (never volatile nodeIndex)
+  if (!sel.id && !sel.text && !sel.desc && !sel.bounds) {
+    return null;
+  }
+
+  const tpl = templateStep && typeof templateStep === "object" ? templateStep : {};
+  const out = {
+    type: type,
+    selector: sel,
+    timeoutMs: typeof tpl.timeoutMs === "number" && tpl.timeoutMs > 0 ? tpl.timeoutMs : 8000,
+    retryPolicy:
+      tpl.retryPolicy && typeof tpl.retryPolicy === "object"
+        ? deepCloneJson(tpl.retryPolicy)
+        : { maxRetries: 2, delayMs: 500 },
+    onFailure: "ai_heal"
+  };
+
+  if (type === "tap" && action.longClick) {
+    out.longClick = true;
+  }
+  if (type === "input") {
+    out.value =
+      action.value !== undefined && action.value !== null
+        ? String(action.value)
+        : tpl.value !== undefined && tpl.value !== null
+          ? String(tpl.value)
+          : "";
+    if (action.inputMethod === "keyboard" || action.inputMethod === "inject") {
+      out.inputMethod = action.inputMethod;
+    } else if (tpl.inputMethod === "keyboard" || tpl.inputMethod === "inject") {
+      out.inputMethod = tpl.inputMethod;
+    }
+  }
+  return out;
+}
+
+function applyHealPatchesToMacro(macro, healPatches, nowMs) {
+  if (!macro || typeof macro !== "object" || !Array.isArray(macro.steps)) {
+    return { ok: false, macro: macro, appliedCount: 0, reason: "invalid_macro" };
+  }
+  if (!Array.isArray(healPatches) || healPatches.length === 0) {
+    return { ok: false, macro: macro, appliedCount: 0, reason: "empty_patches" };
+  }
+
+  const updated = deepCloneJson(macro);
+  const newSteps = [];
+  let appliedCount = 0;
+
+  for (let i = 0; i < updated.steps.length; i += 1) {
+    const origStep = updated.steps[i];
+    let replacementStep = null;
+
+    for (let p = 0; p < healPatches.length; p += 1) {
+      const patch = healPatches[p];
+      if (!patch || patch.stepIndex !== i || !patch.step || typeof patch.step !== "object") {
+        continue;
+      }
+      if (patch.mode === "insert_before") {
+        newSteps.push(deepCloneJson(patch.step));
+        appliedCount += 1;
+      } else if (patch.mode === "replace") {
+        replacementStep = deepCloneJson(patch.step);
+        appliedCount += 1;
+      }
+    }
+
+    newSteps.push(replacementStep || origStep);
+  }
+
+  if (appliedCount === 0) {
+    return { ok: false, macro: macro, appliedCount: 0, reason: "no_matching_patches" };
+  }
+
+  updated.steps = newSteps;
+  const ts = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now();
+  updated.updatedAt = new Date(ts).toISOString();
+
+  const validation = schemas.validateMacroDefinition(updated);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      macro: macro,
+      appliedCount: 0,
+      reason: "invalid_patched_macro",
+      errors: validation.errors
+    };
+  }
+
+  return {
+    ok: true,
+    macro: updated,
+    appliedCount: appliedCount
+  };
+}
+
+function describePatchStepShort(step) {
+  if (!step || typeof step !== "object") {
+    return "동작";
+  }
+  const sel = step.selector && typeof step.selector === "object" ? step.selector : {};
+  let label = "";
+  if (sel.text) {
+    label = `"${String(sel.text).slice(0, 24)}"`;
+  } else if (sel.desc) {
+    label = `"${String(sel.desc).slice(0, 24)}"`;
+  }
+  let idPart = "";
+  if (sel.id) {
+    const rawId = String(sel.id);
+    const slashIdx = rawId.lastIndexOf("/");
+    const shortId = slashIdx !== -1 ? rawId.slice(slashIdx + 1) : rawId;
+    idPart = `id=${shortId}`;
+  }
+  const target = [label, idPart].filter(Boolean).join(" ") || "요소";
+  if (step.type === "input") {
+    return `입력 ${target}`;
+  }
+  return `탭 ${target}`;
+}
+
+function formatHealPatchSummary(healPatches) {
+  const list = Array.isArray(healPatches) ? healPatches : [];
+  const lines = [`Decision-1이 ${list.length}개 동작을 복구했습니다.`, ""];
+  for (let i = 0; i < list.length; i += 1) {
+    const p = list[i];
+    if (!p || !p.step) {
+      continue;
+    }
+    const stepNo = (typeof p.stepIndex === "number" ? p.stepIndex : 0) + 1;
+    const actionLabel = p.mode === "replace" ? `${stepNo}단계 교체` : `${stepNo}단계 앞 추가`;
+    lines.push(`• ${actionLabel}: ${describePatchStepShort(p.step)}`);
+  }
+  lines.push("");
+  lines.push("이 변경 사항을 매크로에 반영할까요?");
+  lines.push("(일회성 팝업 닫기였다면 '이번만 사용'을 선택하세요.)");
+  return lines.join("\n");
 }
 
 module.exports = {
@@ -675,5 +874,8 @@ module.exports = {
   matchScreenAnchors: matchScreenAnchors,
   anchorsDiffer: anchorsDiffer,
   bindMacroParams: bindMacroParams,
+  sanitizeHealedActionForMacro: sanitizeHealedActionForMacro,
+  applyHealPatchesToMacro: applyHealPatchesToMacro,
+  formatHealPatchSummary: formatHealPatchSummary,
   playMacro: playMacro
 };

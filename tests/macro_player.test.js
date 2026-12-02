@@ -1116,3 +1116,152 @@ test("playMacro uses saved touch bounds on matching screen without calling Decis
   assert.equal(perStepRes.stepResults[0].healAttempts, 2);
   assert.equal(perStepRes.stepResults[1].healAttempts, 2);
 });
+
+test("playMacro collects durable Decision-1 healPatches (insert_before & replace), strips volatile nodeIndex, and applyHealPatchesToMacro produces a valid patched macro", () => {
+  const macroPlayerMod = require("../src/core/macro_player");
+  const schemas = require("../src/ai/schemas");
+
+  let screenState = "main"; // "main" -> (tap addUser) -> "search" -> (tap renamed confirm) -> "done"
+  let searchBoxTapped = false;
+  let renamedConfirmTapped = false;
+
+  const adapter = createAutoJsAdapter({
+    sleep: () => {},
+    getWindows: () => {
+      if (screenState === "main") {
+        return [
+          {
+            packageName: "com.bizplay.bizzeropay",
+            children: [
+              {
+                packageName: "com.bizplay.bizzeropay",
+                id: "addUser",
+                text: "직원추가",
+                className: "android.widget.TextView",
+                clickable: true,
+                bounds: [804, 1880, 1020, 2102],
+                click: () => {
+                  screenState = "search";
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      return [
+        {
+          packageName: "com.bizplay.bizzeropay",
+          children: [
+            {
+              packageName: "com.bizplay.bizzeropay",
+              id: "schKeyword",
+              text: "",
+              className: "android.widget.EditText",
+              clickable: true,
+              editable: true,
+              bounds: [60, 220, 960, 320],
+              click: () => {
+                searchBoxTapped = true;
+                return true;
+              }
+            },
+            {
+              packageName: "com.bizplay.bizzeropay",
+              id: "btnApplyNew",
+              text: "적용하기",
+              className: "android.widget.Button",
+              clickable: true,
+              bounds: [100, 1900, 980, 2040],
+              click: () => {
+                renamedConfirmTapped = true;
+                return true;
+              }
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const origMacro = {
+    schemaVersion: 1,
+    id: "macro_biz_1",
+    name: "함께결제 직원추가",
+    targetPackage: "com.bizplay.bizzeropay",
+    steps: [
+      { type: "tap", selector: { id: "schKeyword" }, onFailure: "ai_heal" },
+      { type: "tap", selector: { id: "btnNextOld", text: "다음" }, onFailure: "ai_heal" }
+    ]
+  };
+
+  let decideCall = 0;
+  const playRes = playMacro({
+    macro: origMacro,
+    adapter: adapter,
+    config: { maxHealAttempts: 3, decisionConfidenceThreshold: 0.75 },
+    geminiClient: {
+      decide: () => {
+        decideCall += 1;
+        if (decideCall === 1) {
+          // Missing intermediate step (직원추가) -> insert_before step 0
+          return {
+            ok: true,
+            attempts: 1,
+            answers: {
+              recovery_action: { choice: "tap_node_1", confidence: 0.94 },
+              replaces_failed_step: { noul: 0.1 },
+              is_irreversible: { noul: 0.01 }
+            }
+          };
+        }
+        // Renamed button (적용하기) -> replace step 1
+        return {
+          ok: true,
+          attempts: 1,
+          answers: {
+            recovery_action: { choice: "tap_node_2", confidence: 0.91 },
+            replaces_failed_step: { noul: 0.92 },
+            is_irreversible: { noul: 0.01 }
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(playRes.ok, true);
+  assert.equal(searchBoxTapped, true);
+  assert.equal(renamedConfirmTapped, true);
+  assert.equal(playRes.healPatches.length, 2);
+
+  assert.equal(playRes.healPatches[0].stepIndex, 0);
+  assert.equal(playRes.healPatches[0].mode, "insert_before");
+  assert.equal(playRes.healPatches[0].step.selector.id, "addUser");
+  assert.equal(playRes.healPatches[0].step.selector.nodeIndex, undefined);
+  assert.deepEqual(playRes.healPatches[0].step.selector.bounds, [804, 1880, 1020, 2102]);
+
+  assert.equal(playRes.healPatches[1].stepIndex, 1);
+  assert.equal(playRes.healPatches[1].mode, "replace");
+  assert.equal(playRes.healPatches[1].step.selector.id, "btnApplyNew");
+  assert.equal(playRes.healPatches[1].step.selector.nodeIndex, undefined);
+
+  const summary = macroPlayerMod.formatHealPatchSummary(playRes.healPatches);
+  assert.equal(summary.includes("1단계 앞 추가"), true);
+  assert.equal(summary.includes("직원추가"), true);
+  assert.equal(summary.includes("2단계 교체"), true);
+  assert.equal(summary.includes("적용하기"), true);
+
+  const applied = macroPlayerMod.applyHealPatchesToMacro(origMacro, playRes.healPatches, 1733000000000);
+  assert.equal(applied.ok, true);
+  assert.equal(applied.appliedCount, 2);
+  assert.equal(applied.macro.steps.length, 3);
+  assert.equal(applied.macro.steps[0].selector.id, "addUser");
+  assert.equal(applied.macro.steps[1].selector.id, "schKeyword");
+  assert.equal(applied.macro.steps[2].selector.id, "btnApplyNew");
+  assert.equal(schemas.validateMacroDefinition(applied.macro).valid, true);
+
+  // Ephemeral control actions (back, swipe) must NOT be converted into durable patches
+  assert.equal(macroPlayerMod.sanitizeHealedActionForMacro({ type: "back", count: 1 }), null);
+  assert.equal(macroPlayerMod.sanitizeHealedActionForMacro({ type: "swipe", direction: "up" }), null);
+});
+
