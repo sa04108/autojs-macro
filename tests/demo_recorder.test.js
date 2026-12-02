@@ -285,11 +285,15 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
   assert.equal(demo.steps[4].eventType, "screen_transition");
   assert.deepEqual(demo.steps[4].nextScreenAnchors, ["결제 수단 선택"]);
 
-  // Bridge to macro_compiler: auto-inserts launch_app, skips masked password and screen_transition, compiles cleanly
+  // Bridge to macro_compiler: auto-inserts launch_app, skips masked password literal, preserves screen_transition as unidentified step
   const trace = demoRecorderModule.demoToCompilerTrace(demo);
-  assert.equal(trace.length, 4); // launch_app + tap, phone input, swipe
+  assert.equal(trace.length, 5); // launch_app + tap, phone input, swipe, screen_transition
   assert.equal(trace[0].action.type, "launch_app");
   assert.equal(trace[0].action.packageName, "com.example.shop");
+  assert.equal(trace[4].action.type, "tap");
+  assert.equal(trace[4].action.unidentified, true);
+  assert.equal(trace[4].action.recordedEventType, "screen_transition");
+  assert.deepEqual(trace[4].expectedNextScreenAnchors, ["결제 수단 선택"]);
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
     name: demo.title,
@@ -297,7 +301,8 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
     now: 1732800005000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
-  assert.equal(compiled.steps.length, 4);
+  assert.equal(compiled.steps.length, 5);
+  assert.equal(compiled.steps[4].unidentified, true);
   assert.ok(recordedCounts.length >= 5);
 });
 
@@ -717,7 +722,8 @@ test("demo_recorder preserves touch bounds alongside strong id selector and dete
   assert.deepEqual(compiled.steps[1].selector.bounds, [100, 120, 900, 220]);
 });
 
-test("demo_recorder falls through empty Rhino CharSequence objects, enriches null-source clicks from dump, and skips uncompilable clicks", function () {
+test("demo_recorder falls through empty Rhino CharSequence objects, enriches null-source clicks from dump, and still preserves unidentified clicks", function () {
+  const floatingDrag = require("../src/ui/floating_drag");
   const env = createMemoryFileAdapter({
     getCurrentPackage: function () {
       return "com.example.shop";
@@ -794,23 +800,20 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
     source: null
   });
 
-  // 3. Uncompilable click (no id/text/desc, zero-area bounds [0,0,0,0]) -> skipped, must not inflate count
+  // 3. Completely unidentifiable click (source=null, no text/desc/id) -> MUST STILL be recorded and compiled as an unidentified step
   env.emitAccessibility({
     eventType: 1,
     packageName: "com.example.shop",
     timestamp: 2000,
-    source: {
-      className: "android.view.View",
-      bounds: [0, 0, 0, 0]
-    }
+    source: null
   });
 
   const rec = recorder.stop();
-  assert.equal(recordedCountEvents.length, 2);
-  assert.equal(rec.stepCount, 2);
+  assert.equal(recordedCountEvents.length, 3);
+  assert.equal(rec.stepCount, 3);
 
   const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
-  assert.equal(trace.length, 2);
+  assert.equal(trace.length, 3);
   assert.equal(trace[0].action.type, "tap");
   assert.equal(trace[0].action.selector.id, "com.example.shop:id/btnAddUser");
   assert.deepEqual(trace[0].action.selector.bounds, [700, 100, 1020, 200]);
@@ -818,5 +821,20 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
   assert.equal(trace[1].action.type, "tap");
   assert.equal(trace[1].action.selector.id, "com.example.shop:id/btnConfirm");
   assert.deepEqual(trace[1].action.selector.bounds, [200, 800, 880, 920]);
+
+  assert.equal(trace[2].action.type, "tap");
+  assert.equal(trace[2].action.unidentified, true);
+  assert.equal(trace[2].action.selector.className, "UnidentifiedElement");
+
+  const compiled = macroCompiler.compileTraceToMacro({
+    trace: trace,
+    name: "미식별 보존 테스트",
+    now: 1700000200000
+  });
+  assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
+  assert.equal(compiled.steps.length, 3);
+  assert.equal(compiled.steps[2].unidentified, true);
+  assert.ok(floatingDrag.formatMacroStepLabel(compiled.steps[2], 2).indexOf("[미식별]") !== -1);
+  assert.ok(floatingDrag.formatMacroStepDetails(compiled.steps[2]).indexOf("Decision-1") !== -1);
 });
 

@@ -183,9 +183,22 @@ function formatMacroStepLabel(step, index) {
     return `${idx}. 앱 실행: ${step.appName || step.packageName || "대상 앱"}`;
   }
   if (type === "tap") {
+    if (step.unidentified) {
+      if (step.recordedEventType === "screen_transition") {
+        const nextHint =
+          Array.isArray(step.expectedNextScreenAnchors) && step.expectedNextScreenAnchors.length > 0
+            ? ` (→ ${String(step.expectedNextScreenAnchors[0]).slice(0, 18)})`
+            : "";
+        return `${idx}. [화면 전환] 미식별 동작${nextHint}`;
+      }
+      return `${idx}. [미식별] 탭${step.longClick ? " (길게)" : ""}`;
+    }
     return `${idx}. 탭: ${describeSelector(step.selector)}`;
   }
   if (type === "input") {
+    if (step.unidentified) {
+      return `${idx}. [미식별] 입력 ← "${String(step.value || "").slice(0, 20)}"`;
+    }
     return `${idx}. 입력: ${describeSelector(step.selector)} ← "${String(step.value || "").slice(0, 20)}"`;
   }
   if (type === "back") {
@@ -234,6 +247,13 @@ function formatMacroStepDetails(step) {
   const lines = [];
   const type = String(step.type || "unknown");
   lines.push(`동작: ${type}${step.longClick ? " (길게 누르기)" : ""}`);
+  if (step.unidentified) {
+    lines.push(
+      step.recordedEventType === "screen_transition"
+        ? "상태: 화면 전환만 감지됨 (실행 시 Decision-1 복구 대상)"
+        : "상태: 요소 식별 정보 없음 (실행 시 Decision-1 복구 대상)"
+    );
+  }
 
   if (step.packageName) {
     lines.push(`패키지: ${step.packageName}`);
@@ -285,6 +305,9 @@ function formatMacroStepDetails(step) {
   }
   if (Array.isArray(step.expectedScreenAnchors) && step.expectedScreenAnchors.length > 0) {
     lines.push(`화면 앵커: ${step.expectedScreenAnchors.join(", ")}`);
+  }
+  if (Array.isArray(step.expectedNextScreenAnchors) && step.expectedNextScreenAnchors.length > 0) {
+    lines.push(`다음 화면 앵커: ${step.expectedNextScreenAnchors.join(", ")}`);
   }
   return lines.join("\n");
 }
