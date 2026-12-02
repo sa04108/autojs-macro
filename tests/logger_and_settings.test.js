@@ -90,17 +90,15 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   // Even if someone mistakenly passes apiKey into updateConfig, it must be ignored
   const updated = store.updateConfig({
     apiKey: "AIzaSyShouldNeverBeInConfig1234567890",
-    model: "gemini-2.5-flash-lite",
-    availableModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-pro"],
-    thinkingLevel: "low",
-    thinkingBudget: 1024,
+    maxHealAttempts: 5,
+    decisionConfidenceThreshold: 0.8,
     piiMaskingEnabled: false,
     stopBeforePay: true
   });
 
-  assert.equal(updated.model, "gemini-2.5-flash-lite");
-  assert.equal(updated.thinkingLevel, "low");
-  assert.equal(updated.thinkingBudget, 1024);
+  assert.equal(updated.decisionModel, "gemini-decision-1");
+  assert.equal(updated.maxHealAttempts, 5);
+  assert.equal(updated.decisionConfidenceThreshold, 0.8);
   assert.equal(updated.piiMaskingEnabled, false);
   assert.equal(updated.skipPermissions, false);
 
@@ -112,28 +110,22 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
     false
   );
 
-  // Can reset thinkingLevel back to empty string (auto/default)
-  const clearedLevel = store.updateConfig({ thinkingLevel: "" });
-  assert.equal(clearedLevel.thinkingLevel, "");
-
   // updateChannel defaults to "production", accepts "development", and ignores invalid values
-  assert.equal(clearedLevel.updateChannel, "production");
+  assert.equal(skipEnabled.updateChannel, "production");
   const devChannelCfg = store.updateConfig({ updateChannel: "DEVELOPMENT" });
   assert.equal(devChannelCfg.updateChannel, "development");
   const invalidChannelCfg = store.updateConfig({ updateChannel: "canary" });
   assert.equal(invalidChannelCfg.updateChannel, "development");
 
-  // floatingDockEdge, floatingDockYRatio (float clamped 0..1), and recentPrompts (max 5 deduped)
+  // floatingDockEdge & floatingDockYRatio (float clamped 0..1)
   assert.equal(devChannelCfg.floatingDockEdge, "left");
   assert.equal(devChannelCfg.floatingDockYRatio, 0.22);
   const dockUpdated = store.updateConfig({
     floatingDockEdge: "RIGHT",
-    floatingDockYRatio: 0.735,
-    recentPrompts: ["cmd1", "cmd2", "cmd1", "cmd3", "cmd4", "cmd5", "cmd6"]
+    floatingDockYRatio: 0.735
   });
   assert.equal(dockUpdated.floatingDockEdge, "right");
   assert.equal(dockUpdated.floatingDockYRatio, 0.735);
-  assert.deepEqual(dockUpdated.recentPrompts, ["cmd1", "cmd2", "cmd3", "cmd4", "cmd5"]);
 
   const clampedDock = store.updateConfig({
     floatingDockEdge: "top",
@@ -144,15 +136,8 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
 
   const reset = store.resetConfig();
   assert.equal(reset.updateChannel, "production");
-  assert.equal(reset.model, "gemini-2.5-flash");
-  assert.equal(reset.thinkingLevel, "low");
-  assert.equal(reset.model, DEFAULT_CONFIG.model);
-  assert.deepEqual(reset.availableModels, [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro"
-  ]);
+  assert.equal(reset.decisionModel, DEFAULT_CONFIG.decisionModel);
+  assert.equal(reset.maxHealAttempts, 3);
   assert.equal(reset.piiMaskingEnabled, true);
   assert.equal(reset.stopBeforePay, true);
   assert.equal(reset.skipPermissions, false);
@@ -161,17 +146,15 @@ test("settings store isolates API key exclusively in autojs_macro_secrets", () =
   assert.equal(store.hasApiKey(), false);
 });
 
-test("settings store preserves model & arrays when Rhino/Java wrapper types or JSON strings are returned", () => {
+test("settings store preserves strings & arrays when Rhino/Java wrapper types are returned", () => {
   const javaBackedData = {
-    model: { toString: () => "gemini-2.5-flash-lite" },
-    thinkingLevel: { toString: () => "HIGH" },
+    decisionModel: { toString: () => "gemini-decision-1" },
     updateChannel: { toString: () => "DEVELOPMENT" },
     floatingDockEdge: { toString: () => "RIGHT" },
-    availableModels: {
+    customSensitiveKeywords: {
       size: () => 2,
-      get: (idx) => ({ toString: () => (idx === 0 ? "gemini-2.5-flash-lite" : "gemini-2.5-pro") })
-    },
-    recentPrompts: JSON.stringify(["최근 명령 1", "최근 명령 2"])
+      get: (idx) => ({ toString: () => (idx === 0 ? "송금" : "결제") })
+    }
   };
 
   const adapter = createAutoJsAdapter({
@@ -192,60 +175,13 @@ test("settings store preserves model & arrays when Rhino/Java wrapper types or J
   const store = createSettingsStore(adapter);
   const cfg = store.getConfig();
 
-  assert.equal(cfg.model, "gemini-2.5-flash-lite");
-  assert.equal(cfg.thinkingLevel, "high");
+  assert.equal(cfg.decisionModel, "gemini-decision-1");
   assert.equal(cfg.updateChannel, "development");
   assert.equal(cfg.floatingDockEdge, "right");
-  assert.deepEqual(cfg.availableModels, ["gemini-2.5-flash-lite", "gemini-2.5-pro"]);
-  assert.deepEqual(cfg.recentPrompts, ["최근 명령 1", "최근 명령 2"]);
+  assert.deepEqual(cfg.customSensitiveKeywords, ["송금", "결제"]);
 });
 
-test("settings store migrates legacy Gemini 4 preset list to Flash-first defaults while preserving custom/API lists", () => {
-  const legacyData = {
-    model: "gemini-4-hydrogen",
-    availableModels: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"]
-  };
-  const legacyAdapter = createAutoJsAdapter({
-    createStorage: () => ({
-      get: (k, def) => (Object.prototype.hasOwnProperty.call(legacyData, k) ? legacyData[k] : def),
-      put: (k, v) => {
-        legacyData[k] = v;
-      },
-      remove: (k) => {
-        delete legacyData[k];
-      },
-      contains: (k) => Object.prototype.hasOwnProperty.call(legacyData, k),
-      clear: () => {}
-    })
-  });
-  const legacyCfg = createSettingsStore(legacyAdapter).getConfig();
-  assert.equal(legacyCfg.model, "gemini-2.5-flash");
-  assert.deepEqual(legacyCfg.availableModels, [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-2.5-pro"
-  ]);
-
-  const customData = {
-    model: "gemini-3-flash-preview",
-    availableModels: ["gemini-3-flash-preview", "gemini-2.5-pro"]
-  };
-  const customAdapter = createAutoJsAdapter({
-    createStorage: () => ({
-      get: (k, def) => (Object.prototype.hasOwnProperty.call(customData, k) ? customData[k] : def),
-      put: () => {},
-      remove: () => {},
-      contains: (k) => Object.prototype.hasOwnProperty.call(customData, k),
-      clear: () => {}
-    })
-  });
-  const customCfg = createSettingsStore(customAdapter).getConfig();
-  assert.equal(customCfg.model, "gemini-3-flash-preview");
-  assert.deepEqual(customCfg.availableModels, ["gemini-3-flash-preview", "gemini-2.5-pro"]);
-});
-
-test("settings store defaults maxSteps/maxApiCalls to 25, clamps 1..200, and resets back to 25", () => {
+test("settings store clamps maxHealAttempts 1..10 and resets back to 3", () => {
   const storeData = {};
   const adapter = createAutoJsAdapter({
     createStorage: () => ({
@@ -264,25 +200,10 @@ test("settings store defaults maxSteps/maxApiCalls to 25, clamps 1..200, and res
   });
 
   const store = createSettingsStore(adapter);
-  const initial = store.getConfig();
-  assert.equal(initial.maxSteps, 25);
-  assert.equal(initial.maxApiCalls, 25);
-
-  const raised = store.updateConfig({ maxSteps: 60, maxApiCalls: 60 });
-  assert.equal(raised.maxSteps, 60);
-  assert.equal(raised.maxApiCalls, 60);
-
-  const clampedLow = store.updateConfig({ maxSteps: 0, maxApiCalls: -5 });
-  assert.equal(clampedLow.maxSteps, 1);
-  assert.equal(clampedLow.maxApiCalls, 1);
-
-  const clampedHigh = store.updateConfig({ maxSteps: 999, maxApiCalls: 500 });
-  assert.equal(clampedHigh.maxSteps, 200);
-  assert.equal(clampedHigh.maxApiCalls, 200);
-
-  const afterReset = store.resetConfig();
-  assert.equal(afterReset.maxSteps, 25);
-  assert.equal(afterReset.maxApiCalls, 25);
+  assert.equal(store.getConfig().maxHealAttempts, 3);
+  assert.equal(store.updateConfig({ maxHealAttempts: 0 }).maxHealAttempts, 1);
+  assert.equal(store.updateConfig({ maxHealAttempts: 50 }).maxHealAttempts, 10);
+  assert.equal(store.resetConfig().maxHealAttempts, 3);
 });
 
 test("maskSensitiveText and sanitizeLogData redact API keys, headers, Bearer tokens, and PII", () => {
@@ -338,7 +259,6 @@ test("createLogger writes sanitized JSONL traceStep entries and rotates files by
   assert.ok(fileNames.length <= 3, `expected at most 3 files, got ${fileNames.length}`);
   assert.ok(filesMap["logs/trace.jsonl"]);
 
-  // Verify JSONL format and masking across all written files
   for (const name of fileNames) {
     const content = filesMap[name];
     assert.equal(content.includes("AIzaSy"), false);

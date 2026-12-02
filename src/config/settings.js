@@ -22,46 +22,23 @@ const DEFAULT_BLOCKED_PACKAGES = [
   "com.android.vending"
 ];
 
-const DEFAULT_MODEL_OPTIONS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3-flash-preview",
-  "gemini-2.5-pro"
-];
-
-const LEGACY_PRESET_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-4-neon",
-  "gemini-4-carbon",
-  "gemini-4-argon"
-];
-
-const DEFAULT_THINKING_LEVELS = ["", "low", "medium", "high", "xhigh"];
+const DEFAULT_DECISION_MODEL = "gemini-decision-1";
 const DEFAULT_UPDATE_CHANNELS = ["production", "development"];
 const DEFAULT_DOCK_EDGES = ["left", "right"];
-const MAX_RECENT_PROMPTS = 5;
-const MIN_MAX_STEPS = 1;
-const MAX_MAX_STEPS = 200;
+const MIN_HEAL_ATTEMPTS = 1;
+const MAX_HEAL_ATTEMPTS = 10;
 
 const DEFAULT_CONFIG = {
-  model: "gemini-2.5-flash",
-  compileModel: "gemini-2.5-flash",
-  useDecisionRouter: true,
-  decisionModel: "gemini-decision-1",
+  decisionModel: DEFAULT_DECISION_MODEL,
   decisionConfidenceThreshold: 0.75,
-  availableModels: DEFAULT_MODEL_OPTIONS.slice(),
-  thinkingLevel: "low",
-  thinkingBudget: 0,
+  maxHealAttempts: 3,
   updateChannel: "production",
   floatingDockEdge: "left",
   floatingDockYRatio: 0.22,
-  recentPrompts: [],
   piiMaskingEnabled: true,
   stopBeforePay: true,
   skipPermissions: false,
   pauseOnUserInput: true,
-  maxSteps: 25,
-  maxApiCalls: 25,
   httpTimeoutMs: 45000,
   blockedPackages: DEFAULT_BLOCKED_PACKAGES.slice(),
   customSensitiveKeywords: [],
@@ -90,41 +67,33 @@ function clampDecisionConfidenceThreshold(value) {
   return Math.round(clamped * 100) / 100;
 }
 
-function clampMaxSteps(value) {
+function clampMaxHealAttempts(value) {
   const num = Number(value);
   if (isNaN(num) || !isFinite(num)) {
-    return DEFAULT_CONFIG.maxSteps;
+    return DEFAULT_CONFIG.maxHealAttempts;
   }
   const floored = Math.floor(num);
-  if (floored < MIN_MAX_STEPS) {
-    return MIN_MAX_STEPS;
+  if (floored < MIN_HEAL_ATTEMPTS) {
+    return MIN_HEAL_ATTEMPTS;
   }
-  if (floored > MAX_MAX_STEPS) {
-    return MAX_MAX_STEPS;
+  if (floored > MAX_HEAL_ATTEMPTS) {
+    return MAX_HEAL_ATTEMPTS;
   }
   return floored;
 }
 
 function buildDefaultConfig() {
   return {
-    model: DEFAULT_CONFIG.model,
-    compileModel: DEFAULT_CONFIG.compileModel,
-    useDecisionRouter: DEFAULT_CONFIG.useDecisionRouter,
     decisionModel: DEFAULT_CONFIG.decisionModel,
     decisionConfidenceThreshold: DEFAULT_CONFIG.decisionConfidenceThreshold,
-    availableModels: cloneArray(DEFAULT_CONFIG.availableModels),
-    thinkingLevel: DEFAULT_CONFIG.thinkingLevel,
-    thinkingBudget: DEFAULT_CONFIG.thinkingBudget,
+    maxHealAttempts: DEFAULT_CONFIG.maxHealAttempts,
     updateChannel: DEFAULT_CONFIG.updateChannel,
     floatingDockEdge: DEFAULT_CONFIG.floatingDockEdge,
     floatingDockYRatio: DEFAULT_CONFIG.floatingDockYRatio,
-    recentPrompts: cloneArray(DEFAULT_CONFIG.recentPrompts),
     piiMaskingEnabled: DEFAULT_CONFIG.piiMaskingEnabled,
     stopBeforePay: DEFAULT_CONFIG.stopBeforePay,
     skipPermissions: DEFAULT_CONFIG.skipPermissions,
     pauseOnUserInput: DEFAULT_CONFIG.pauseOnUserInput,
-    maxSteps: DEFAULT_CONFIG.maxSteps,
-    maxApiCalls: DEFAULT_CONFIG.maxApiCalls,
     httpTimeoutMs: DEFAULT_CONFIG.httpTimeoutMs,
     blockedPackages: cloneArray(DEFAULT_CONFIG.blockedPackages),
     customSensitiveKeywords: cloneArray(DEFAULT_CONFIG.customSensitiveKeywords),
@@ -234,41 +203,16 @@ function createSettingsStore(adapter) {
     return getApiKey().length > 0;
   }
 
-function isLegacyPresetList(list) {
-  if (!Array.isArray(list) || list.length !== LEGACY_PRESET_MODELS.length) {
-    return false;
-  }
-  for (let i = 0; i < LEGACY_PRESET_MODELS.length; i += 1) {
-    if (list[i] !== LEGACY_PRESET_MODELS[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function getConfig() {
+  function getConfig() {
     const config = buildDefaultConfig();
     const keys = Object.keys(config);
-    let migratedFromLegacyPreset = false;
 
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
       if (configStorage.contains(key)) {
         const storedValue = configStorage.get(key, config[key]);
         if (Array.isArray(config[key])) {
-          const sanitized = sanitizeStringList(storedValue);
-          if (key === "availableModels") {
-            if (sanitized.length === 0 || isLegacyPresetList(sanitized)) {
-              config[key] = DEFAULT_MODEL_OPTIONS.slice();
-              migratedFromLegacyPreset = isLegacyPresetList(sanitized);
-            } else {
-              config[key] = sanitized;
-            }
-          } else if (key === "recentPrompts") {
-            config[key] = sanitized.slice(0, MAX_RECENT_PROMPTS);
-          } else {
-            config[key] = sanitized;
-          }
+          config[key] = sanitizeStringList(storedValue);
         } else if (typeof config[key] === "boolean") {
           config[key] = Boolean(storedValue);
         } else if (typeof config[key] === "number") {
@@ -278,8 +222,8 @@ function getConfig() {
               config[key] = clampDockYRatio(parsed);
             } else if (key === "decisionConfidenceThreshold") {
               config[key] = clampDecisionConfidenceThreshold(parsed);
-            } else if (key === "maxSteps" || key === "maxApiCalls") {
-              config[key] = clampMaxSteps(parsed);
+            } else if (key === "maxHealAttempts") {
+              config[key] = clampMaxHealAttempts(parsed);
             } else {
               config[key] = parsed;
             }
@@ -296,20 +240,11 @@ function getConfig() {
             if (DEFAULT_UPDATE_CHANNELS.indexOf(lowerChannel) !== -1) {
               config[key] = lowerChannel;
             }
-          } else if (key === "thinkingLevel") {
-            const lowerLevel = strVal.toLowerCase();
-            if (DEFAULT_THINKING_LEVELS.indexOf(lowerLevel) !== -1) {
-              config[key] = lowerLevel;
-            }
           } else if (strVal) {
             config[key] = strVal;
           }
         }
       }
-    }
-
-    if (migratedFromLegacyPreset && LEGACY_PRESET_MODELS.indexOf(config.model) !== -1) {
-      config.model = DEFAULT_CONFIG.model;
     }
 
     return config;
@@ -337,14 +272,7 @@ function getConfig() {
       const defaultVal = DEFAULT_CONFIG[key];
 
       if (Array.isArray(defaultVal)) {
-        const list = sanitizeStringList(value);
-        if (key === "availableModels" && list.length === 0) {
-          configStorage.put(key, DEFAULT_MODEL_OPTIONS.slice());
-        } else if (key === "recentPrompts") {
-          configStorage.put(key, list.slice(0, MAX_RECENT_PROMPTS));
-        } else {
-          configStorage.put(key, list);
-        }
+        configStorage.put(key, sanitizeStringList(value));
       } else if (typeof defaultVal === "boolean") {
         configStorage.put(key, Boolean(value));
       } else if (typeof defaultVal === "number") {
@@ -354,20 +282,15 @@ function getConfig() {
             configStorage.put(key, clampDockYRatio(num));
           } else if (key === "decisionConfidenceThreshold") {
             configStorage.put(key, clampDecisionConfidenceThreshold(num));
-          } else if (key === "maxSteps" || key === "maxApiCalls") {
-            configStorage.put(key, clampMaxSteps(num));
+          } else if (key === "maxHealAttempts") {
+            configStorage.put(key, clampMaxHealAttempts(num));
           } else if (num >= 0) {
             configStorage.put(key, Math.floor(num));
           }
         }
       } else if (typeof defaultVal === "string") {
         const str = String(value || "").trim();
-        if (key === "thinkingLevel") {
-          const lower = str.toLowerCase();
-          if (DEFAULT_THINKING_LEVELS.indexOf(lower) !== -1) {
-            configStorage.put(key, lower);
-          }
-        } else if (key === "updateChannel") {
+        if (key === "updateChannel") {
           const lowerChannel = str.toLowerCase();
           if (DEFAULT_UPDATE_CHANNELS.indexOf(lowerChannel) !== -1) {
             configStorage.put(key, lowerChannel);
@@ -406,14 +329,13 @@ module.exports = {
   SECRETS_STORAGE_NAME: SECRETS_STORAGE_NAME,
   CONFIG_STORAGE_NAME: CONFIG_STORAGE_NAME,
   DEFAULT_BLOCKED_PACKAGES: DEFAULT_BLOCKED_PACKAGES,
-  DEFAULT_MODEL_OPTIONS: DEFAULT_MODEL_OPTIONS,
-  DEFAULT_THINKING_LEVELS: DEFAULT_THINKING_LEVELS,
+  DEFAULT_DECISION_MODEL: DEFAULT_DECISION_MODEL,
   DEFAULT_UPDATE_CHANNELS: DEFAULT_UPDATE_CHANNELS,
   DEFAULT_DOCK_EDGES: DEFAULT_DOCK_EDGES,
-  MAX_RECENT_PROMPTS: MAX_RECENT_PROMPTS,
-  MIN_MAX_STEPS: MIN_MAX_STEPS,
-  MAX_MAX_STEPS: MAX_MAX_STEPS,
-  clampMaxSteps: clampMaxSteps,
+  MIN_HEAL_ATTEMPTS: MIN_HEAL_ATTEMPTS,
+  MAX_HEAL_ATTEMPTS: MAX_HEAL_ATTEMPTS,
+  clampDecisionConfidenceThreshold: clampDecisionConfidenceThreshold,
+  clampMaxHealAttempts: clampMaxHealAttempts,
   DEFAULT_CONFIG: DEFAULT_CONFIG,
   createSettingsStore: createSettingsStore
 };

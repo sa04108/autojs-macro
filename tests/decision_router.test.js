@@ -3,11 +3,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const geminiClientModule = require("../src/ai/gemini_client");
 const decisionRouter = require("../src/ai/decision_router");
 const schemas = require("../src/ai/schemas");
 const agentRunner = require("../src/core/agent_runner");
 const settingsModule = require("../src/config/settings");
+const { createAutoJsAdapter } = require("../src/adapters/autojs_adapter");
 
 function makeSampleScreen() {
   return {
@@ -15,20 +15,20 @@ function makeSampleScreen() {
     screenHash: "abc12345",
     hasLoadingIndicator: false,
     tree: [
-      { nodeIndex: 1, className: "TextView", bounds: [0, 0, 1080, 120], text: "홈 화면" },
+      { nodeIndex: 1, className: "TextView", bounds: [0, 0, 1080, 120], text: "Promo Popup" },
       {
         nodeIndex: 2,
         className: "Button",
         bounds: [40, 200, 500, 300],
-        text: "다음",
-        id: "com.example.app:id/btn_next",
+        text: "Close",
+        id: "com.example.app:id/btn_close",
         clickable: true
       },
       {
         nodeIndex: 3,
         className: "EditText",
         bounds: [40, 340, 1000, 440],
-        text: "금액 입력",
+        text: "Enter amount",
         id: "com.example.app:id/et_amount",
         editable: true,
         clickable: true
@@ -37,7 +37,7 @@ function makeSampleScreen() {
         nodeIndex: 4,
         className: "Button",
         bounds: [40, 500, 500, 600],
-        text: "비활성 버튼",
+        text: "Disabled",
         clickable: true,
         enabled: false
       }
@@ -45,173 +45,136 @@ function makeSampleScreen() {
   };
 }
 
-test("gemini_client buildDecisionRequest and decide() call v1beta/decisions with x-goog-api-key", () => {
-  const reqText = geminiClientModule.buildDecisionRequest({
-    apiKey: "test-key",
-    input: "hello state",
-    questions: { q1: { type: "noul", instructions: "Is ok?" } }
-  });
-  assert.equal(reqText.url, "https://generativelanguage.googleapis.com/v1beta/decisions");
-  assert.equal(reqText.headers["x-goog-api-key"], "test-key");
-  assert.equal(reqText.body.model, "gemini-decision-1");
-  assert.equal(reqText.body.input, "hello state");
-
-  const reqImg = geminiClientModule.buildDecisionRequest({
-    apiKey: "test-key",
-    input: "screen state",
-    imageBase64: "AAA=",
-    imageMimeType: "image/jpeg",
-    imageResolution: "low",
-    questions: { q1: { type: "noul", instructions: "Is ok?" } }
-  });
-  assert.ok(Array.isArray(reqImg.body.input));
-  assert.equal(reqImg.body.input[1].type, "image");
-  assert.equal(reqImg.body.input[1].resolution, "low");
-
-  let callCount = 0;
-  const client = geminiClientModule.createGeminiClient({
-    apiKey: "test-key",
-    maxRetries: 1,
-    baseDelayMs: 0,
-    transport: function (req) {
-      callCount += 1;
-      assert.equal(req.url, "https://generativelanguage.googleapis.com/v1beta/decisions");
-      if (callCount === 1) {
-        return { status: 429, body: '{"error":{"message":"rate limit"}}' };
-      }
-      return {
-        status: 200,
-        body: JSON.stringify({
-          answers: {
-            next_action: { type: "choice", choice: "tap_node_2", confidence: 0.91 }
-          },
-          usage: { total_input_tokens: 420, total_output_tokens: 0, total_tokens: 420 }
-        })
-      };
-    }
-  });
-
-  const res = client.decide({
-    input: "state",
-    questions: {
-      next_action: { type: "choice", instructions: "pick", criteria: { tap_node_2: "next", back: "back" } }
-    }
-  });
-  assert.equal(res.ok, true);
-  assert.equal(res.attempts, 2);
-  assert.equal(res.answers.next_action.choice, "tap_node_2");
-  assert.equal(res.usage.totalInputTokens, 420);
-  assert.equal(res.usage.totalOutputTokens, 0);
-});
-
-test("decision_router builds valid candidates and maps high-confidence choices to valid Action DSL", () => {
+test("decision_router builds English recovery prompts, candidates, and maps popup dismissal vs replaced tap/input", () => {
   const screen = makeSampleScreen();
-  const candidates = decisionRouter.buildActionCandidates(screen);
+  const failedTap = { type: "tap", selector: { text: "Proceed" } };
+  const candidates = decisionRouter.buildRecoveryCandidates(screen, failedTap);
 
-  // Disabled node 4 must be excluded; nodes 2 and 3 included + 6 control choices = 8
+  // Disabled node 4 excluded; nodes 2 & 3 + 5 control choices = 7
   assert.equal(candidates.interactiveCount, 2);
   assert.ok(candidates.criteria.tap_node_2);
   assert.ok(candidates.criteria.tap_node_3);
   assert.equal(candidates.criteria.tap_node_4, undefined);
-  assert.equal(candidates.optionCount, 8);
+  assert.equal(candidates.optionCount, 7);
 
-  const tapRouted = decisionRouter.routeDecisionResult(
+  // Prompt & questions are in English
+  const stateText = decisionRouter.buildRecoveryStateText({
+    goal: "Checkout Flow",
+    failedStep: failedTap,
+    failureReason: "node_not_found",
+    healAttempt: 1,
+    maxHealAttempts: 3,
+    screenDump: screen
+  });
+  assert.ok(stateText.includes("Task: Recover a failed deterministic Android macro step"));
+  assert.ok(stateText.includes("[Failed Macro Step]"));
+  const questions = decisionRouter.buildRecoveryQuestions(candidates.criteria);
+  assert.ok(questions.recovery_action.instructions.includes("Select the single best recovery action"));
+  assert.equal(questions.replaces_failed_step.type, "noul");
+  assert.equal(questions.is_irreversible.type, "noul");
+
+  // Case 1: Popup dismissal -> replacesFailedStep = false
+  const dismissRouted = decisionRouter.routeRecoveryDecision(
     {
       answers: {
-        next_action: { type: "choice", choice: "tap_node_2", confidence: 0.92 },
-        is_goal_done: { type: "noul", noul: 0.05 },
-        is_irreversible: { type: "noul", noul: 0.02 },
-        needs_llm_fallback: { type: "noul", noul: 0.1 }
+        recovery_action: { type: "choice", choice: "tap_node_2", confidence: 0.92 },
+        replaces_failed_step: { type: "noul", noul: 0.1 },
+        is_irreversible: { type: "noul", noul: 0.02 }
       }
     },
-    candidates
+    candidates,
+    { failedStep: failedTap }
   );
-  assert.equal(tapRouted.useFallback, false);
-  assert.equal(tapRouted.agentOutput.action.type, "tap");
-  assert.equal(tapRouted.agentOutput.action.selector.nodeIndex, 2);
-  assert.equal(tapRouted.agentOutput.action.selector.id, "com.example.app:id/btn_next");
-  assert.equal(schemas.validateAgentResponse(tapRouted.agentOutput).valid, true);
+  assert.equal(dismissRouted.ok, true);
+  assert.equal(dismissRouted.replacesFailedStep, false);
+  assert.equal(dismissRouted.action.type, "tap");
+  assert.equal(dismissRouted.action.selector.id, "com.example.app:id/btn_close");
+  assert.equal(schemas.validateAction(dismissRouted.action).valid, true);
 
-  // scroll_down -> swipe direction "up", scroll_up -> swipe direction "down", back -> back
-  const scrollDown = decisionRouter.routeDecisionResult(
-    { answers: { next_action: { choice: "scroll_down", confidence: 0.88 } } },
-    candidates
-  );
-  assert.equal(scrollDown.agentOutput.action.type, "swipe");
-  assert.equal(scrollDown.agentOutput.action.direction, "up");
-  assert.equal(schemas.validateAgentResponse(scrollDown.agentOutput).valid, true);
-
-  const scrollUp = decisionRouter.routeDecisionResult(
-    { answers: { next_action: { choice: "scroll_up", confidence: 0.88 } } },
-    candidates
-  );
-  assert.equal(scrollUp.agentOutput.action.type, "swipe");
-  assert.equal(scrollUp.agentOutput.action.direction, "down");
-  assert.equal(schemas.validateAgentResponse(scrollUp.agentOutput).valid, true);
-
-  const backRes = decisionRouter.routeDecisionResult(
-    { answers: { next_action: { choice: "back", confidence: 0.9 } } },
-    candidates
-  );
-  assert.equal(backRes.agentOutput.action.type, "back");
-  assert.equal(schemas.validateAgentResponse(backRes.agentOutput).valid, true);
-});
-
-test("decision_router enforces irreversible safety override and escalates low-confidence / editable / generative cases", () => {
-  const candidates = decisionRouter.buildActionCandidates(makeSampleScreen());
-
-  // Safety override: even if choice is tap_node_2, is_irreversible >= 0.70 forces confirm_user
-  const irrev = decisionRouter.routeDecisionResult(
+  // Case 2: Renamed/moved button -> replacesFailedStep = true
+  const replaceRouted = decisionRouter.routeRecoveryDecision(
     {
       answers: {
-        next_action: { choice: "tap_node_2", confidence: 0.9 },
+        recovery_action: { type: "choice", choice: "tap_node_2", confidence: 0.89 },
+        replaces_failed_step: { type: "noul", noul: 0.88 },
+        is_irreversible: { type: "noul", noul: 0.05 }
+      }
+    },
+    candidates,
+    { failedStep: failedTap }
+  );
+  assert.equal(replaceRouted.ok, true);
+  assert.equal(replaceRouted.replacesFailedStep, true);
+
+  // Case 3: Failed input step -> editable node mapped to input_node_3 with recorded value
+  const failedInput = {
+    type: "input",
+    selector: { id: "com.example.app:id/old_amount" },
+    value: "50000",
+    inputMethod: "keyboard"
+  };
+  const inputCandidates = decisionRouter.buildRecoveryCandidates(screen, failedInput);
+  assert.ok(inputCandidates.criteria.input_node_3);
+  const inputRouted = decisionRouter.routeRecoveryDecision(
+    {
+      answers: {
+        recovery_action: { type: "choice", choice: "input_node_3", confidence: 0.94 },
+        replaces_failed_step: { type: "noul", noul: 0.9 },
+        is_irreversible: { type: "noul", noul: 0.01 }
+      }
+    },
+    inputCandidates,
+    { failedStep: failedInput }
+  );
+  assert.equal(inputRouted.ok, true);
+  assert.equal(inputRouted.replacesFailedStep, true);
+  assert.equal(inputRouted.action.type, "input");
+  assert.equal(inputRouted.action.value, "50000");
+  assert.equal(inputRouted.action.inputMethod, "keyboard");
+  assert.equal(schemas.validateAction(inputRouted.action).valid, true);
+});
+
+test("decision_router enforces irreversible safety override and rejects low-confidence or abort without generative fallback", () => {
+  const failedTap = { type: "tap", selector: { text: "Next" } };
+  const candidates = decisionRouter.buildRecoveryCandidates(makeSampleScreen(), failedTap);
+
+  // Safety override: is_irreversible >= 0.70 forces confirm_user
+  const irrev = decisionRouter.routeRecoveryDecision(
+    {
+      answers: {
+        recovery_action: { choice: "tap_node_2", confidence: 0.95 },
         is_irreversible: { noul: 0.85 }
       }
     },
     candidates,
-    { goal: "송금하기" }
+    { goal: "송금 매크로", failedStep: failedTap }
   );
-  assert.equal(irrev.useFallback, false);
-  assert.equal(irrev.agentOutput.action.type, "confirm_user");
-  assert.equal(schemas.validateAgentResponse(irrev.agentOutput).valid, true);
+  assert.equal(irrev.ok, true);
+  assert.equal(irrev.action.type, "confirm_user");
+  assert.equal(schemas.validateAction(irrev.action).valid, true);
 
-  // Low confidence -> fallback
-  const lowConf = decisionRouter.routeDecisionResult(
-    { answers: { next_action: { choice: "tap_node_2", confidence: 0.52 } } },
+  // Low confidence -> fails cleanly (no generative fallback)
+  const lowConf = decisionRouter.routeRecoveryDecision(
+    { answers: { recovery_action: { choice: "tap_node_2", confidence: 0.52 } } },
     candidates,
-    { confidenceThreshold: 0.75 }
+    { confidenceThreshold: 0.75, failedStep: failedTap }
   );
-  assert.equal(lowConf.useFallback, true);
+  assert.equal(lowConf.ok, false);
   assert.equal(lowConf.reason, "low_confidence");
 
-  // Editable node selected -> fallback so generative LLM supplies input text
-  const editable = decisionRouter.routeDecisionResult(
-    { answers: { next_action: { choice: "tap_node_3", confidence: 0.95 } } },
-    candidates
+  // Explicit abort -> fails cleanly
+  const aborted = decisionRouter.routeRecoveryDecision(
+    { answers: { recovery_action: { choice: "abort", confidence: 0.9 } } },
+    candidates,
+    { failedStep: failedTap }
   );
-  assert.equal(editable.useFallback, true);
-  assert.equal(editable.reason, "editable_node_selected");
-
-  // needs_llm_fallback >= 0.75 -> fallback
-  const genNeeded = decisionRouter.routeDecisionResult(
-    {
-      answers: {
-        next_action: { choice: "tap_node_2", confidence: 0.9 },
-        needs_llm_fallback: { noul: 0.82 }
-      }
-    },
-    candidates
-  );
-  assert.equal(genNeeded.useFallback, true);
-  assert.equal(genNeeded.reason, "needs_generative_action");
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.reason, "decision_aborted");
 });
 
-const { createAutoJsAdapter } = require("../src/adapters/autojs_adapter");
-
-test("agent_runner uses Decision 1 fast path and falls back to generative Gemini on low confidence or error", () => {
-  let stepScreen = 0;
+test("agent_runner.healStep uses Decision 1 exclusively and attaches screenshot only when UI tree is insufficient", () => {
   let clicked = false;
-
+  let capturedCount = 0;
   const mockAdapter = createAutoJsAdapter({
     sleep: function () {},
     getWindows: function () {
@@ -224,14 +187,13 @@ test("agent_runner uses Decision 1 fast path and falls back to generative Gemini
             {
               packageName: "com.example.app",
               className: "android.widget.Button",
-              id: "com.example.app:id/btn_next",
-              text: "다음",
+              id: "com.example.app:id/btn_close_popup",
+              text: "Close",
               bounds: [40, 200, 500, 300],
               clickable: true,
               enabled: true,
               click: function () {
                 clicked = true;
-                stepScreen = 1;
                 return true;
               }
             }
@@ -241,84 +203,49 @@ test("agent_runner uses Decision 1 fast path and falls back to generative Gemini
     }
   });
 
-  let decideCalls = 0;
-  let genCalls = 0;
-  const mockGeminiClient = {
-    decide: function () {
-      decideCalls += 1;
-      if (decideCalls === 1) {
-        // Step 1: high-confidence tap handled directly by Decision 1
-        return {
-          ok: true,
-          attempts: 1,
-          durationMs: 120,
-          answers: {
-            next_action: { type: "choice", choice: "tap_node_1", confidence: 0.94 },
-            is_goal_done: { type: "noul", noul: 0.02 },
-            is_irreversible: { type: "noul", noul: 0.01 },
-            needs_llm_fallback: { type: "noul", noul: 0.05 }
-          },
-          usage: { totalInputTokens: 350, totalOutputTokens: 0 }
-        };
-      }
-      // Step 2: low confidence -> triggers fallback to generateJson
+  let receivedImage = "unset";
+  const mockDecisionClient = {
+    decide: function (opts) {
+      receivedImage = opts.imageBase64;
       return {
         ok: true,
         attempts: 1,
-        durationMs: 110,
+        durationMs: 120,
         answers: {
-          next_action: { type: "choice", choice: "tap_node_1", confidence: 0.45 },
-          is_goal_done: { type: "noul", noul: 0.4 },
-          is_irreversible: { type: "noul", noul: 0.01 },
-          needs_llm_fallback: { type: "noul", noul: 0.2 }
+          recovery_action: { type: "choice", choice: "tap_node_1", confidence: 0.91 },
+          replaces_failed_step: { type: "noul", noul: 0.1 },
+          is_irreversible: { type: "noul", noul: 0.01 }
         },
-        usage: { totalInputTokens: 350, totalOutputTokens: 0 }
-      };
-    },
-    generateJson: function () {
-      genCalls += 1;
-      return {
-        ok: true,
-        attempts: 1,
-        durationMs: 900,
-        data: {
-          thought: "Fallback finish",
-          action: { type: "finish", resultMessage: "완료" }
-        }
+        usage: { totalInputTokens: 280, totalOutputTokens: 0 }
       };
     }
   };
 
-  const events = [];
-  const res = agentRunner.runAgentTask({
-    goal: "다음 버튼 누르고 완료해줘",
+  const healRes = agentRunner.healStep({
+    goal: "Sample Macro",
+    failedStep: { type: "tap", selector: { text: "Submit" } },
+    failureReason: "node_not_found",
     adapter: mockAdapter,
-    geminiClient: mockGeminiClient,
-    config: {
-      model: "gemini-2.5-flash",
-      useDecisionRouter: true,
-      decisionConfidenceThreshold: 0.75,
-      maxSteps: 5,
-      maxApiCalls: 10
+    geminiClient: mockDecisionClient,
+    visionCapture: {
+      captureScreenBase64: function () {
+        capturedCount += 1;
+        return { ok: true, base64: "IMG", mimeType: "image/jpeg" };
+      }
     },
-    settleOptions: { timeoutMs: 10, intervalMs: 1 },
-    onProgress: function (ev) {
-      events.push(ev);
-    }
+    config: { decisionModel: "gemini-decision-1", decisionConfidenceThreshold: 0.75 },
+    settleOptions: { timeoutMs: 10, intervalMs: 1 }
   });
 
-  assert.equal(res.ok, true);
-  assert.equal(res.status, "finished");
+  assert.equal(healRes.ok, true);
   assert.equal(clicked, true);
-  assert.equal(decideCalls, 2);
-  assert.equal(genCalls, 1);
-  assert.equal(stepScreen, 1);
-  assert.ok(events.some((e) => e.phase === "think_done" && e.route === "decision"));
-  assert.ok(events.some((e) => e.phase === "decision_fallback" && e.reason === "low_confidence"));
-  assert.ok(events.some((e) => e.phase === "think_done" && e.route === "fallback_llm"));
+  assert.equal(healRes.replacesFailedStep, false);
+  // Labeled UI tree is sufficient -> screenshot must NOT be captured
+  assert.equal(capturedCount, 0);
+  assert.equal(receivedImage, null);
 });
 
-test("settings store persists useDecisionRouter and clamps decisionConfidenceThreshold", () => {
+test("settings store persists decisionModel, decisionConfidenceThreshold, and maxHealAttempts", () => {
   const mem = {};
   const adapter = {
     createStorage: function (name) {
@@ -334,17 +261,18 @@ test("settings store persists useDecisionRouter and clamps decisionConfidenceThr
   };
 
   const store = settingsModule.createSettingsStore(adapter);
-  assert.equal(store.getConfig().useDecisionRouter, true);
   assert.equal(store.getConfig().decisionModel, "gemini-decision-1");
   assert.equal(store.getConfig().decisionConfidenceThreshold, 0.75);
+  assert.equal(store.getConfig().maxHealAttempts, 3);
 
   const updated = store.updateConfig({
-    useDecisionRouter: false,
-    decisionConfidenceThreshold: 0.82
+    decisionConfidenceThreshold: 0.82,
+    maxHealAttempts: 5
   });
-  assert.equal(updated.useDecisionRouter, false);
   assert.equal(updated.decisionConfidenceThreshold, 0.82);
+  assert.equal(updated.maxHealAttempts, 5);
 
-  const clamped = store.updateConfig({ decisionConfidenceThreshold: 5.0 });
+  const clamped = store.updateConfig({ decisionConfidenceThreshold: 5.0, maxHealAttempts: 99 });
   assert.equal(clamped.decisionConfidenceThreshold, 0.99);
+  assert.equal(clamped.maxHealAttempts, 10);
 });

@@ -4,11 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const demoSchema = require("../src/recorder/demo_schema");
-const demoRepoModule = require("../src/store/demo_repo");
 const demoRecorderModule = require("../src/recorder/demo_recorder");
 const macroCompiler = require("../src/core/macro_compiler");
 const macroRepoModule = require("../src/store/macro_repo");
-const prompts = require("../src/ai/prompts");
 const schemas = require("../src/ai/schemas");
 const agentRunner = require("../src/core/agent_runner");
 const floatingService = require("../src/ui/floating_service");
@@ -161,67 +159,6 @@ test("demo_schema validates valid demonstrations and rejects invalid schemaVersi
   assert.equal(demoSchema.validateDemonstration(emptySteps).valid, false);
 });
 
-test("demo_repo supports CRUD, rejects path traversal IDs, and ranks relevant demos by package and goal", function () {
-  const env = createMemoryFileAdapter();
-  const repo = demoRepoModule.createDemoRepo(env.adapter);
-
-  assert.throws(function () {
-    demoRepoModule.sanitizeDemoId("../secret");
-  }, /Invalid or unsafe demo ID/);
-
-  const demo1 = {
-    demoSchemaVersion: 1,
-    id: "demo_split_1",
-    title: "정산 금액 입력 시범",
-    userNote: "참여자 목록에서 금액을 나누어 입력",
-    targetPackage: "com.example.pay",
-    packages: ["com.example.pay"],
-    createdAt: "2026-11-29T01:00:00.000Z",
-    steps: [
-      {
-        seq: 1,
-        eventType: "tap",
-        packageName: "com.example.pay",
-        screenAnchors: ["정산하기", "참여자"]
-      }
-    ]
-  };
-
-  const demo2 = {
-    demoSchemaVersion: 1,
-    id: "demo_profile_2",
-    title: "프로필 이름 변경",
-    userNote: "내 정보 화면에서 닉네임 수정",
-    targetPackage: "com.example.pay",
-    packages: ["com.example.pay"],
-    createdAt: "2026-11-29T02:00:00.000Z",
-    steps: [
-      {
-        seq: 1,
-        eventType: "tap",
-        packageName: "com.example.pay",
-        screenAnchors: ["설정", "프로필"]
-      }
-    ]
-  };
-
-  repo.save(demo1);
-  repo.save(demo2);
-  env.filesMap["demos/corrupted.json"] = "{not-json";
-
-  assert.equal(repo.list().length, 2);
-  assert.equal(repo.get("demo_split_1").title, "정산 금액 입력 시범");
-  assert.equal(repo.findByPackage("com.example.pay").length, 2);
-  assert.equal(repo.findByPackage("com.other.app").length, 0);
-
-  const relevant = repo.findRelevant("com.example.pay", "참여자 정산 금액 3만원 입력해줘", 1);
-  assert.equal(relevant.length, 1);
-  assert.equal(relevant[0].id, "demo_split_1");
-
-  assert.equal(repo.remove("demo_profile_2"), true);
-  assert.equal(repo.exists("demo_profile_2"), false);
-});
-
 test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, filters self/system events, and records screen_transition fallback", function () {
   let activeTree = {
     packageName: "com.example.shop",
@@ -364,136 +301,7 @@ test("demo_recorder coalesces typing/scroll bursts, masks passwords and PII, fil
   assert.ok(recordedCounts.length >= 5);
 });
 
-test("prompts and agent_runner automatically match, inject, and hot-swap demonstrations per active app package", function () {
-  const env = createMemoryFileAdapter();
-  const demoRepo = demoRepoModule.createDemoRepo(env.adapter);
-
-  demoRepo.save({
-    demoSchemaVersion: 1,
-    id: "demo_app_a",
-    title: "앱A 검색 시범",
-    userNote: "검색창을 열고 키워드를 입력",
-    targetPackage: "com.example.appa",
-    packages: ["com.example.appa"],
-    createdAt: "2026-11-29T01:00:00.000Z",
-    steps: [
-      {
-        seq: 1,
-        eventType: "tap",
-        packageName: "com.example.appa",
-        screenAnchors: ["홈", "검색"],
-        targetSnapshot: { id: "btn_search", text: "검색" }
-      }
-    ]
-  });
-
-  demoRepo.save({
-    demoSchemaVersion: 1,
-    id: "demo_app_b",
-    title: "앱B 저장 시범",
-    userNote: "메모 저장 버튼 클릭",
-    targetPackage: "com.example.appb",
-    packages: ["com.example.appb"],
-    createdAt: "2026-11-29T02:00:00.000Z",
-    steps: [
-      {
-        seq: 1,
-        eventType: "tap",
-        packageName: "com.example.appb",
-        screenAnchors: ["메모 작성", "저장"],
-        targetSnapshot: { id: "btn_save", text: "저장" }
-      }
-    ]
-  });
-
-  let stepIdx = 0;
-  const screens = [
-    {
-      packageName: "com.example.appa",
-      children: [{ id: "btn_search", text: "검색", clickable: true, bounds: [0, 0, 100, 50] }]
-    },
-    // Transient permission dialog -> should keep demo_app_a active
-    {
-      packageName: "com.android.permissioncontroller",
-      children: [{ id: "btn_allow", text: "허용", clickable: true, bounds: [0, 0, 100, 50] }]
-    },
-    // Switched to App B -> should hot-swap to demo_app_b
-    {
-      packageName: "com.example.appb",
-      children: [{ id: "btn_save", text: "저장", clickable: true, bounds: [0, 0, 100, 50] }]
-    }
-  ];
-
-  const runAdapter = autojsAdapter.createAutoJsAdapter({
-    getWindows: function () {
-      const idx = stepIdx < screens.length ? stepIdx : screens.length - 1;
-      return [screens[idx]];
-    },
-    clickCoord: function () {
-      return true;
-    },
-    sleep: function () {}
-  });
-
-  const capturedPrompts = [];
-  const mockGemini = {
-    generateJson: function (req) {
-      capturedPrompts.push(req);
-      stepIdx += 1;
-      if (capturedPrompts.length === 1) {
-        return {
-          ok: true,
-          data: {
-            thought: "Tap search button following demo",
-            action: { type: "tap", selector: { id: "btn_search" } }
-          }
-        };
-      }
-      if (capturedPrompts.length === 2) {
-        return {
-          ok: true,
-          data: {
-            thought: "Allow transient permission",
-            action: { type: "tap", selector: { id: "btn_allow" } }
-          }
-        };
-      }
-      return {
-        ok: true,
-        data: {
-          thought: "Finished on App B",
-          action: { type: "finish", resultMessage: "완료" }
-        }
-      };
-    }
-  };
-
-  const res = agentRunner.runAgentTask({
-    goal: "앱A에서 검색하고 앱B에 저장해줘",
-    adapter: runAdapter,
-    geminiClient: mockGemini,
-    demoRepo: demoRepo,
-    config: { maxSteps: 5, maxApiCalls: 5, piiMaskingEnabled: false }
-  });
-
-  assert.equal(res.ok, true);
-  assert.equal(capturedPrompts.length, 3);
-  assert.match(capturedPrompts[0].userPrompt, /\[Reference Demonstration\]/);
-  assert.match(capturedPrompts[0].userPrompt, /앱A 검색 시범/);
-  // Transient permission dialog retained App A demo
-  assert.match(capturedPrompts[1].userPrompt, /앱A 검색 시범/);
-  // Switched to App B -> hot-swapped to App B demo
-  assert.match(capturedPrompts[2].userPrompt, /앱B 저장 시범/);
-
-  // Verify demo summary prompt builder
-  const summaryPrompt = prompts.buildDemoSummaryPrompt({
-    demonstration: demoRepo.get("demo_app_a")
-  });
-  assert.match(summaryPrompt.systemInstruction, /title, userNote/);
-  assert.match(summaryPrompt.userPrompt, /btn_search/);
-});
-
-test("floating_service records demo, prefills AI-inferred title/note in confirmation dialog, saves demo, and auto-compiles macro", function () {
+test("floating_service records actions, shows title dialog without AI call, and saves ONLY to macro_repo", function () {
   const screenTree = {
     packageName: "com.example.notes",
     children: [
@@ -513,30 +321,20 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   });
 
   let receivedDialogFields = null;
+  let aiCalls = 0;
   const controller = floatingService.createFloatingServiceController(env.adapter, {
     createGeminiClient: function () {
-      return {
-        generateJson: function () {
-          return {
-            ok: true,
-            data: {
-              title: "새 메모 작성 및 저장",
-              userNote: "메모 내용을 입력하고 저장 버튼을 누르는 시범"
-            }
-          };
-        }
-      };
+      aiCalls += 1;
+      return { decide: function () { throw new Error("Must not call AI on recording save"); } };
     },
     createConfirmDialog: function () {
       return {
         requestUserInput: function (req) {
           receivedDialogFields = req.fields;
-          // User accepts AI title and slightly edits AI note
           return {
             submitted: true,
             values: {
-              title: req.fields[0].default,
-              userNote: req.fields[1].default + " (날짜별 수정)"
+              title: "새 메모 작성 매크로"
             }
           };
         }
@@ -565,24 +363,20 @@ test("floating_service records demo, prefills AI-inferred title/note in confirma
   const stopRes = controller.stopDemoRecording();
   assert.equal(stopRes.ok, true);
   assert.equal(stopRes.stepCount, 2);
+  assert.equal(aiCalls, 0);
 
-  // AI-inferred defaults and multiline note field were passed to the form dialog
+  // Title-only dialog with default title proposed locally
   assert.ok(Array.isArray(receivedDialogFields));
-  assert.equal(receivedDialogFields[0].default, "새 메모 작성 및 저장");
-  assert.equal(receivedDialogFields[1].default, "메모 내용을 입력하고 저장 버튼을 누르는 시범");
-  assert.equal(receivedDialogFields[1].multiline, true);
+  assert.equal(receivedDialogFields.length, 1);
+  assert.equal(receivedDialogFields[0].name, "title");
+  assert.equal(receivedDialogFields[0].default, "notes 매크로");
 
-  // Saved in demo_repo with user's edited note
-  const savedDemos = controller.getDemoRepo().list();
-  assert.equal(savedDemos.length, 1);
-  assert.equal(savedDemos[0].title, "새 메모 작성 및 저장");
-  assert.equal(savedDemos[0].userNote, "메모 내용을 입력하고 저장 버튼을 누르는 시범 (날짜별 수정)");
-
-  // Auto-compiled into 0-token macro in macro_repo (launch_app + input + tap)
+  // No demoRepo exposed; saved exclusively to macro_repo
+  assert.equal(controller.getDemoRepo, undefined);
   const macroRepo = macroRepoModule.createMacroRepo(env.adapter);
   const savedMacros = macroRepo.list();
   assert.equal(savedMacros.length, 1);
-  assert.equal(savedMacros[0].name, "새 메모 작성 및 저장");
+  assert.equal(savedMacros[0].name, "새 메모 작성 매크로");
   assert.equal(savedMacros[0].steps.length, 3);
   assert.equal(savedMacros[0].steps[0].type, "launch_app");
 
@@ -737,243 +531,7 @@ test("floating_service preserves pre-saved direct recording even if user dismiss
   controller.stopDemoRecording();
 
   assert.equal(dialogCalls, 1);
-  assert.equal(controller.getDemoRepo().list().length, 1);
   assert.equal(macroRepoModule.createMacroRepo(env.adapter).list().length, 1);
-});
-
-test("autojs_adapter.ensureDir passes child placeholder to files.ensureDir and resolves consistent cwd paths", function () {
-  const prevFiles = global.files;
-  const prevEngines = global.engines;
-  const ensuredPaths = [];
-  const written = {};
-
-  global.engines = {
-    myEngine: function () {
-      return {
-        cwd: function () {
-          return "/sdcard/autojs-macro";
-        }
-      };
-    }
-  };
-  global.files = {
-    join: function (a, b) {
-      return a.replace(/\/+$/, "") + "/" + b.replace(/^\/+/, "");
-    },
-    ensureDir: function (p) {
-      ensuredPaths.push(p);
-      return true;
-    },
-    write: function (p, content) {
-      written[p] = content;
-    },
-    exists: function (p) {
-      return Boolean(written[p]) || p === "/sdcard/autojs-macro/demos";
-    },
-    read: function (p) {
-      return written[p] || "";
-    },
-    listDir: function (dir) {
-      const prefix = dir.replace(/\/+$/, "") + "/";
-      return Object.keys(written)
-        .filter(function (k) {
-          return k.indexOf(prefix) === 0;
-        })
-        .map(function (k) {
-          return k.slice(prefix.length);
-        });
-    }
-  };
-
-  try {
-    const adapter = autojsAdapter.createAutoJsAdapter();
-    const repo = demoRepoModule.createDemoRepo(adapter);
-    repo.save({
-      demoSchemaVersion: 1,
-      id: "demo_dir_test",
-      title: "폴더 생성 테스트",
-      userNote: "메모",
-      targetPackage: "com.example.dir",
-      packages: ["com.example.dir"],
-      createdAt: "2026-11-29T03:00:00.000Z",
-      steps: [{ seq: 1, eventType: "tap", packageName: "com.example.dir" }]
-    });
-
-    assert.ok(ensuredPaths.indexOf("/sdcard/autojs-macro/demos/.keep") !== -1);
-    assert.ok(written["/sdcard/autojs-macro/demos/demo_dir_test.json"]);
-    assert.equal(repo.list().length, 1);
-    assert.equal(repo.list()[0].id, "demo_dir_test");
-  } finally {
-    if (prevFiles === undefined) {
-      delete global.files;
-    } else {
-      global.files = prevFiles;
-    }
-    if (prevEngines === undefined) {
-      delete global.engines;
-    } else {
-      global.engines = prevEngines;
-    }
-  }
-});
-
-test("demo_repo falls back to storage mirror when file write throws", function () {
-  const adapter = autojsAdapter.createAutoJsAdapter({
-    ensureDir: function () {
-      return false;
-    },
-    writeFile: function () {
-      throw new Error("EACCES: read-only directory");
-    },
-    exists: function () {
-      return false;
-    },
-    listFiles: function () {
-      return [];
-    }
-  });
-
-  const repo = demoRepoModule.createDemoRepo(adapter);
-  const demo = {
-    demoSchemaVersion: 1,
-    id: "demo_fallback_1",
-    title: "스토리지 폴백 녹화",
-    userNote: "메모",
-    targetPackage: "com.example.fallback",
-    packages: ["com.example.fallback"],
-    createdAt: "2026-11-29T04:00:00.000Z",
-    steps: [{ seq: 1, eventType: "tap", packageName: "com.example.fallback" }]
-  };
-
-  const saved = repo.save(demo);
-  assert.equal(saved.ok, true);
-  assert.equal(saved.persistedToFile, false);
-  assert.equal(saved.persistedToStorage, true);
-  assert.equal(repo.exists("demo_fallback_1"), true);
-  assert.equal(repo.get("demo_fallback_1").title, "스토리지 폴백 녹화");
-  assert.equal(repo.list().length, 1);
-  assert.equal(repo.remove("demo_fallback_1"), true);
-  assert.equal(repo.list().length, 0);
-});
-
-test("stopDemoRecording persists demo and macro immediately even if AI summary fails or cancels", function () {
-  const screenTree = {
-    packageName: "com.example.instant",
-    children: [{ id: "btn_next", text: "다음", clickable: true, bounds: [0, 0, 120, 60] }]
-  };
-  let workerRan = false;
-  const env = createMemoryFileAdapter({
-    getWindows: function () {
-      return [screenTree];
-    },
-    getCurrentPackage: function () {
-      return "com.example.instant";
-    },
-    startThread: function (fn) {
-      // Simulate deferred worker that throws/cancels during AI summary
-      workerRan = true;
-      fn();
-      return { interrupt: function () {} };
-    }
-  });
-
-  const controller = floatingService.createFloatingServiceController(env.adapter, {
-    createGeminiClient: function () {
-      return {
-        generateJson: function () {
-          const cancelErr = new Error("cancelled during AI summary");
-          cancelErr.isCancelledError = true;
-          throw cancelErr;
-        }
-      };
-    },
-    createConfirmDialog: function () {
-      return {
-        requestUserInput: function () {
-          return { submitted: false, cancelled: true, values: {} };
-        }
-      };
-    }
-  });
-
-  controller.start();
-  controller.startDemoRecording();
-  env.emitAccessibility({
-    eventType: 1,
-    packageName: "com.example.instant",
-    timestamp: 4000,
-    source: { id: "btn_next", text: "다음", clickable: true, bounds: [0, 0, 120, 60] }
-  });
-  const stopRes = controller.stopDemoRecording();
-
-  assert.equal(stopRes.ok, true);
-  assert.equal(workerRan, true);
-  assert.equal(controller.getDemoRepo().list().length, 1);
-  assert.equal(macroRepoModule.createMacroRepo(env.adapter).list().length, 1);
-});
-
-test("floating_service saves compiled macro on stopped_before_pay", function () {
-  const prevFloaty = Object.getOwnPropertyDescriptor(globalThis, "floaty");
-  const prevAndroid = Object.getOwnPropertyDescriptor(globalThis, "android");
-  let stepCall = 0;
-
-  try {
-    const env = createMemoryFileAdapter({
-      getWindows: function () {
-        return [
-          {
-            packageName: "com.example.payapp",
-            children: [
-              { id: "btn_cart", text: "장바구니", clickable: true, bounds: [10, 10, 200, 70] },
-              { id: "btn_pay", text: "결제하기", clickable: true, bounds: [10, 100, 200, 160] }
-            ]
-          }
-        ];
-      },
-      getCurrentPackage: function () {
-        return "com.example.payapp";
-      },
-      clickCoord: function () {
-        return true;
-      }
-    });
-
-    const settingsStore = require("../src/config/settings").createSettingsStore(env.adapter);
-    settingsStore.setApiKey("test-api-key-123");
-    settingsStore.updateConfig({ stopBeforePay: true });
-
-    const controller = floatingService.createFloatingServiceController(env.adapter, {
-      createGeminiClient: function () {
-        return {
-          generateJson: function () {
-            stepCall += 1;
-            const action =
-              stepCall === 1
-                ? { type: "tap", selector: { nodeIndex: 1 } }
-                : { type: "tap", selector: { nodeIndex: 2 } };
-            return {
-              ok: true,
-              data: {
-                thought: "진행",
-                action: action
-              },
-              attempts: 1
-            };
-          }
-        };
-      }
-    });
-    controller.handleCommand("결제 직전까지 진행해줘");
-
-    const savedMacros = macroRepoModule.createMacroRepo(env.adapter).list();
-    assert.equal(stepCall, 2);
-    assert.equal(savedMacros.length, 1);
-    assert.equal(savedMacros[0].steps.length, 1);
-    assert.deepEqual(savedMacros[0].steps[0].selector, { id: "btn_cart" });
-  } finally {
-    if (prevFloaty) Object.defineProperty(globalThis, "floaty", prevFloaty);
-    if (prevAndroid) Object.defineProperty(globalThis, "android", prevAndroid);
-  }
 });
 
 test("autojs_adapter lowercase event fallback and demo_recorder boxed/numeric-string eventType + readEventProp fallthrough", function () {
@@ -1069,12 +627,8 @@ test("demoToCompilerTrace preserves expectedScreenAnchors and expectedNextScreen
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
     name: "앵커 매크로",
-    sourceDemoId: demo.id,
-    aiGuidance: "테스트 지침",
     now: 1700000099000
   });
-  assert.equal(compiled.sourceDemoId, "demo_anchors");
-  assert.equal(compiled.aiGuidance, "테스트 지침");
   assert.deepEqual(compiled.steps[1].expectedScreenAnchors, ["장바구니", "주문하기"]);
   assert.deepEqual(compiled.steps[1].expectedNextScreenAnchors, ["결제수단", "총 결제금액"]);
 });

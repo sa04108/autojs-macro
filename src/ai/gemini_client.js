@@ -1,24 +1,14 @@
 "use strict";
 
 /**
- * Gemini REST API Client (v1beta)
+ * Gemini Decision 1 REST API Client (v1beta/decisions)
+ * - Classification-only client (no generative token models).
  * - Authenticates exclusively via x-goog-api-key HTTP header (never URL query).
- * - Supports Structured JSON output (responseMimeType + responseSchema).
- * - Supports thinkingConfig on Gemini 2.5 models.
  * - Explicit timeout (45s), exponential backoff retry on 429/5xx/transient errors.
  * - Integrates OkHttp Call.cancel() with CancellationToken for immediate stop.
  */
 
 const GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-
-const FALLBACK_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3-flash-preview",
-  "gemini-2.5-pro"
-];
-
-const VALID_THINKING_LEVELS = ["low", "medium", "high", "xhigh"];
 const DEFAULT_DECISION_MODEL = "gemini-decision-1";
 
 function GeminiError(code, message, details) {
@@ -41,255 +31,6 @@ function normalizeModelId(model) {
   return String(model || "")
     .trim()
     .replace(/^models\//i, "");
-}
-
-function supportsThinkingConfig(model) {
-  return /gemini-2\.5-/i.test(normalizeModelId(model));
-}
-
-function supportsThinkingLevel(model) {
-  return /^gemini-[34](?:\.|-)/i.test(normalizeModelId(model));
-}
-
-function buildGenerateContentRequest(options) {
-  const opts = options || {};
-  const apiKey = String(opts.apiKey || "").trim();
-  if (!apiKey) {
-    throw GeminiError("MISSING_API_KEY", "Gemini API key is not configured", { retryable: false });
-  }
-
-  const model = normalizeModelId(opts.model || FALLBACK_MODELS[0]);
-  const baseUrl = String(opts.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, "");
-  const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
-
-  const userParts = [];
-  if (opts.userPrompt) {
-    userParts.push({ text: String(opts.userPrompt) });
-  }
-  if (opts.imageBase64) {
-    userParts.push({
-      inlineData: {
-        mimeType: opts.imageMimeType || "image/jpeg",
-        data: String(opts.imageBase64)
-      }
-    });
-  }
-
-  const generationConfig = {
-    responseMimeType: "application/json"
-  };
-
-  if (opts.responseSchema && typeof opts.responseSchema === "object") {
-    generationConfig.responseSchema = opts.responseSchema;
-  }
-  if (typeof opts.temperature === "number") {
-    generationConfig.temperature = opts.temperature;
-  }
-  const normalizedLevel = String(opts.thinkingLevel || "").trim().toLowerCase();
-  if (supportsThinkingLevel(model) && VALID_THINKING_LEVELS.indexOf(normalizedLevel) !== -1) {
-    generationConfig.thinkingConfig = {
-      thinkingLevel: normalizedLevel
-    };
-  } else if (supportsThinkingConfig(model) && typeof opts.thinkingBudget === "number" && opts.thinkingBudget >= 0) {
-    generationConfig.thinkingConfig = {
-      thinkingBudget: Math.floor(opts.thinkingBudget)
-    };
-  }
-
-  const body = {
-    contents: [
-      {
-        role: "user",
-        parts: userParts
-      }
-    ],
-    generationConfig: generationConfig
-  };
-
-  if (opts.systemInstruction) {
-    body.systemInstruction = {
-      parts: [{ text: String(opts.systemInstruction) }]
-    };
-  }
-
-  return {
-    url: url,
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey
-    },
-    body: body
-  };
-}
-
-function buildListModelsRequest(options) {
-  const opts = options || {};
-  const apiKey = String(opts.apiKey || "").trim();
-  if (!apiKey) {
-    throw GeminiError("MISSING_API_KEY", "Gemini API key is not configured", { retryable: false });
-  }
-
-  const baseUrl = String(opts.baseUrl || GEMINI_API_BASE_URL).replace(/\/+$/, "");
-  const queryParts = [];
-  const pageSize = typeof opts.pageSize === "number" && opts.pageSize > 0 ? Math.floor(opts.pageSize) : 100;
-  queryParts.push(`pageSize=${encodeURIComponent(String(pageSize))}`);
-  if (opts.pageToken) {
-    queryParts.push(`pageToken=${encodeURIComponent(String(opts.pageToken))}`);
-  }
-
-  return {
-    url: `${baseUrl}/models?${queryParts.join("&")}`,
-    method: "GET",
-    headers: {
-      "x-goog-api-key": apiKey
-    },
-    body: null
-  };
-}
-
-function modelSortScore(modelId) {
-  const id = String(modelId || "").toLowerCase();
-  const fallbackIdx = FALLBACK_MODELS.indexOf(id);
-  if (fallbackIdx !== -1) {
-    return 10000 - fallbackIdx * 10;
-  }
-  const verMatch = id.match(/^gemini-(\d+)(?:\.(\d+))?/);
-  if (!verMatch) {
-    return 0;
-  }
-  const major = parseInt(verMatch[1], 10) || 0;
-  const minor = parseInt(verMatch[2] || "0", 10) || 0;
-  return major * 1000 + minor * 10;
-}
-
-function isSupportedChatModel(entry) {
-  if (!entry || typeof entry !== "object") {
-    return false;
-  }
-  const id = normalizeModelId(entry.name);
-  if (!/^gemini-/i.test(id)) {
-    return false;
-  }
-  if (/embedding|imagen|veo|tts|aqa|robotics|audio-only/i.test(id)) {
-    return false;
-  }
-  const methods = entry.supportedGenerationMethods;
-  if (Array.isArray(methods) && methods.indexOf("generateContent") === -1) {
-    return false;
-  }
-  return true;
-}
-
-function parseListModelsResponse(rawResponse) {
-  let payload = rawResponse;
-  if (typeof payload === "string") {
-    try {
-      payload = JSON.parse(payload);
-    } catch (err) {
-      throw GeminiError("INVALID_HTTP_BODY", "Failed to parse Gemini models list response as JSON", {
-        retryable: false
-      });
-    }
-  }
-
-  if (!payload || typeof payload !== "object") {
-    throw GeminiError("EMPTY_RESPONSE", "Gemini models list payload is empty", { retryable: false });
-  }
-
-  const rawList = Array.isArray(payload.models) ? payload.models : [];
-  const seen = {};
-  const detailed = [];
-
-  for (let i = 0; i < rawList.length; i += 1) {
-    const entry = rawList[i];
-    if (!isSupportedChatModel(entry)) {
-      continue;
-    }
-    const id = normalizeModelId(entry.name);
-    if (!id || seen[id]) {
-      continue;
-    }
-    seen[id] = true;
-    detailed.push({
-      id: id,
-      displayName: String(entry.displayName || id),
-      description: String(entry.description || "")
-    });
-  }
-
-  detailed.sort(function (a, b) {
-    const diff = modelSortScore(b.id) - modelSortScore(a.id);
-    if (diff !== 0) {
-      return diff;
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-
-  const ids = [];
-  for (let j = 0; j < detailed.length; j += 1) {
-    ids.push(detailed[j].id);
-  }
-
-  return {
-    models: ids,
-    detailedModels: detailed,
-    nextPageToken: payload.nextPageToken ? String(payload.nextPageToken) : null
-  };
-}
-
-function stripMarkdownFences(text) {
-  const trimmed = String(text || "").trim();
-  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenceMatch) {
-    return fenceMatch[1].trim();
-  }
-  return trimmed;
-}
-
-function extractJsonFromGeminiResponse(rawResponse) {
-  let payload = rawResponse;
-  if (typeof payload === "string") {
-    try {
-      payload = JSON.parse(payload);
-    } catch (err) {
-      throw GeminiError("INVALID_HTTP_BODY", "Failed to parse Gemini HTTP response body as JSON", {
-        retryable: false
-      });
-    }
-  }
-
-  if (!payload || typeof payload !== "object") {
-    throw GeminiError("EMPTY_RESPONSE", "Gemini response payload is empty", { retryable: false });
-  }
-
-  const candidates = payload.candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) {
-    throw GeminiError("NO_CANDIDATES", "Gemini returned no candidates", { retryable: false });
-  }
-
-  const content = candidates[0] && candidates[0].content;
-  const parts = content && Array.isArray(content.parts) ? content.parts : [];
-  const textChunks = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    if (parts[i] && typeof parts[i].text === "string") {
-      textChunks.push(parts[i].text);
-    }
-  }
-
-  const combined = stripMarkdownFences(textChunks.join("\n"));
-  if (!combined) {
-    throw GeminiError("EMPTY_TEXT_PART", "Gemini candidate contained no text", { retryable: false });
-  }
-
-  try {
-    return JSON.parse(combined);
-  } catch (parseErr) {
-    throw GeminiError("INVALID_JSON_RESPONSE", "Gemini output text is not valid JSON", {
-      retryable: false,
-      rawTextPreview: combined.slice(0, 200)
-    });
-  }
 }
 
 function createOkHttpTransport() {
@@ -537,9 +278,7 @@ function parseDecisionResponse(rawBody) {
 function createGeminiClient(options) {
   const opts = options || {};
   const adapter = opts.adapter || null;
-  const defaultModel = opts.model || FALLBACK_MODELS[0];
-  const defaultThinkingBudget = opts.thinkingBudget;
-  const defaultThinkingLevel = opts.thinkingLevel || "";
+  const defaultModel = normalizeModelId(opts.model || DEFAULT_DECISION_MODEL) || DEFAULT_DECISION_MODEL;
   const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 45000;
   const maxRetries = typeof opts.maxRetries === "number" && opts.maxRetries >= 0 ? Math.floor(opts.maxRetries) : 3;
   const baseDelayMs = typeof opts.baseDelayMs === "number" && opts.baseDelayMs >= 0 ? opts.baseDelayMs : 1000;
@@ -651,7 +390,7 @@ function createGeminiClient(options) {
           });
           throw GeminiError(
             `HTTP_${status}`,
-            `Gemini API request rejected with status ${status}`,
+            `Gemini Decisions API request rejected with status ${status}`,
             { status: status, retryable: false }
           );
         }
@@ -659,7 +398,7 @@ function createGeminiClient(options) {
         if (isRetryableStatus(status)) {
           lastError = GeminiError(
             `HTTP_${status}`,
-            `Gemini API transient error with status ${status}`,
+            `Gemini Decisions API transient error with status ${status}`,
             { status: status, retryable: true }
           );
           if (attempt < retries) {
@@ -702,7 +441,7 @@ function createGeminiClient(options) {
         });
         throw GeminiError(
           `HTTP_${status}`,
-          `Gemini API unexpected status ${status}`,
+          `Gemini Decisions API unexpected status ${status}`,
           { status: status, retryable: false }
         );
       } catch (err) {
@@ -755,41 +494,7 @@ function createGeminiClient(options) {
       }
     }
 
-    throw lastError || GeminiError("RETRY_EXHAUSTED", "Gemini API retries exhausted");
-  }
-
-  function generateJson(callOpts) {
-    const cOpts = callOpts || {};
-    const token = cOpts.token || cOpts.cancellationToken || null;
-    if (token && typeof token.throwIfCancelled === "function") {
-      token.throwIfCancelled();
-    }
-
-    const req = buildGenerateContentRequest({
-      apiKey: resolveApiKey(cOpts),
-      model: cOpts.model || defaultModel,
-      baseUrl: baseUrl,
-      systemInstruction: cOpts.systemInstruction,
-      userPrompt: cOpts.userPrompt,
-      imageBase64: cOpts.imageBase64,
-      imageMimeType: cOpts.imageMimeType,
-      responseSchema: cOpts.responseSchema,
-      temperature: cOpts.temperature,
-      thinkingLevel:
-        cOpts.thinkingLevel !== undefined ? cOpts.thinkingLevel : defaultThinkingLevel,
-      thinkingBudget:
-        cOpts.thinkingBudget !== undefined ? cOpts.thinkingBudget : defaultThinkingBudget
-    });
-
-    const httpRes = executeWithRetry(req, cOpts);
-    const parsed = extractJsonFromGeminiResponse(httpRes.body);
-    return {
-      ok: true,
-      data: parsed,
-      status: httpRes.status,
-      attempts: httpRes.attempts,
-      durationMs: httpRes.durationMs
-    };
+    throw lastError || GeminiError("RETRY_EXHAUSTED", "Gemini Decisions API retries exhausted");
   }
 
   function decide(callOpts) {
@@ -801,7 +506,7 @@ function createGeminiClient(options) {
 
     const req = buildDecisionRequest({
       apiKey: resolveApiKey(cOpts),
-      model: cOpts.model || DEFAULT_DECISION_MODEL,
+      model: cOpts.model || defaultModel,
       baseUrl: baseUrl,
       input: cOpts.input,
       imageBase64: cOpts.imageBase64,
@@ -822,117 +527,17 @@ function createGeminiClient(options) {
     };
   }
 
-  function listModels(callOpts) {
-    const cOpts = callOpts || {};
-    const token = cOpts.token || cOpts.cancellationToken || null;
-    const maxPages =
-      typeof cOpts.maxPages === "number" && cOpts.maxPages > 0 ? Math.floor(cOpts.maxPages) : 3;
-    const fallbackOnError = cOpts.fallbackOnError !== false;
-
-    try {
-      if (token && typeof token.throwIfCancelled === "function") {
-        token.throwIfCancelled();
-      }
-
-      const apiKey = resolveApiKey(cOpts);
-      const seen = {};
-      const allDetailed = [];
-      let pageToken = null;
-
-      for (let page = 0; page < maxPages; page += 1) {
-        const req = buildListModelsRequest({
-          apiKey: apiKey,
-          baseUrl: baseUrl,
-          pageSize: cOpts.pageSize || 100,
-          pageToken: pageToken
-        });
-        const httpRes = executeWithRetry(req, {
-          timeoutMs: cOpts.timeoutMs || Math.min(timeoutMs, 15000),
-          maxRetries: cOpts.maxRetries !== undefined ? cOpts.maxRetries : 1,
-          token: token
-        });
-        const parsed = parseListModelsResponse(httpRes.body);
-        for (let i = 0; i < parsed.detailedModels.length; i += 1) {
-          const item = parsed.detailedModels[i];
-          if (!seen[item.id]) {
-            seen[item.id] = true;
-            allDetailed.push(item);
-          }
-        }
-        if (!parsed.nextPageToken) {
-          break;
-        }
-        pageToken = parsed.nextPageToken;
-      }
-
-      allDetailed.sort(function (a, b) {
-        const diff = modelSortScore(b.id) - modelSortScore(a.id);
-        if (diff !== 0) {
-          return diff;
-        }
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-      });
-
-      const modelIds = [];
-      for (let j = 0; j < allDetailed.length; j += 1) {
-        modelIds.push(allDetailed[j].id);
-      }
-
-      if (modelIds.length === 0) {
-        return {
-          ok: false,
-          source: "fallback",
-          models: FALLBACK_MODELS.slice(),
-          detailedModels: [],
-          reason: "empty_model_list"
-        };
-      }
-
-      return {
-        ok: true,
-        source: "api",
-        models: modelIds,
-        detailedModels: allDetailed
-      };
-    } catch (err) {
-      if (err && err.isCancelledError) {
-        throw err;
-      }
-      if (!fallbackOnError) {
-        throw err;
-      }
-      return {
-        ok: false,
-        source: "fallback",
-        models: FALLBACK_MODELS.slice(),
-        detailedModels: [],
-        reason: (err && err.code) || "LIST_MODELS_FAILED",
-        error: (err && err.message) || String(err)
-      };
-    }
-  }
-
   return {
-    generateJson: generateJson,
-    decide: decide,
-    listModels: listModels
+    decide: decide
   };
 }
 
 module.exports = {
   GEMINI_API_BASE_URL: GEMINI_API_BASE_URL,
-  FALLBACK_MODELS: FALLBACK_MODELS,
-  VALID_THINKING_LEVELS: VALID_THINKING_LEVELS,
   DEFAULT_DECISION_MODEL: DEFAULT_DECISION_MODEL,
   GeminiError: GeminiError,
   normalizeModelId: normalizeModelId,
-  supportsThinkingConfig: supportsThinkingConfig,
-  supportsThinkingLevel: supportsThinkingLevel,
-  buildGenerateContentRequest: buildGenerateContentRequest,
   buildDecisionRequest: buildDecisionRequest,
   parseDecisionResponse: parseDecisionResponse,
-  buildListModelsRequest: buildListModelsRequest,
-  parseListModelsResponse: parseListModelsResponse,
-  extractJsonFromGeminiResponse: extractJsonFromGeminiResponse,
   createGeminiClient: createGeminiClient
 };

@@ -12,13 +12,10 @@
 
 const autojsAdapterModule = require("./src/adapters/autojs_adapter");
 const settingsModule = require("./src/config/settings");
-const geminiClientModule = require("./src/ai/gemini_client");
 const floatingServiceModule = require("./src/ui/floating_service");
 const otaUpdaterModule = require("./src/updater/ota_updater");
 
 const BROADCAST_EVENTS = floatingServiceModule.BROADCAST_EVENTS;
-const DEFAULT_MODEL_OPTIONS = settingsModule.DEFAULT_MODEL_OPTIONS;
-const THINKING_LEVEL_OPTIONS = settingsModule.DEFAULT_THINKING_LEVELS;
 const UPDATE_CHANNEL_OPTIONS = settingsModule.DEFAULT_UPDATE_CHANNELS;
 const SERVICE_START_FALLBACK_BG_COLOR = "#2196F3";
 const SERVICE_STOP_BG_COLOR = "#6B7280";
@@ -196,13 +193,13 @@ function renderMainUi() {
     `<scroll bg="${theme.pageBg}">` +
       '  <vertical padding="16">' +
       `    <text text="autojs-macro" textSize="22sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
-      `    <text text="AI Android UI 매크로 에이전트 · 권한 · 모델 설정" textSize="12sp" textColor="${theme.subtle}" marginBottom="12"/>` +
+      `    <text text="Android UI 매크로 · 권한 · Decision-1 복구 설정" textSize="12sp" textColor="${theme.subtle}" marginBottom="12"/>` +
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
       '        <button id="btnToggleService" w="*" text="매크로 실행" style="Widget.AppCompat.Button.Colored" marginBottom="6"/>' +
       `        <text id="tvServiceStatus" text="상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="4"/>` +
-      `        <text text="실행 후 대상 앱에서 화면 가장자리의 [● AI] 탭을 눌러 사용하세요." textSize="11sp" textColor="${theme.subtle}"/>` +
+      `        <text text="실행 후 대상 앱에서 화면 가장자리의 [● 매크로] 탭을 눌러 사용하세요." textSize="11sp" textColor="${theme.subtle}"/>` +
       "      </vertical>" +
       "    </card>" +
       "" +
@@ -228,9 +225,9 @@ function renderMainUi() {
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      `        <text text="2. Gemini API 키 (로컬 보안 저장소)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
+      `        <text text="2. Gemini API 키 (화면 변경 시 Decision-1 복구용)" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="4"/>` +
       `        <text id="tvApiKeyStatus" text="저장 상태: 확인 중..." textSize="12sp" textColor="${theme.muted}" marginBottom="6"/>` +
-      `        <input id="etApiKey" w="*" hint="Gemini API 키 입력" textColor="${theme.body}" textColorHint="${theme.subtle}" inputType="textPassword" singleLine="true"/>` +
+      `        <input id="etApiKey" w="*" hint="Gemini API 키 입력 (선택: 미설정 시 순수 녹화 재생)" textColor="${theme.body}" textColorHint="${theme.subtle}" inputType="textPassword" singleLine="true"/>` +
       '        <horizontal marginTop="6">' +
       '          <button id="btnSaveApiKey" text="API 키 저장" w="0" layout_weight="1" marginRight="6" style="Widget.AppCompat.Button.Colored"/>' +
       '          <button id="btnClearApiKey" text="키 삭제" w="0" layout_weight="1"/>' +
@@ -240,20 +237,10 @@ function renderMainUi() {
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      `        <text text="3. AI 모델 및 안전 설정" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
-      '        <horizontal gravity="center_vertical" marginBottom="4">' +
-      `          <text text="기본 탐색 모델" w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
-      '          <button id="btnFetchModels" text="최신 모델 불러오기" textSize="11sp"/>' +
-      "        </horizontal>" +
-      `        <text id="tvModelSource" text="모델 목록: 기본 프리셋 (Flash 추천)" textSize="11sp" textColor="${theme.muted}" marginBottom="4"/>` +
-      '        <spinner id="spModel" w="*" entries="gemini-2.5-flash|gemini-2.5-flash-lite|gemini-3-flash-preview|gemini-2.5-pro" marginBottom="8"/>' +
-      `        <text text="thinkingLevel (Gemini 3/4 전용)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
-      '        <spinner id="spThinkingLevel" w="*" entries="기본값(자동)|low|medium|high|xhigh" marginBottom="8"/>' +
-      `        <text text="thinkingBudget (Gemini 2.5 전용, 0=최소 지연)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
-      `        <input id="etThinkingBudget" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
-      `        <text text="최대 실행 단계 수 (기본 25, 1~200)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
-      `        <input id="etMaxSteps" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
-      `        <Switch id="swUseDecisionRouter" w="*" text="하이브리드 모드 (Gemini Decision 1 우선 판단)" textColor="${theme.body}" marginBottom="6"/>` +
+      `        <text text="3. Decision-1 복구 및 안전 설정" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
+      `        <text text="예외 복구 모델: gemini-decision-1 (분류 전용 · 화면 변경 시에만 개입)" textSize="12sp" textColor="${theme.muted}" marginBottom="8"/>` +
+      `        <text text="최대 복구 시도 횟수 (기본 3, 1~10)" textSize="13sp" textColor="${theme.body}" marginBottom="4"/>` +
+      `        <input id="etMaxHealAttempts" w="*" textColor="${theme.body}" inputType="number" singleLine="true" marginBottom="8"/>` +
       `        <Switch id="swPiiMasking" w="*" text="PII 마스킹 활성화 (계좌·카드·전화·주민번호)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swStopBeforePay" w="*" text="Stop-before-pay 안전 모드 (결제/송금 직전 정지)" textColor="${theme.body}" marginBottom="6"/>` +
       `        <Switch id="swSkipPermissions" w="*" text="Skip permissions (안전 모드 OFF 시 승인 없이 자동 진행)" textColor="${theme.body}" marginBottom="8"/>` +
@@ -411,9 +398,6 @@ function renderMainUi() {
     setTextColorSafe(ui.tvApiKeyStatus, saved ? theme.ok : theme.warnStatus);
   }
 
-  let currentModelOptions = DEFAULT_MODEL_OPTIONS.slice();
-  let isHydratingUi = false;
-
   function setSpinnerSelectionSafely(spinner, index) {
     if (!spinner || typeof spinner.setSelection !== "function") {
       return;
@@ -444,77 +428,20 @@ function renderMainUi() {
     }
   }
 
-  function renderModelSpinner(models, selectedModel, sourceLabel) {
-    const list = Array.isArray(models) && models.length > 0 ? models.slice() : DEFAULT_MODEL_OPTIONS.slice();
-    if (selectedModel && list.indexOf(selectedModel) === -1) {
-      list.unshift(selectedModel);
-    }
-    currentModelOptions = list;
-
-    isHydratingUi = true;
-    try {
-      if (typeof android !== "undefined" && android.widget && android.widget.ArrayAdapter) {
-        const modelAdapter = new android.widget.ArrayAdapter(
-          activity,
-          android.R.layout.simple_spinner_item,
-          currentModelOptions
-        );
-        modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        ui.spModel.setAdapter(modelAdapter);
-      }
-
-      const idx = currentModelOptions.indexOf(selectedModel);
-      setSpinnerSelectionSafely(ui.spModel, idx >= 0 ? idx : 0);
-      if (sourceLabel) {
-        ui.tvModelSource.setText(sourceLabel);
-      }
-    } finally {
-      isHydratingUi = false;
-    }
-  }
-
   function loadConfigToUi() {
-    isHydratingUi = true;
-    try {
-      const cfg = settingsStore.getConfig();
-      const models =
-        Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0
-          ? cfg.availableModels
-          : DEFAULT_MODEL_OPTIONS;
-      const isPresetOnly =
-        models.length === DEFAULT_MODEL_OPTIONS.length &&
-        models.every(function (m, i) {
-          return m === DEFAULT_MODEL_OPTIONS[i];
-        });
-      renderModelSpinner(
-        models,
-        cfg.model,
-        isPresetOnly
-          ? "모델 목록: 기본 프리셋 (2.5-flash / 2.5-flash-lite / 3-flash / 2.5-pro)"
-          : `모델 목록: 저장된 최신 목록 (${models.length}개)`
-      );
-
-      const levelIdx = THINKING_LEVEL_OPTIONS.indexOf(String(cfg.thinkingLevel || ""));
-      setSpinnerSelectionSafely(ui.spThinkingLevel, levelIdx >= 0 ? levelIdx : 0);
-      ui.etThinkingBudget.setText(String(cfg.thinkingBudget));
-      if (ui.etMaxSteps) {
-        ui.etMaxSteps.setText(String(cfg.maxSteps));
-      }
-      if (ui.swUseDecisionRouter) {
-        ui.swUseDecisionRouter.setChecked(cfg.useDecisionRouter !== false);
-      }
-      ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
-      ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
-      if (ui.swSkipPermissions) {
-        ui.swSkipPermissions.setChecked(Boolean(cfg.skipPermissions));
-      }
-      syncSkipPermissionsUiState();
-
-      const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
-      setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
-    } finally {
-      isHydratingUi = false;
+    const cfg = settingsStore.getConfig();
+    if (ui.etMaxHealAttempts) {
+      ui.etMaxHealAttempts.setText(String(cfg.maxHealAttempts));
     }
+    ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
+    ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
+    if (ui.swSkipPermissions) {
+      ui.swSkipPermissions.setChecked(Boolean(cfg.skipPermissions));
+    }
+    syncSkipPermissionsUiState();
+
+    const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
+    setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
   }
 
   function syncSkipPermissionsUiState() {
@@ -545,33 +472,21 @@ function renderMainUi() {
   }
 
   function persistCurrentConfigFromUi() {
-    const selectedIdx = Number(ui.spModel.getSelectedItemPosition()) || 0;
-    const selectedModel = currentModelOptions[selectedIdx] || DEFAULT_MODEL_OPTIONS[0];
-    const levelIdx = Number(ui.spThinkingLevel.getSelectedItemPosition()) || 0;
-    const selectedThinkingLevel = THINKING_LEVEL_OPTIONS[levelIdx] || "";
-    const parsedBudget = parseInt(String(ui.etThinkingBudget.text() || "0"), 10);
-    const budget = isNaN(parsedBudget) || parsedBudget < 0 ? 0 : parsedBudget;
-    const rawMaxStepsText = ui.etMaxSteps ? String(ui.etMaxSteps.text() || "").trim() : "";
-    const parsedMaxSteps = parseInt(rawMaxStepsText, 10);
-    const maxSteps = rawMaxStepsText
-      ? settingsModule.clampMaxSteps(parsedMaxSteps)
-      : settingsModule.DEFAULT_CONFIG.maxSteps;
-    if (ui.etMaxSteps) {
-      ui.etMaxSteps.setText(String(maxSteps));
+    const rawHealText = ui.etMaxHealAttempts ? String(ui.etMaxHealAttempts.text() || "").trim() : "";
+    const parsedHeal = parseInt(rawHealText, 10);
+    const maxHealAttempts = rawHealText
+      ? settingsModule.clampMaxHealAttempts(parsedHeal)
+      : settingsModule.DEFAULT_CONFIG.maxHealAttempts;
+    if (ui.etMaxHealAttempts) {
+      ui.etMaxHealAttempts.setText(String(maxHealAttempts));
     }
 
     const channelIdx = Number(ui.spUpdateChannel.getSelectedItemPosition()) || 0;
     const selectedChannel = UPDATE_CHANNEL_OPTIONS[channelIdx] || UPDATE_CHANNEL_OPTIONS[0];
 
     const updated = settingsStore.updateConfig({
-      model: selectedModel,
-      availableModels: currentModelOptions.slice(),
-      thinkingLevel: selectedThinkingLevel,
-      thinkingBudget: budget,
-      maxSteps: maxSteps,
-      maxApiCalls: maxSteps,
+      maxHealAttempts: maxHealAttempts,
       updateChannel: selectedChannel,
-      useDecisionRouter: ui.swUseDecisionRouter ? Boolean(ui.swUseDecisionRouter.isChecked()) : true,
       piiMaskingEnabled: Boolean(ui.swPiiMasking.isChecked()),
       stopBeforePay: Boolean(ui.swStopBeforePay.isChecked()),
       skipPermissions: ui.swSkipPermissions ? Boolean(ui.swSkipPermissions.isChecked()) : false
@@ -580,120 +495,6 @@ function renderMainUi() {
     adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
     return updated;
   }
-
-  try {
-    if (
-      ui.spModel &&
-      typeof ui.spModel.setOnItemSelectedListener === "function" &&
-      typeof android !== "undefined" &&
-      android.widget &&
-      android.widget.AdapterView
-    ) {
-      ui.spModel.setOnItemSelectedListener(
-        new android.widget.AdapterView.OnItemSelectedListener({
-          onItemSelected: function (parent, view, position) {
-            if (isHydratingUi) {
-              return;
-            }
-            const chosen = currentModelOptions[Number(position) || 0];
-            if (chosen) {
-              settingsStore.updateConfig({
-                model: chosen,
-                availableModels: currentModelOptions.slice()
-              });
-              adapter.broadcastEmit(BROADCAST_EVENTS.RELOAD_CONFIG, { updatedAt: adapter.now() });
-            }
-          },
-          onNothingSelected: function () {}
-        })
-      );
-    }
-  } catch (err) {
-    // Ignore spinner listener attachment error outside full Android widget runtime
-  }
-
-  let isFetchingModels = false;
-
-  ui.btnFetchModels.on("click", function () {
-    if (isFetchingModels) {
-      return;
-    }
-    const currentSelected =
-      currentModelOptions[Number(ui.spModel.getSelectedItemPosition()) || 0] ||
-      settingsStore.getConfig().model ||
-      DEFAULT_MODEL_OPTIONS[0];
-
-    if (!settingsStore.hasApiKey()) {
-      const savedCfg = settingsStore.getConfig();
-      const preserved =
-        Array.isArray(savedCfg.availableModels) && savedCfg.availableModels.length > 0
-          ? savedCfg.availableModels
-          : DEFAULT_MODEL_OPTIONS;
-      renderModelSpinner(
-        preserved,
-        currentSelected,
-        "모델 목록: 저장된 목록 유지 (API 키 저장 후 최신 목록 조회 가능)"
-      );
-      adapter.toast("API 키를 먼저 저장하면 최신 모델 목록을 불러올 수 있습니다.");
-      return;
-    }
-
-    isFetchingModels = true;
-    ui.tvModelSource.setText("모델 목록: Gemini API에서 최신 목록 조회 중...");
-
-    adapter.startThread(function () {
-      try {
-        const client = geminiClientModule.createGeminiClient({
-          adapter: adapter,
-          getApiKey: function () {
-            return settingsStore.getApiKey();
-          },
-          timeoutMs: 15000
-        });
-        const res = client.listModels({ fallbackOnError: true });
-        const fetched = Array.isArray(res.models) && res.models.length > 0 ? res.models : [];
-
-        if (res.ok && res.source === "api" && fetched.length > 0) {
-          settingsStore.updateConfig({
-            availableModels: fetched,
-            model: currentSelected
-          });
-          adapter.runOnUi(function () {
-            renderModelSpinner(
-              fetched,
-              currentSelected,
-              `모델 목록: API 최신 목록 (${fetched.length}개)`
-            );
-            adapter.toast(`최신 Gemini 모델 ${fetched.length}개를 불러왔습니다.`);
-          });
-        } else {
-          const fallbackList =
-            currentModelOptions.length > 0 ? currentModelOptions.slice() : DEFAULT_MODEL_OPTIONS.slice();
-          adapter.runOnUi(function () {
-            renderModelSpinner(
-              fallbackList,
-              currentSelected,
-              "모델 목록: 조회 실패 — 기존 목록 유지"
-            );
-            adapter.toast("최신 모델 조회 실패 — 기존 모델 설정을 유지합니다.");
-          });
-        }
-      } catch (err) {
-        const fallbackList =
-          currentModelOptions.length > 0 ? currentModelOptions.slice() : DEFAULT_MODEL_OPTIONS.slice();
-        adapter.runOnUi(function () {
-          renderModelSpinner(
-            fallbackList,
-            currentSelected,
-            "모델 목록: 조회 오류 — 기존 목록 유지"
-          );
-          adapter.toast("모델 조회 중 오류 발생 — 기존 모델 설정을 유지합니다.");
-        });
-      } finally {
-        isFetchingModels = false;
-      }
-    });
-  });
 
   ui.btnRefreshPerm.on("click", function () {
     refreshPermissionStatus();
@@ -737,7 +538,7 @@ function renderMainUi() {
 
   ui.btnSaveConfig.on("click", function () {
     const saved = persistCurrentConfigFromUi();
-    adapter.toast(`설정을 저장했습니다. (${saved.model} · 최대 ${saved.maxSteps}단계)`);
+    adapter.toast(`설정을 저장했습니다. (${saved.decisionModel} · 최대 복구 ${saved.maxHealAttempts}회)`);
   });
 
   ui.btnToggleService.on("click", function () {

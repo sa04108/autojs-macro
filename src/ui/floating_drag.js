@@ -433,14 +433,10 @@ function formatRunningLogEntry(evt, tsMs) {
     if (evt.phase === "retry") {
       return `${timeTag} ${prefix} 대상 재시도 (${evt.attempt || 1}회): ${actionShort}`;
     }
-    if (evt.phase === "ai_step") {
-      const instr = evt.action && evt.action.instruction ? String(evt.action.instruction).slice(0, 50) : "";
-      return `${timeTag} ${prefix} AI 간섭 구간 시작${instr ? `: ${instr}` : ""}`;
-    }
     if (evt.phase === "ai_heal") {
       const attemptLabel =
         evt.attempt && evt.maxAttempts ? ` (${evt.attempt}/${evt.maxAttempts})` : "";
-      return `${timeTag} ${prefix} AI 예외 복구 요청${attemptLabel}: ${actionShort}`;
+      return `${timeTag} ${prefix} Decision-1 복구 요청${attemptLabel}: ${actionShort}`;
     }
     if (evt.phase === "step_done") {
       return evt.ok
@@ -580,22 +576,12 @@ function formatProgressTicker(evt) {
         dotState: "warning"
       };
     }
-    if (evt.phase === "ai_step") {
-      return {
-        title: `${prefix} · AI 간섭 실행 중`,
-        subtitle:
-          evt.action && evt.action.instruction
-            ? String(evt.action.instruction).slice(0, 60)
-            : "녹화 흐름 중 AI가 화면을 판단하고 있습니다",
-        dotState: "running"
-      };
-    }
     if (evt.phase === "ai_heal") {
       const attemptInfo =
         evt.attempt && evt.maxAttempts ? ` (${evt.attempt}/${evt.maxAttempts})` : "";
       return {
-        title: `${prefix} · AI 예외 복구 중${attemptInfo}`,
-        subtitle: "화면 변화가 감지되어 AI가 복구를 시도합니다",
+        title: `${prefix} · Decision-1 복구 중${attemptInfo}`,
+        subtitle: "화면 변화가 감지되어 Decision-1이 복구를 시도합니다",
         dotState: "warning"
       };
     }

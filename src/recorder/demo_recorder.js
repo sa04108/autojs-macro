@@ -847,8 +847,8 @@ function createDemoRecorder(options) {
       (packagesSeen.length > 0 ? packagesSeen[0] : lastPackage) ||
       "";
     const defaultTitle = targetPackage
-      ? `${targetPackage} 직접 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`
-      : `직접 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`;
+      ? `${targetPackage} 녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`
+      : `녹화 (${new Date(finishedAt).toISOString().slice(11, 19)})`;
 
     const demo = {
       demoSchemaVersion: demoSchema.DEMO_SCHEMA_VERSION,

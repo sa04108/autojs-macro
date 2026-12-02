@@ -369,15 +369,6 @@ function playMacro(params) {
   const stepResults = [];
   let healedCount = 0;
 
-  let linkedDemo = opts.demonstration || null;
-  if (!linkedDemo && macro.sourceDemoId && opts.demoRepo && typeof opts.demoRepo.get === "function") {
-    try {
-      linkedDemo = opts.demoRepo.get(String(macro.sourceDemoId));
-    } catch (demoErr) {
-      linkedDemo = null;
-    }
-  }
-
   for (let i = 0; i < macro.steps.length; i += 1) {
     guardrails.waitIfTokenPaused(token, adapter);
     const step = macro.steps[i];
@@ -388,7 +379,6 @@ function playMacro(params) {
     if (
       step.type !== "launch_app" &&
       step.type !== "ask_user" &&
-      step.type !== "ai_step" &&
       step.type !== "finish" &&
       guardrails.isBlockedPackage(currentDump.packageName, blockedPackages)
     ) {
@@ -402,145 +392,6 @@ function playMacro(params) {
         vars: vars,
         stepResults: stepResults
       };
-    }
-
-    if (step.type === "ai_step") {
-      emitProgress({
-        source: "macro",
-        phase: "ai_step",
-        step: i + 1,
-        totalSteps: macro.steps.length,
-        macroName: macro.name || macro.id,
-        action: step
-      });
-
-      let aiStepExecRes;
-      if (!geminiClient) {
-        aiStepExecRes = {
-          ok: false,
-          reason: "ai_step_requires_api_key"
-        };
-      } else {
-        const resolvedInstruction = agentRunner.resolveTemplateString(step.instruction || "", vars);
-        const resolvedStopCondition = step.stopCondition
-          ? agentRunner.resolveTemplateString(step.stopCondition, vars)
-          : "";
-        const nextPreview = macro.steps
-          .slice(i + 1, i + 3)
-          .map(function (st) {
-            return st && st.type ? st.type : "";
-          })
-          .filter(Boolean)
-          .join(" -> ");
-        const subGoalParts = [resolvedInstruction];
-        if (resolvedStopCondition) {
-          subGoalParts.push(`완료 조건: ${resolvedStopCondition}`);
-        }
-        if (nextPreview) {
-          subGoalParts.push(`이 구간만 완료되면 다음 고정 매크로(${nextPreview})가 이어지도록 즉시 finish 하세요.`);
-        }
-        const subMaxSteps =
-          typeof step.maxSteps === "number" && step.maxSteps >= 1 ? Math.floor(step.maxSteps) : 8;
-        const subConfig = Object.assign({}, config, {
-          maxSteps: subMaxSteps,
-          maxApiCalls: Math.min(config.maxApiCalls || 25, subMaxSteps + 2)
-        });
-
-        const subRes = agentRunner.runAgentTask({
-          goal: subGoalParts.join("\n"),
-          adapter: adapter,
-          geminiClient: geminiClient,
-          visionCapture: opts.visionCapture || null,
-          confirmDialog: confirmDialog,
-          demonstration: linkedDemo,
-          initialVars: vars,
-          config: subConfig,
-          logger: logger,
-          token: token,
-          settleOptions: settleOptions,
-          onProgress: onProgress
-        });
-
-        if (subRes && subRes.vars && typeof subRes.vars === "object") {
-          const vKeys = Object.keys(subRes.vars);
-          for (let vk = 0; vk < vKeys.length; vk += 1) {
-            vars[vKeys[vk]] = subRes.vars[vKeys[vk]];
-          }
-        }
-        if (step.saveAs && subRes && subRes.ok) {
-          vars[step.saveAs] = subRes.resultMessage || subRes.vars;
-        }
-
-        if (
-          subRes &&
-          (subRes.status === "stopped_before_pay" ||
-            subRes.status === "blocked" ||
-            subRes.status === "stopped")
-        ) {
-          stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: subRes.reason });
-          return buildSafetyStopResponse(
-            {
-              stoppedBeforePay: subRes.status === "stopped_before_pay",
-              blocked: subRes.status === "blocked",
-              reason: subRes.reason
-            },
-            i,
-            healedCount,
-            vars,
-            stepResults
-          );
-        }
-
-        aiStepExecRes = subRes && subRes.ok
-          ? { ok: true, reason: "ai_step_done", detail: subRes }
-          : { ok: false, reason: (subRes && subRes.reason) || "ai_step_failed" };
-      }
-
-      const aiDurationMs =
-        (adapter && typeof adapter.now === "function" ? adapter.now() : Date.now()) - stepStart;
-
-      stepResults.push({
-        stepIndex: i,
-        type: step.type,
-        ok: Boolean(aiStepExecRes.ok),
-        reason: aiStepExecRes.reason,
-        durationMs: aiDurationMs
-      });
-
-      emitProgress({
-        source: "macro",
-        phase: "step_done",
-        step: i + 1,
-        totalSteps: macro.steps.length,
-        macroName: macro.name || macro.id,
-        action: step,
-        ok: Boolean(aiStepExecRes.ok),
-        reason: aiStepExecRes.reason,
-        durationMs: aiDurationMs
-      });
-
-      if (logger && typeof logger.traceStep === "function") {
-        logger.traceStep({
-          step: i + 1,
-          screenHash: currentDump.screenHash,
-          action: "replay:ai_step",
-          durationMs: aiDurationMs,
-          status: aiStepExecRes.ok ? "ok" : aiStepExecRes.reason || "failed"
-        });
-      }
-
-      if (!aiStepExecRes.ok) {
-        return {
-          ok: false,
-          status: "failed",
-          reason: aiStepExecRes.reason || "ai_step_failed",
-          failedStepIndex: i,
-          healedCount: healedCount,
-          vars: vars,
-          stepResults: stepResults
-        };
-      }
-      continue;
     }
 
     emitProgress({
@@ -692,8 +543,6 @@ function playMacro(params) {
             confirmDialog: confirmDialog,
             config: config,
             vars: vars,
-            demonstration: linkedDemo,
-            aiGuidance: macro.aiGuidance || "",
             remainingSteps: remainingSteps,
             healAttempt: attempt,
             maxHealAttempts: maxHealAttempts,
