@@ -358,9 +358,9 @@ function buildSelectorFromSnapshot(snapshot) {
     }
   }
   if (Array.isArray(snapshot.bounds) && snapshot.bounds.length >= 4) {
-    // Keep bounds as coordinate fallback when id/text/desc are missing or UI changes slightly
-    if (Object.keys(sel).length === 0 || (sel.className && !sel.id && !sel.text && !sel.desc)) {
-      sel.bounds = snapshot.bounds.slice(0, 4);
+    const b = snapshot.bounds;
+    if (Number(b[2]) > Number(b[0]) && Number(b[3]) > Number(b[1])) {
+      sel.bounds = b.slice(0, 4);
     }
   }
   return Object.keys(sel).length > 0 ? sel : null;
@@ -449,16 +449,20 @@ function demoToCompilerTrace(demo, options) {
       if (!sel2) {
         continue;
       }
+      const inputAction = {
+        type: "input",
+        selector: sel2,
+        value: String(s.value !== undefined && s.value !== null ? s.value : "")
+      };
+      if (s.inputMethod === "keyboard" || s.inputMethod === "inject") {
+        inputAction.inputMethod = s.inputMethod;
+      }
       const inputEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
         ok: true,
-        action: {
-          type: "input",
-          selector: sel2,
-          value: String(s.value !== undefined && s.value !== null ? s.value : "")
-        },
+        action: inputAction,
         resolvedNodeSnapshot: s.targetSnapshot || null
       };
       if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
@@ -651,6 +655,24 @@ function createDemoRecorder(options) {
       const snap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       const targetKey = buildTargetKey(snap);
 
+      let imeVisible = false;
+      if (adapter && typeof adapter.getInputMethodWindowRoots === "function") {
+        try {
+          const imeRoots = adapter.getInputMethodWindowRoots();
+          imeVisible = Array.isArray(imeRoots) && imeRoots.length > 0;
+        } catch (imeErr) {
+          imeVisible = false;
+        }
+      }
+      const rawAdded = readEventProp(rawEvent, "getAddedCount", "addedCount");
+      const addedCount = typeof rawAdded === "number" ? rawAdded : null;
+      const detectedInputMethod =
+        imeVisible ||
+        (addedCount !== null && addedCount > 0 && addedCount <= 2) ||
+        safeVal.length <= 2
+          ? "keyboard"
+          : "inject";
+
       // Coalesce consecutive typing into the same field
       const prev = steps.length > 0 ? steps[steps.length - 1] : null;
       if (
@@ -661,6 +683,7 @@ function createDemoRecorder(options) {
       ) {
         prev.value = safeVal;
         prev.timestamp = ts;
+        prev.inputMethod = "keyboard";
         if (snap && hasStableSelectorAttr(snap)) {
           prev.targetSnapshot = snap;
         }
@@ -679,6 +702,7 @@ function createDemoRecorder(options) {
         screenAnchors: screenAnchors,
         targetSnapshot: snap,
         value: safeVal,
+        inputMethod: detectedInputMethod,
         direction: null,
         nextScreenHash: "",
         nextScreenAnchors: []

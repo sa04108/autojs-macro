@@ -403,12 +403,9 @@ function playMacro(params) {
       action: step
     });
 
-    const allowBoundsFallback = !(
-      step.type === "tap" &&
-      step.onFailure === "ai_heal" &&
-      geminiClient &&
-      hasStrongSelector(step.selector)
-    );
+    // Allow coordinate bounds fallback on the expected screen (screen_mismatch is checked
+    // before execution in runSingleStepWithChecks, so mismatched screens still go to Decision-1)
+    const allowBoundsFallback = true;
 
     let execRes = runSingleStepWithChecks(step, {
       adapter: adapter,
@@ -427,6 +424,8 @@ function playMacro(params) {
       stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
       return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
     }
+
+    let stepHealAttempts = 0;
 
     // Handle normal execution failure according to step.onFailure policy
     if (!execRes.ok) {
@@ -523,6 +522,7 @@ function playMacro(params) {
 
         for (let attempt = 1; attempt <= maxHealAttempts && !execRes.ok; attempt += 1) {
           guardrails.waitIfTokenPaused(token, adapter);
+          stepHealAttempts = attempt;
           emitProgress({
             source: "macro",
             phase: "ai_heal",
@@ -557,7 +557,14 @@ function playMacro(params) {
           }
 
           if (!healRes.ok) {
-            break;
+            const terminalHealReason =
+              healRes.reason === "decision_aborted" ||
+              healRes.reason === "decision_client_unavailable";
+            if (terminalHealReason || attempt >= maxHealAttempts) {
+              break;
+            }
+            sleepWithCancelCheck(adapter, 350, token);
+            continue;
           }
 
           healedCount += 1;
@@ -603,6 +610,7 @@ function playMacro(params) {
       type: step.type,
       ok: Boolean(execRes.ok),
       reason: execRes.reason,
+      healAttempts: stepHealAttempts,
       durationMs: durationMs
     });
 

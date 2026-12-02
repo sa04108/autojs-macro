@@ -934,3 +934,185 @@ test("playMacro pauses at step boundary when token is paused and continues after
   assert.equal(pauseSleeps, 2);
   assert.deepEqual(events, ["step1", "resumed", "step2"]);
 });
+
+test("playMacro uses saved touch bounds on matching screen without calling Decision-1, and tracks heal attempts per step independently", () => {
+  // Part 1: Matching screen with missing accessibility ID uses saved bounds fallback (0 Decision-1 calls)
+  let coordClicks = [];
+  let decideCalls = 0;
+
+  const sameScreenAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    clickCoord: (x, y) => {
+      coordClicks.push([x, y]);
+      return true;
+    },
+    getWindows: () => [
+      {
+        packageName: "com.example.shop",
+        children: [
+          { packageName: "com.example.shop", text: "상품 검색", bounds: [0, 0, 1080, 100] }
+        ]
+      }
+    ]
+  });
+
+  const boundsRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "bounds_same_screen",
+      name: "검색창 탭",
+      steps: [
+        {
+          type: "tap",
+          selector: { id: "com.example.shop:id/schKeyword", bounds: [100, 120, 900, 220] },
+          expectedScreenAnchors: ["상품 검색"],
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: sameScreenAdapter,
+    geminiClient: {
+      decide: () => {
+        decideCalls += 1;
+        return { ok: true, answers: {} };
+      }
+    }
+  });
+
+  assert.equal(boundsRes.ok, true);
+  assert.equal(decideCalls, 0);
+  assert.deepEqual(coordClicks, [[500, 170]]);
+
+  // Part 2: Per-step heal attempts (Step 1 uses 2 attempts, Step 2 retries after low_confidence on 1/3 and succeeds on 2/3)
+  let step1Fixed = false;
+  let step2Fixed = false;
+  let healCallIndex = 0;
+  const healEvents = [];
+
+  const multiStepAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    getWindows: () => {
+      if (!step1Fixed) {
+        return [
+          {
+            packageName: "com.example.shop",
+            children: [
+              {
+                packageName: "com.example.shop",
+                text: "팝업1 닫기",
+                clickable: true,
+                bounds: [10, 10, 100, 80],
+                click: () => {
+                  if (healCallIndex >= 2) {
+                    step1Fixed = true;
+                  }
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      if (!step2Fixed) {
+        return [
+          {
+            packageName: "com.example.shop",
+            children: [
+              {
+                packageName: "com.example.shop",
+                id: "com.example.shop:id/btn_step1",
+                text: "1단계",
+                clickable: true,
+                bounds: [10, 100, 200, 180],
+                click: () => true
+              },
+              {
+                packageName: "com.example.shop",
+                text: "팝업2 닫기",
+                clickable: true,
+                bounds: [10, 200, 200, 280],
+                click: () => {
+                  step2Fixed = true;
+                  return true;
+                }
+              }
+            ]
+          }
+        ];
+      }
+      return [
+        {
+          packageName: "com.example.shop",
+          children: [
+            {
+              packageName: "com.example.shop",
+              id: "com.example.shop:id/btn_step2",
+              text: "2단계",
+              clickable: true,
+              bounds: [10, 300, 200, 380],
+              click: () => true
+            }
+          ]
+        }
+      ];
+    }
+  });
+
+  const perStepRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "per_step_heal",
+      name: "단계별 복구 테스트",
+      steps: [
+        { type: "tap", selector: { id: "btn_step1" }, onFailure: "ai_heal" },
+        { type: "tap", selector: { id: "btn_step2" }, onFailure: "ai_heal" }
+      ]
+    },
+    adapter: multiStepAdapter,
+    config: { maxHealAttempts: 3, decisionConfidenceThreshold: 0.75 },
+    geminiClient: {
+      decide: () => {
+        healCallIndex += 1;
+        // Call 1 (Step 1 attempt 1/3): tap popup1 (doesn't clear yet)
+        // Call 2 (Step 1 attempt 2/3): tap popup1 (clears!)
+        // Call 3 (Step 2 attempt 1/3): low_confidence -> must retry attempt 2/3 instead of aborting!
+        // Call 4 (Step 2 attempt 2/3): tap popup2 (clears!)
+        if (healCallIndex === 3) {
+          return {
+            ok: true,
+            attempts: 1,
+            answers: {
+              recovery_action: { choice: "tap_node_2", confidence: 0.45 },
+              replaces_failed_step: { noul: 0.1 },
+              is_irreversible: { noul: 0.01 }
+            }
+          };
+        }
+        return {
+          ok: true,
+          attempts: 1,
+          answers: {
+            recovery_action: { choice: healCallIndex <= 2 ? "tap_node_1" : "tap_node_2", confidence: 0.92 },
+            replaces_failed_step: { noul: 0.1 },
+            is_irreversible: { noul: 0.01 }
+          }
+        };
+      }
+    },
+    onProgress: (evt) => {
+      if (evt && evt.phase === "ai_heal") {
+        healEvents.push({ step: evt.step, attempt: evt.attempt, maxAttempts: evt.maxAttempts });
+      }
+    }
+  });
+
+  assert.equal(perStepRes.ok, true);
+  assert.deepEqual(healEvents, [
+    { step: 1, attempt: 1, maxAttempts: 3 },
+    { step: 1, attempt: 2, maxAttempts: 3 },
+    { step: 2, attempt: 1, maxAttempts: 3 },
+    { step: 2, attempt: 2, maxAttempts: 3 }
+  ]);
+  assert.equal(perStepRes.stepResults[0].healAttempts, 2);
+  assert.equal(perStepRes.stepResults[1].healAttempts, 2);
+});

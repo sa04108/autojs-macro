@@ -632,3 +632,87 @@ test("demoToCompilerTrace preserves expectedScreenAnchors and expectedNextScreen
   assert.deepEqual(compiled.steps[1].expectedScreenAnchors, ["장바구니", "주문하기"]);
   assert.deepEqual(compiled.steps[1].expectedNextScreenAnchors, ["결제수단", "총 결제금액"]);
 });
+
+test("demo_recorder preserves touch bounds alongside strong id selector and detects soft-keyboard inputMethod", function () {
+  let imeVisible = true;
+  const env = createMemoryFileAdapter({
+    getCurrentPackage: function () {
+      return "com.example.shop";
+    },
+    getInputMethodWindowRoots: function () {
+      return imeVisible ? [{ className: "FrameLayout", bounds: [0, 1400, 1080, 2400], children: [] }] : [];
+    },
+    getWindows: function () {
+      return [
+        {
+          packageName: "com.example.shop",
+          children: [
+            { id: "com.example.shop:id/schKeyword", text: "", className: "android.widget.EditText", editable: true, clickable: true, bounds: [100, 120, 900, 220] }
+          ]
+        }
+      ];
+    }
+  });
+
+  const recorder = demoRecorderModule.createDemoRecorder({ adapter: env.adapter });
+  recorder.start();
+
+  // 1. Tap search box with strong id -> bounds must ALSO be preserved in compiled selector
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.example.shop",
+    timestamp: 1000,
+    source: {
+      id: "com.example.shop:id/schKeyword",
+      className: "android.widget.EditText",
+      clickable: true,
+      bounds: [100, 120, 900, 220]
+    }
+  });
+
+  // 2. Soft-keyboard typing (IME visible + incremental typing)
+  env.emitAccessibility({
+    eventType: 16,
+    packageName: "com.example.shop",
+    timestamp: 1200,
+    text: ["아"],
+    source: {
+      id: "com.example.shop:id/schKeyword",
+      className: "android.widget.EditText",
+      editable: true,
+      bounds: [100, 120, 900, 220]
+    }
+  });
+  env.emitAccessibility({
+    eventType: 16,
+    packageName: "com.example.shop",
+    timestamp: 1350,
+    text: ["아메리카노"],
+    source: {
+      id: "com.example.shop:id/schKeyword",
+      className: "android.widget.EditText",
+      editable: true,
+      bounds: [100, 120, 900, 220]
+    }
+  });
+
+  const rec = recorder.stop();
+  const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].action.type, "tap");
+  assert.equal(trace[0].action.selector.id, "com.example.shop:id/schKeyword");
+  assert.deepEqual(trace[0].action.selector.bounds, [100, 120, 900, 220]);
+
+  assert.equal(trace[1].action.type, "input");
+  assert.equal(trace[1].action.inputMethod, "keyboard");
+  assert.deepEqual(trace[1].action.selector.bounds, [100, 120, 900, 220]);
+
+  const compiled = macroCompiler.compileTraceToMacro({
+    trace: trace,
+    name: "검색 테스트",
+    now: 1700000100000
+  });
+  assert.deepEqual(compiled.steps[0].selector.bounds, [100, 120, 900, 220]);
+  assert.equal(compiled.steps[1].inputMethod, "keyboard");
+  assert.deepEqual(compiled.steps[1].selector.bounds, [100, 120, 900, 220]);
+});
