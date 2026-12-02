@@ -205,21 +205,26 @@ function renderMainUi() {
       "" +
       `    <card cardBackgroundColor="${theme.cardBg}" cardCornerRadius="10" cardElevation="2" marginBottom="12">` +
       '      <vertical padding="12">' +
-      `        <text text="1. 필수 권한 체크" textSize="16sp" textStyle="bold" textColor="${theme.title}" marginBottom="8"/>` +
-      '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      `          <text id="tvAccessStatus" text="접근성 서비스: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
-      '          <button id="btnAccessSettings" text="설정 열기" style="Widget.AppCompat.Button.Colored"/>' +
+      '        <horizontal gravity="center_vertical">' +
+      `          <text id="tvPermSummary" text="1. 필수 권한 체크" w="0" layout_weight="1" textSize="15sp" textStyle="bold" textColor="${theme.title}" marginRight="8"/>` +
+      '          <button id="btnTogglePermDetails" text="접기" style="Widget.AppCompat.Button.Borderless"/>' +
       "        </horizontal>" +
-      `        <text text="※ Android 13+ 안내: 접근성이 차단된 경우 [설정 &gt; 앱 &gt; AutoJs6 &gt; 우측 상단 ⋮ &gt; 제한된 설정 허용]을 먼저 활성화한 뒤 접근성을 켜세요." textSize="11sp" textColor="${theme.warnText}" bg="${theme.warnBg}" padding="8" marginBottom="8"/>` +
-      '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      `          <text id="tvOverlayStatus" text="다른 앱 위에 표시: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
-      '          <button id="btnOverlaySettings" text="권한 허용" style="Widget.AppCompat.Button.Colored"/>' +
-      "        </horizontal>" +
-      '        <horizontal gravity="center_vertical" marginBottom="6">' +
-      `          <text id="tvBatteryStatus" text="배터리 최적화 제외: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
-      '          <button id="btnBatterySettings" text="제외 설정"/>' +
-      "        </horizontal>" +
-      '        <button id="btnRefreshPerm" w="*" text="권한 상태 새로고침" marginTop="4"/>' +
+      '        <vertical id="permDetailsBox" marginTop="6">' +
+      '          <horizontal gravity="center_vertical" marginBottom="6">' +
+      `            <text id="tvAccessStatus" text="접근성 서비스: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
+      '            <button id="btnAccessSettings" text="설정 열기" style="Widget.AppCompat.Button.Colored"/>' +
+      "          </horizontal>" +
+      `          <text text="※ Android 13+ 안내: 접근성이 차단된 경우 [설정 &gt; 앱 &gt; AutoJs6 &gt; 우측 상단 ⋮ &gt; 제한된 설정 허용]을 먼저 활성화한 뒤 접근성을 켜세요." textSize="11sp" textColor="${theme.warnText}" bg="${theme.warnBg}" padding="8" marginBottom="8"/>` +
+      '          <horizontal gravity="center_vertical" marginBottom="6">' +
+      `            <text id="tvOverlayStatus" text="다른 앱 위에 표시: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
+      '            <button id="btnOverlaySettings" text="권한 허용" style="Widget.AppCompat.Button.Colored"/>' +
+      "          </horizontal>" +
+      '          <horizontal gravity="center_vertical" marginBottom="6">' +
+      `            <text id="tvBatteryStatus" text="배터리 최적화 제외: 확인 중..." w="0" layout_weight="1" marginRight="8" textSize="13sp" textColor="${theme.body}"/>` +
+      '            <button id="btnBatterySettings" text="제외 설정"/>' +
+      "          </horizontal>" +
+      '          <button id="btnRefreshPerm" w="*" text="권한 상태 새로고침" marginTop="4"/>' +
+      "        </vertical>" +
       "      </vertical>" +
       "    </card>" +
       "" +
@@ -374,10 +379,30 @@ function renderMainUi() {
     }, delayMs || 500);
   }
 
+  let permDetailsUserToggled = false;
+  let permDetailsExpanded = true;
+  let isLoadingConfigToUi = false;
+
+  function applyPermDetailsVisibility() {
+    if (ui.permDetailsBox && typeof android !== "undefined" && android.view && android.view.View) {
+      try {
+        ui.permDetailsBox.setVisibility(
+          permDetailsExpanded ? android.view.View.VISIBLE : android.view.View.GONE
+        );
+      } catch (err) {
+        // Ignore visibility error
+      }
+    }
+    if (ui.btnTogglePermDetails && typeof ui.btnTogglePermDetails.setText === "function") {
+      ui.btnTogglePermDetails.setText(permDetailsExpanded ? "접기 ▴" : "상세 ▾");
+    }
+  }
+
   function refreshPermissionStatus() {
     const hasAccess = adapter.hasAccessibility();
     const hasOverlay = adapter.hasOverlayPermission();
     const hasBattery = adapter.isIgnoringBatteryOptimizations();
+    const allRequiredReady = Boolean(hasAccess && hasOverlay);
 
     ui.tvAccessStatus.setText("접근성 서비스: " + (hasAccess ? "활성화됨" : "미허용 (필수)"));
     ui.tvOverlayStatus.setText("다른 앱 위에 표시: " + (hasOverlay ? "허용됨" : "미허용 (필수)"));
@@ -386,6 +411,31 @@ function renderMainUi() {
     setTextColorSafe(ui.tvAccessStatus, hasAccess ? theme.ok : theme.err);
     setTextColorSafe(ui.tvOverlayStatus, hasOverlay ? theme.ok : theme.err);
     setTextColorSafe(ui.tvBatteryStatus, hasBattery ? theme.ok : theme.warnStatus);
+
+    if (ui.tvPermSummary) {
+      ui.tvPermSummary.setText(
+        allRequiredReady ? "✓ 필수 권한 모두 허용됨" : "1. 필수 권한 설정 필요"
+      );
+      setTextColorSafe(ui.tvPermSummary, allRequiredReady ? theme.ok : theme.err);
+    }
+    if (!permDetailsUserToggled) {
+      permDetailsExpanded = !allRequiredReady;
+    } else if (!allRequiredReady) {
+      permDetailsExpanded = true;
+    }
+    applyPermDetailsVisibility();
+  }
+
+  try {
+    if (ui.btnTogglePermDetails && typeof ui.btnTogglePermDetails.on === "function") {
+      ui.btnTogglePermDetails.on("click", function () {
+        permDetailsUserToggled = true;
+        permDetailsExpanded = !permDetailsExpanded;
+        applyPermDetailsVisibility();
+      });
+    }
+  } catch (err) {
+    // Ignore button listener error outside Android runtime
   }
 
   function refreshApiKeyStatus() {
@@ -429,19 +479,24 @@ function renderMainUi() {
   }
 
   function loadConfigToUi() {
-    const cfg = settingsStore.getConfig();
-    if (ui.etMaxHealAttempts) {
-      ui.etMaxHealAttempts.setText(String(cfg.maxHealAttempts));
-    }
-    ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
-    ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
-    if (ui.swSkipPermissions) {
-      ui.swSkipPermissions.setChecked(Boolean(cfg.skipPermissions));
-    }
-    syncSkipPermissionsUiState();
+    isLoadingConfigToUi = true;
+    try {
+      const cfg = settingsStore.getConfig();
+      if (ui.etMaxHealAttempts) {
+        ui.etMaxHealAttempts.setText(String(cfg.maxHealAttempts));
+      }
+      ui.swPiiMasking.setChecked(Boolean(cfg.piiMaskingEnabled));
+      ui.swStopBeforePay.setChecked(Boolean(cfg.stopBeforePay));
+      if (ui.swSkipPermissions) {
+        ui.swSkipPermissions.setChecked(Boolean(cfg.skipPermissions));
+      }
+      syncSkipPermissionsUiState();
 
-    const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
-    setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
+      const channelIdx = UPDATE_CHANNEL_OPTIONS.indexOf(String(cfg.updateChannel || "production"));
+      setSpinnerSelectionSafely(ui.spUpdateChannel, channelIdx >= 0 ? channelIdx : 0);
+    } finally {
+      isLoadingConfigToUi = false;
+    }
   }
 
   function syncSkipPermissionsUiState() {
@@ -461,11 +516,24 @@ function renderMainUi() {
     }
   }
 
+  function handleAutoSaveSwitchToggle() {
+    syncSkipPermissionsUiState();
+    if (isLoadingConfigToUi) {
+      return;
+    }
+    persistCurrentConfigFromUi();
+    adapter.toast("설정이 자동 저장되었습니다.");
+  }
+
   try {
+    if (ui.swPiiMasking && typeof ui.swPiiMasking.on === "function") {
+      ui.swPiiMasking.on("check", handleAutoSaveSwitchToggle);
+    }
     if (ui.swStopBeforePay && typeof ui.swStopBeforePay.on === "function") {
-      ui.swStopBeforePay.on("check", function () {
-        syncSkipPermissionsUiState();
-      });
+      ui.swStopBeforePay.on("check", handleAutoSaveSwitchToggle);
+    }
+    if (ui.swSkipPermissions && typeof ui.swSkipPermissions.on === "function") {
+      ui.swSkipPermissions.on("check", handleAutoSaveSwitchToggle);
     }
   } catch (err) {
     // Ignore switch listener error outside Android runtime

@@ -240,10 +240,12 @@ function formatMacroStepLabel(step, index) {
   return `${idx}. ${type || "단계"}`;
 }
 
-function formatMacroStepDetails(step) {
+function formatMacroStepDetails(step, options) {
   if (!step || typeof step !== "object") {
     return "상세 정보 없음";
   }
+  const opts = options || {};
+  const includeBounds = opts.includeBounds !== false;
   const lines = [];
   const type = String(step.type || "unknown");
   lines.push(`동작: ${type}${step.longClick ? " (길게 누르기)" : ""}`);
@@ -281,7 +283,7 @@ function formatMacroStepDetails(step) {
     if (sel.className) {
       lines.push(`클래스: ${sel.className}`);
     }
-    if (Array.isArray(sel.bounds) && sel.bounds.length >= 4) {
+    if (includeBounds && Array.isArray(sel.bounds) && sel.bounds.length >= 4) {
       const b = sel.bounds;
       const cx = Math.round((Number(b[0]) + Number(b[2])) / 2);
       const cy = Math.round((Number(b[1]) + Number(b[3])) / 2);

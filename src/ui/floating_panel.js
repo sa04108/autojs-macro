@@ -145,8 +145,10 @@ function createFloatingPanel(deps) {
     typeof options.onDeleteMacro === "function" ? options.onDeleteMacro : function () {};
   const onUpdateMacro =
     typeof options.onUpdateMacro === "function" ? options.onUpdateMacro : function () {};
-  const onRefreshMacros =
-    typeof options.onRefreshMacros === "function" ? options.onRefreshMacros : function () {};
+  const onRenameMacro =
+    typeof options.onRenameMacro === "function" ? options.onRenameMacro : function () {};
+  const onEditStepValue =
+    typeof options.onEditStepValue === "function" ? options.onEditStepValue : function () {};
   const onCloseService =
     typeof options.onCloseService === "function" ? options.onCloseService : function () {};
   const onOpenSettings =
@@ -178,8 +180,10 @@ function createFloatingPanel(deps) {
   let preferredFullscreen = false;
   let isFullscreen = false;
   let exitConfirmVisible = false;
+  let pendingDeleteMacroId = "";
   let isRecordingDemo = false;
   let recordingStepCount = 0;
+  let runningProgressRatio = 0;
   let panelBaseWidthDp = 320;
   let hudBaseWidthDp = 328;
   let panelWindowHeightDp = 360;
@@ -1188,11 +1192,25 @@ function createFloatingPanel(deps) {
 
   function setExitConfirmVisible(visible) {
     exitConfirmVisible = Boolean(visible);
+    if (!exitConfirmVisible) {
+      pendingDeleteMacroId = "";
+    }
     if (!floatWin) {
       return;
     }
     runUi(function () {
       try {
+        if (exitConfirmVisible && !pendingDeleteMacroId) {
+          if (floatWin.tvExitConfirmTitle) {
+            floatWin.tvExitConfirmTitle.setText("종료하시겠습니까?");
+          }
+          if (floatWin.tvExitConfirmSub) {
+            floatWin.tvExitConfirmSub.setText("실행 중인 작업이 있다면 안전하게 중단됩니다.");
+          }
+          if (floatWin.btnConfirmExit) {
+            floatWin.btnConfirmExit.setText("종료");
+          }
+        }
         if (
           floatWin.exitConfirmOverlay &&
           typeof android !== "undefined" &&
@@ -1207,6 +1225,42 @@ function createFloatingPanel(deps) {
         // Ignore modal visibility error
       }
     });
+  }
+
+  function showDeleteMacroConfirm(macroId) {
+    const matched = findMacroById(macroId);
+    if (!matched) {
+      return false;
+    }
+    pendingDeleteMacroId = String(matched.id);
+    exitConfirmVisible = true;
+    if (!floatWin) {
+      return true;
+    }
+    runUi(function () {
+      try {
+        if (floatWin.tvExitConfirmTitle) {
+          floatWin.tvExitConfirmTitle.setText("매크로를 삭제하시겠습니까?");
+        }
+        if (floatWin.tvExitConfirmSub) {
+          floatWin.tvExitConfirmSub.setText(`"${String(matched.name || matched.id)}"은(는) 삭제 후 복구할 수 없습니다.`);
+        }
+        if (floatWin.btnConfirmExit) {
+          floatWin.btnConfirmExit.setText("삭제");
+        }
+        if (
+          floatWin.exitConfirmOverlay &&
+          typeof android !== "undefined" &&
+          android.view &&
+          android.view.View
+        ) {
+          floatWin.exitConfirmOverlay.setVisibility(android.view.View.VISIBLE);
+        }
+      } catch (err) {
+        // Ignore delete modal error
+      }
+    });
+    return true;
   }
 
   function attachTouchController(targetView, opts) {
@@ -1483,6 +1537,67 @@ function createFloatingPanel(deps) {
     return true;
   }
 
+  function moveEditingStep(stepIndex, delta) {
+    const macro = findMacroById(editingMacroId);
+    if (!macro || !Array.isArray(macro.steps)) {
+      return false;
+    }
+    const idx = Number(stepIndex);
+    const targetIdx = idx + Number(delta);
+    if (
+      isNaN(idx) ||
+      isNaN(targetIdx) ||
+      idx < 0 ||
+      idx >= macro.steps.length ||
+      targetIdx < 0 ||
+      targetIdx >= macro.steps.length ||
+      idx === targetIdx
+    ) {
+      return false;
+    }
+    const cloned = JSON.parse(JSON.stringify(macro));
+    const moved = cloned.steps.splice(idx, 1)[0];
+    cloned.steps.splice(targetIdx, 0, moved);
+
+    for (let i = 0; i < macrosList.length; i += 1) {
+      if (macrosList[i] && String(macrosList[i].id) === String(cloned.id)) {
+        macrosList[i] = cloned;
+        break;
+      }
+    }
+    expandedStepIndices = {};
+    expandedStepIndices[targetIdx] = true;
+    openDropdownStepIndex = -1;
+    onUpdateMacro(cloned);
+    renderMacroList();
+    return true;
+  }
+
+  function deleteEditingStep(stepIndex) {
+    const macro = findMacroById(editingMacroId);
+    if (!macro || !Array.isArray(macro.steps) || macro.steps.length <= 1) {
+      return false;
+    }
+    const idx = Number(stepIndex);
+    if (isNaN(idx) || idx < 0 || idx >= macro.steps.length) {
+      return false;
+    }
+    const cloned = JSON.parse(JSON.stringify(macro));
+    cloned.steps.splice(idx, 1);
+
+    for (let i = 0; i < macrosList.length; i += 1) {
+      if (macrosList[i] && String(macrosList[i].id) === String(cloned.id)) {
+        macrosList[i] = cloned;
+        break;
+      }
+    }
+    expandedStepIndices = {};
+    openDropdownStepIndex = -1;
+    onUpdateMacro(cloned);
+    renderMacroList();
+    return true;
+  }
+
   function clearHighlightTimer() {
     if (highlightTimer !== null && typeof clearTimeout === "function") {
       clearTimeout(highlightTimer);
@@ -1584,7 +1699,7 @@ function createFloatingPanel(deps) {
     const card = new android.widget.LinearLayout(context);
     card.setOrientation(android.widget.LinearLayout.VERTICAL);
     applyBackgroundDrawable(card, COLORS.elevated, 10, 1, COLORS.border);
-    card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
+    card.setPadding(dpToPx(10), dpToPx(9), dpToPx(10), dpToPx(9));
     const cardLp = new android.widget.LinearLayout.LayoutParams(
       android.view.ViewGroup.LayoutParams.MATCH_PARENT,
       android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1603,8 +1718,11 @@ function createFloatingPanel(deps) {
       android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
       1
     );
-    infoLp.setMargins(0, 0, dpToPx(6), 0);
+    infoLp.setMargins(0, 0, dpToPx(8), 0);
     infoCol.setLayoutParams(infoLp);
+    infoCol.setOnClickListener(function () {
+      openMacroEditor(macroId);
+    });
 
     const nameTv = new android.widget.TextView(context);
     nameTv.setText(String((macro && macro.name) || macroId));
@@ -1618,7 +1736,7 @@ function createFloatingPanel(deps) {
 
     const metaTv = new android.widget.TextView(context);
     const targetPkgLabel = macro && macro.targetPackage ? `${macro.targetPackage} · ` : "";
-    metaTv.setText(`${targetPkgLabel}${steps.length}단계`);
+    metaTv.setText(`${targetPkgLabel}${steps.length}단계 · 편집 ▸`);
     metaTv.setTextSize(10);
     metaTv.setSingleLine(true);
     if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
@@ -1629,58 +1747,29 @@ function createFloatingPanel(deps) {
     infoCol.addView(nameTv);
     infoCol.addView(metaTv);
 
-    const btnEdit = new android.widget.TextView(context);
-    btnEdit.setText("편집");
-    btnEdit.setTextSize(10);
-    btnEdit.setSingleLine(true);
-    btnEdit.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnEdit, COLORS.textPrimary);
-    applyBackgroundDrawable(btnEdit, COLORS.elevatedStrong, 8);
-    const editBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30));
-    editBtnLp.setMargins(0, 0, dpToPx(4), 0);
-    btnEdit.setLayoutParams(editBtnLp);
-    btnEdit.setOnClickListener(function () {
-      openMacroEditor(macroId);
-    });
-
     const btnPlay = new android.widget.TextView(context);
     btnPlay.setText("▶ 재생");
-    btnPlay.setTextSize(10);
+    btnPlay.setTextSize(11);
     btnPlay.setTypeface(null, android.graphics.Typeface.BOLD);
     btnPlay.setSingleLine(true);
     btnPlay.setGravity(android.view.Gravity.CENTER);
     setTextColorSafe(btnPlay, "#FFFFFF");
     applyBackgroundDrawable(btnPlay, COLORS.primary, 8);
-    const playBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(54), dpToPx(30));
-    playBtnLp.setMargins(0, 0, dpToPx(4), 0);
-    btnPlay.setLayoutParams(playBtnLp);
+    btnPlay.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(64), dpToPx(36)));
     btnPlay.setOnClickListener(function () {
       onRunMacro(macroId);
     });
 
-    const btnDelete = new android.widget.TextView(context);
-    btnDelete.setText("삭제");
-    btnDelete.setTextSize(10);
-    btnDelete.setSingleLine(true);
-    btnDelete.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnDelete, "#FFFFFF");
-    applyBackgroundDrawable(btnDelete, COLORS.danger, 8);
-    btnDelete.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)));
-    btnDelete.setOnClickListener(function () {
-      onDeleteMacro(macroId);
-    });
-
     topRow.addView(infoCol);
-    topRow.addView(btnEdit);
     topRow.addView(btnPlay);
-    topRow.addView(btnDelete);
     card.addView(topRow);
     return card;
   }
 
-  function buildEditableStepCardView(step, stepIndex) {
+  function buildEditableStepCardView(step, stepIndex, totalSteps) {
     const isExpanded = Boolean(expandedStepIndices[stepIndex]);
     const isDropdownOpen = openDropdownStepIndex === stepIndex;
+    const total = typeof totalSteps === "number" && totalSteps > 0 ? totalSteps : 1;
 
     const card = new android.widget.LinearLayout(context);
     card.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -1733,8 +1822,16 @@ function createFloatingPanel(deps) {
     card.addView(headerRow);
 
     if (isExpanded) {
+      const stepBounds =
+        step && step.selector && Array.isArray(step.selector.bounds) && step.selector.bounds.length >= 4
+          ? step.selector.bounds
+          : null;
+      const validRect = stepBounds
+        ? floatingDrag.computeBoundsOverlayRect(stepBounds, getScreenMetrics().width, getScreenMetrics().height)
+        : null;
+
       const detailTv = new android.widget.TextView(context);
-      detailTv.setText(floatingDrag.formatMacroStepDetails(step));
+      detailTv.setText(floatingDrag.formatMacroStepDetails(step, { includeBounds: !validRect }));
       detailTv.setTextSize(10);
       setTextColorSafe(detailTv, COLORS.textMuted);
       applyBackgroundDrawable(detailTv, COLORS.inset, 8, 1, COLORS.border);
@@ -1747,13 +1844,6 @@ function createFloatingPanel(deps) {
       detailTv.setLayoutParams(detailLp);
       card.addView(detailTv);
 
-      const stepBounds =
-        step && step.selector && Array.isArray(step.selector.bounds) && step.selector.bounds.length >= 4
-          ? step.selector.bounds
-          : null;
-      const validRect = stepBounds
-        ? floatingDrag.computeBoundsOverlayRect(stepBounds, getScreenMetrics().width, getScreenMetrics().height)
-        : null;
       if (validRect) {
         const boundsBtn = new android.widget.TextView(context);
         boundsBtn.setText(
@@ -1865,6 +1955,62 @@ function createFloatingPanel(deps) {
           card.addView(menuBox);
         }
       }
+
+      const stepActionRow = new android.widget.LinearLayout(context);
+      stepActionRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+      stepActionRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+      const stepActionLp = new android.widget.LinearLayout.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+      );
+      stepActionLp.setMargins(0, dpToPx(8), 0, 0);
+      stepActionRow.setLayoutParams(stepActionLp);
+
+      function makeStepActionBtn(text, bgColor, textColor, enabled, onClick) {
+        const btn = new android.widget.TextView(context);
+        btn.setText(text);
+        btn.setTextSize(10);
+        btn.setTypeface(null, android.graphics.Typeface.BOLD);
+        btn.setSingleLine(true);
+        btn.setGravity(android.view.Gravity.CENTER);
+        setTextColorSafe(btn, enabled ? textColor : COLORS.textMuted);
+        applyBackgroundDrawable(btn, enabled ? bgColor : COLORS.inset, 6);
+        btn.setPadding(dpToPx(8), dpToPx(5), dpToPx(8), dpToPx(5));
+        const lp = new android.widget.LinearLayout.LayoutParams(0, dpToPx(28), 1);
+        lp.setMargins(0, 0, dpToPx(4), 0);
+        btn.setLayoutParams(lp);
+        if (enabled && typeof onClick === "function") {
+          btn.setOnClickListener(onClick);
+        }
+        return btn;
+      }
+
+      stepActionRow.addView(
+        makeStepActionBtn("▲ 위로", COLORS.elevatedStrong, COLORS.textPrimary, stepIndex > 0, function () {
+          moveEditingStep(stepIndex, -1);
+        })
+      );
+      stepActionRow.addView(
+        makeStepActionBtn("▼ 아래", COLORS.elevatedStrong, COLORS.textPrimary, stepIndex < total - 1, function () {
+          moveEditingStep(stepIndex, 1);
+        })
+      );
+      if (step && step.type === "input") {
+        stepActionRow.addView(
+          makeStepActionBtn("값 수정", COLORS.primary, "#FFFFFF", true, function () {
+            onEditStepValue(editingMacroId, stepIndex);
+          })
+        );
+      }
+      const delBtn = makeStepActionBtn("삭제", COLORS.danger, "#FFFFFF", total > 1, function () {
+        deleteEditingStep(stepIndex);
+      });
+      const delLp = delBtn.getLayoutParams();
+      if (delLp && typeof delLp.setMargins === "function") {
+        delLp.setMargins(0, 0, 0, 0);
+      }
+      stepActionRow.addView(delBtn);
+      card.addView(stepActionRow);
     }
 
     return card;
@@ -1891,11 +2037,14 @@ function createFloatingPanel(deps) {
         if (typeof android !== "undefined" && android.view && android.view.View) {
           const VISIBLE = android.view.View.VISIBLE;
           const GONE = android.view.View.GONE;
+          if (floatWin.contextStrip) {
+            floatWin.contextStrip.setVisibility(isEditing ? GONE : VISIBLE);
+          }
+          if (floatWin.tabBar) {
+            floatWin.tabBar.setVisibility(isEditing ? GONE : VISIBLE);
+          }
           if (floatWin.macroActionRow) {
             floatWin.macroActionRow.setVisibility(isEditing ? GONE : VISIBLE);
-          }
-          if (floatWin.macroGuideRow) {
-            floatWin.macroGuideRow.setVisibility(isEditing ? GONE : VISIBLE);
           }
           if (floatWin.macroEditHeader) {
             floatWin.macroEditHeader.setVisibility(isEditing ? VISIBLE : GONE);
@@ -1933,7 +2082,7 @@ function createFloatingPanel(deps) {
           }
           for (let s = 0; s < steps.length; s += 1) {
             try {
-              container.addView(buildEditableStepCardView(steps[s], s));
+              container.addView(buildEditableStepCardView(steps[s], s, steps.length));
             } catch (stepCardErr) {
               appendLog(
                 "[UI 오류] 단계 카드 표시 실패: " +
@@ -2146,9 +2295,9 @@ function createFloatingPanel(deps) {
           );
         }
         if (floatWin.tvRunLogMeta) {
-          let metaText = `AI 작업 로그 (${executionLogs.length}건)`;
+          let metaText = `실행 로그 (${executionLogs.length}건)`;
           if (decisionStartedAt !== null) {
-            metaText = `AI 작업 로그 · 판단 ${getDecisionElapsedSeconds()}초 (${executionLogs.length}건)`;
+            metaText = `실행 로그 · 복구 판단 ${getDecisionElapsedSeconds()}초 (${executionLogs.length}건)`;
           }
           floatWin.tvRunLogMeta.setText(metaText);
         }
@@ -2156,7 +2305,7 @@ function createFloatingPanel(deps) {
           floatWin.runningLogOutput.setText(
             executionLogs.length > 0
               ? executionLogs.join("\n")
-              : "AI 작업 상태 로그가 여기에 실시간으로 표시됩니다."
+              : "실행 상태 로그가 여기에 실시간으로 표시됩니다."
           );
         }
         if (runningLogExpanded) {
@@ -2215,6 +2364,12 @@ function createFloatingPanel(deps) {
         const dotColor =
           paused || runningTicker.dotState === "warning" ? COLORS.warning : COLORS.blueDot;
         setTextColorSafe(floatWin.runDot, dotColor);
+
+        if (floatWin.runProgressFill) {
+          const clampedRatio = Math.max(0, Math.min(1, Number(runningProgressRatio) || 0));
+          const fillWpx = Math.max(0, Math.round(dpToPx(hudBaseWidthDp) * clampedRatio));
+          setLayoutDimsSafe(floatWin.runProgressFill, fillWpx, undefined, undefined);
+        }
 
         if (
           floatWin.btnResumeRunning &&
@@ -2310,7 +2465,9 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.tabBar, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.btnRecordDemo, COLORS.primary, 10);
     applyBackgroundDrawable(created.btnExitApp, COLORS.danger, 10);
-    applyBackgroundDrawable(created.btnRefreshMacros, COLORS.elevatedStrong, 8);
+    applyBackgroundDrawable(created.btnEditMacroPlay, COLORS.primary, 8);
+    applyBackgroundDrawable(created.btnEditMacroRename, COLORS.elevatedStrong, 8);
+    applyBackgroundDrawable(created.btnEditMacroDelete, COLORS.danger, 8);
     applyBackgroundDrawable(created.btnEditMacroBack, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.tvAnalysisMeta, COLORS.elevated, 8);
     applyBackgroundDrawable(created.analysisScroll, COLORS.inset, 10, 1, COLORS.border);
@@ -2393,7 +2550,7 @@ function createFloatingPanel(deps) {
       '      <horizontal id="panelHeader" h="44" paddingLeft="12" paddingRight="10" gravity="center_vertical">' +
       '        <text id="panelGrip" text="⋮⋮" textColor="#9CA3AF" textSize="13sp" marginRight="6"/>' +
       '        <text id="panelStatusDot" text="●" textColor="#22C55E" textSize="10sp" marginRight="6"/>' +
-      '        <text id="panelTitle" text="AI 매크로" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '        <text id="panelTitle" text="매크로" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
       '        <text id="btnOpenSettings" text="⚙" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" marginRight="6"/>' +
       '        <text id="btnToggleFullscreen" text="⛶" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" marginRight="6"/>' +
       '        <text id="btnCollapsePanel" text="─" w="36" h="34" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="16sp" textStyle="bold"/>' +
@@ -2411,14 +2568,17 @@ function createFloatingPanel(deps) {
       '          <text id="btnRecordDemo" text="● 녹화" w="0" layout_weight="1" h="36" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
       '          <text id="btnExitApp" text="종료" w="58" h="36" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
       "        </horizontal>" +
-      '        <horizontal id="macroGuideRow" w="*" marginBottom="6" gravity="center_vertical">' +
-      '          <text id="tvMacroGuide" text="저장된 매크로 그대로 재생 (화면 변경 시 Decision-1 복구)" w="0" layout_weight="1" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
-      '          <text id="btnRefreshMacros" text="새로고침" h="26" paddingLeft="8" paddingRight="8" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
-      "        </horizontal>" +
-      '        <horizontal id="macroEditHeader" visibility="gone" w="*" h="36" marginBottom="8" gravity="center_vertical">' +
-      '          <text id="tvEditMacroTitle" text="" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="8"/>' +
-      '          <text id="btnEditMacroBack" text="뒤로" w="56" h="32" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
-      "        </horizontal>" +
+      '        <vertical id="macroEditHeader" visibility="gone" w="*" marginBottom="8">' +
+      '          <horizontal w="*" h="34" gravity="center_vertical">' +
+      '            <text id="tvEditMacroTitle" text="" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '            <text id="btnEditMacroBack" text="뒤로" w="48" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
+      "          </horizontal>" +
+      '          <horizontal w="*" h="30" marginTop="6" gravity="center_vertical">' +
+      '            <text id="btnEditMacroPlay" text="▶ 재생" w="0" layout_weight="1" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="10sp" textStyle="bold" marginRight="4"/>' +
+      '            <text id="btnEditMacroRename" text="이름 변경" w="0" layout_weight="1" h="30" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp" textStyle="bold" marginRight="4"/>' +
+      '            <text id="btnEditMacroDelete" text="삭제" w="52" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="10sp" textStyle="bold"/>' +
+      "          </horizontal>" +
+      "        </vertical>" +
       '        <scroll id="macroListScroll" w="*" h="0" layout_weight="1">' +
       '          <vertical id="macroListBox" w="*"/>' +
       "        </scroll>" +
@@ -2426,7 +2586,7 @@ function createFloatingPanel(deps) {
       '      <vertical id="tabContentAnalysis" visibility="gone" w="*" h="0" layout_weight="1" padding="12">' +
       '        <horizontal id="analysisSubBar" w="*" h="34" gravity="center_vertical">' +
       '          <text id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
-      '          <text id="btnTestSubTab" text="테스트" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
+      '          <text id="btnTestSubTab" text="화면 분석" w="0" layout_weight="4" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" marginRight="6"/>' +
       '          <text id="btnCopyOutput" text="복사" w="0" layout_weight="3" h="34" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp"/>' +
       "        </horizontal>" +
       '        <text id="tvAnalysisMeta" text="최근 실행 기록 (0건)" w="*" marginTop="6" paddingLeft="8" paddingRight="8" paddingTop="4" paddingBottom="4" textColor="#D1D5DB" textSize="10sp" singleLine="true" ellipsize="end"/>' +
@@ -2459,14 +2619,17 @@ function createFloatingPanel(deps) {
       '      <text id="btnResumeRunning" text="▶ 재개" visibility="gone" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold" marginRight="6"/>' +
       '      <text id="btnStopRunning" text="■ 중단" w="62" h="32" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "    </horizontal>" +
+      '    <frame id="runProgressTrack" w="*" h="3" bg="#1E293B">' +
+      '      <view id="runProgressFill" w="0" h="3" bg="#3B82F6"/>' +
+      "    </frame>" +
       '    <vertical id="runningLogDrawer" visibility="gone" w="*" paddingLeft="10" paddingRight="10" paddingBottom="10">' +
       '      <view id="runningLogDivider" w="*" h="1" bg="#26FFFFFF" marginBottom="6"/>' +
       '      <horizontal id="runningLogHeader" w="*" h="26" gravity="center_vertical" marginBottom="6">' +
-      '        <text id="tvRunLogMeta" text="AI 작업 로그 (0건)" w="0" layout_weight="1" textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
+      '        <text id="tvRunLogMeta" text="실행 로그 (0건)" w="0" layout_weight="1" textColor="#CBD5E1" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
       '        <text id="btnCopyRunLog" text="복사" w="44" h="24" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
       "      </horizontal>" +
       `      <scroll id="runningLogScroll" w="*" h="${runningLogScrollHeightDp}" padding="8">` +
-      '        <text id="runningLogOutput" w="*" text="AI 작업 상태 로그가 여기에 실시간으로 표시됩니다." textColor="#E5E7EB" textSize="10sp"/>' +
+      '        <text id="runningLogOutput" w="*" text="실행 상태 로그가 여기에 실시간으로 표시됩니다." textColor="#E5E7EB" textSize="10sp"/>' +
       "      </scroll>" +
       "    </vertical>" +
       "  </vertical>" +
@@ -2583,6 +2746,15 @@ function createFloatingPanel(deps) {
     }
     if (created.btnConfirmExit && typeof created.btnConfirmExit.on === "function") {
       created.btnConfirmExit.on("click", function () {
+        if (pendingDeleteMacroId) {
+          const targetId = pendingDeleteMacroId;
+          setExitConfirmVisible(false);
+          if (editingMacroId === targetId) {
+            closeMacroEditor();
+          }
+          onDeleteMacro(targetId);
+          return;
+        }
         setExitConfirmVisible(false);
         preferredFullscreen = false;
         if (isFullscreen) {
@@ -2592,10 +2764,26 @@ function createFloatingPanel(deps) {
       });
     }
 
-    // Macro Tab refresh button
-    if (created.btnRefreshMacros && typeof created.btnRefreshMacros.on === "function") {
-      created.btnRefreshMacros.on("click", function () {
-        onRefreshMacros();
+    // Macro editor header buttons
+    if (created.btnEditMacroPlay && typeof created.btnEditMacroPlay.on === "function") {
+      created.btnEditMacroPlay.on("click", function () {
+        if (editingMacroId) {
+          onRunMacro(editingMacroId);
+        }
+      });
+    }
+    if (created.btnEditMacroRename && typeof created.btnEditMacroRename.on === "function") {
+      created.btnEditMacroRename.on("click", function () {
+        if (editingMacroId) {
+          onRenameMacro(editingMacroId);
+        }
+      });
+    }
+    if (created.btnEditMacroDelete && typeof created.btnEditMacroDelete.on === "function") {
+      created.btnEditMacroDelete.on("click", function () {
+        if (editingMacroId) {
+          showDeleteMacroConfirm(editingMacroId);
+        }
       });
     }
     if (created.btnEditMacroBack && typeof created.btnEditMacroBack.on === "function") {
@@ -2879,6 +3067,18 @@ function createFloatingPanel(deps) {
   }
 
   function updateProgress(evtOrInfo) {
+    if (evtOrInfo && typeof evtOrInfo === "object") {
+      if (
+        typeof evtOrInfo.step === "number" &&
+        typeof evtOrInfo.totalSteps === "number" &&
+        evtOrInfo.totalSteps > 0
+      ) {
+        const doneStep = evtOrInfo.phase === "step_done" ? evtOrInfo.step : Math.max(0.15, evtOrInfo.step - 0.5);
+        runningProgressRatio = Math.max(0, Math.min(1, doneStep / evtOrInfo.totalSteps));
+      } else if (currentMode !== "running") {
+        runningProgressRatio = 0;
+      }
+    }
     const ticker = floatingDrag.formatProgressTicker(evtOrInfo);
     runningTicker = ticker;
     if (currentMode !== "running") {
@@ -3060,6 +3260,8 @@ function createFloatingPanel(deps) {
 
     if (isRecordingDemo) {
       setStatus(`녹화 중 (${recordingStepCount})`, "error");
+    } else {
+      setStatus("대기 중", "idle");
     }
 
     if (!floatWin) {
@@ -3068,7 +3270,10 @@ function createFloatingPanel(deps) {
     runUi(function () {
       try {
         if (floatWin && floatWin.dockLabel && typeof floatWin.dockLabel.setText === "function") {
-          floatWin.dockLabel.setText(isRecordingDemo ? `●${recordingStepCount}` : "매크로");
+          floatWin.dockLabel.setText(isRecordingDemo ? `녹화 ${recordingStepCount}` : "매크로");
+        }
+        if (floatWin && floatWin.dockDot) {
+          setTextColorSafe(floatWin.dockDot, isRecordingDemo ? COLORS.danger : COLORS.success);
         }
         if (floatWin && floatWin.btnRecordDemo) {
           if (typeof floatWin.btnRecordDemo.setText === "function") {
@@ -3098,6 +3303,7 @@ function createFloatingPanel(deps) {
     setTab: setTab,
     setFullscreen: setFullscreen,
     setExitConfirmVisible: setExitConfirmVisible,
+    showDeleteMacroConfirm: showDeleteMacroConfirm,
     setRunningLogExpanded: setRunningLogExpanded,
     handleConfigurationChange: handleConfigurationChange,
     setStatus: setStatus,
@@ -3111,6 +3317,8 @@ function createFloatingPanel(deps) {
     closeMacroEditor: closeMacroEditor,
     toggleEditStepExpanded: toggleEditStepExpanded,
     updateEditingStepInputMethod: updateEditingStepInputMethod,
+    moveEditingStep: moveEditingStep,
+    deleteEditingStep: deleteEditingStep,
     showBoundsHighlight: showBoundsHighlight,
     hideBoundsHighlight: hideBoundsHighlight,
     appendLog: appendLog,
@@ -3129,6 +3337,8 @@ function createFloatingPanel(deps) {
         preferredFullscreen: preferredFullscreen,
         fullscreen: isFullscreen,
         exitConfirmVisible: exitConfirmVisible,
+        pendingDeleteMacroId: pendingDeleteMacroId,
+        runningProgressRatio: runningProgressRatio,
         runningLogExpanded: runningLogExpanded,
         decisionTracking: decisionStartedAt !== null,
         hudWidthDp: hudBaseWidthDp,

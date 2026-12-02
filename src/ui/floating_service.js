@@ -1102,11 +1102,91 @@ function createFloatingServiceController(adapter, deps) {
           return false;
         }
       },
-      onRefreshMacros: function () {
-        if (panel && typeof panel.setMacros === "function") {
-          panel.setMacros(macroRepo.list());
+      onRenameMacro: function (macroId) {
+        const target = macroRepo.get(String(macroId || ""));
+        if (!target) {
+          adapter.toast("매크로를 찾을 수 없습니다.");
+          return;
         }
-        adapter.toast("매크로 목록을 새로고침했습니다.");
+        runInWorker("매크로 이름 변경", function (token) {
+          token.throwIfCancelled();
+          if (!sharedDemoDialog || typeof sharedDemoDialog.requestUserInput !== "function") {
+            return { statusHandled: true };
+          }
+          const res = sharedDemoDialog.requestUserInput({
+            title: "매크로 이름 변경",
+            promptMessage: "새 매크로 이름을 입력해 주세요.",
+            positiveText: "저장",
+            negativeText: "취소",
+            useFormDialog: true,
+            fields: [{ name: "title", label: "매크로 이름", default: String(target.name || "") }],
+            token: token
+          });
+          if (res && res.submitted && res.values && typeof res.values.title === "string") {
+            const nextTitle = res.values.title.trim().slice(0, 40);
+            if (nextTitle && nextTitle !== target.name) {
+              const updated = JSON.parse(JSON.stringify(target));
+              updated.name = nextTitle;
+              updated.updatedAt = new Date(adapter.now()).toISOString();
+              macroRepo.save(updated);
+              if (panel && typeof panel.setMacros === "function") {
+                panel.setMacros(macroRepo.list());
+              }
+              adapter.toast(`매크로 이름을 "${nextTitle}"(으)로 변경했습니다.`);
+            }
+          }
+          if (panel && typeof panel.setMode === "function") {
+            panel.setMode("panel");
+          }
+          return { statusHandled: true };
+        });
+      },
+      onEditStepValue: function (macroId, stepIndex) {
+        const target = macroRepo.get(String(macroId || ""));
+        const idx = Number(stepIndex);
+        if (!target || !Array.isArray(target.steps) || isNaN(idx) || idx < 0 || idx >= target.steps.length) {
+          adapter.toast("편집할 단계를 찾을 수 없습니다.");
+          return;
+        }
+        const step = target.steps[idx];
+        if (!step || step.type !== "input") {
+          return;
+        }
+        runInWorker("입력값 수정", function (token) {
+          token.throwIfCancelled();
+          if (!sharedDemoDialog || typeof sharedDemoDialog.requestUserInput !== "function") {
+            return { statusHandled: true };
+          }
+          const res = sharedDemoDialog.requestUserInput({
+            title: `${idx + 1}단계 입력값 수정`,
+            promptMessage: "이 단계에서 입력할 텍스트를 수정해 주세요.",
+            positiveText: "저장",
+            negativeText: "취소",
+            useFormDialog: true,
+            fields: [
+              {
+                name: "value",
+                label: "입력값",
+                default: step.value !== undefined && step.value !== null ? String(step.value) : ""
+              }
+            ],
+            token: token
+          });
+          if (res && res.submitted && res.values && typeof res.values.value === "string") {
+            const updated = JSON.parse(JSON.stringify(target));
+            updated.steps[idx].value = res.values.value;
+            updated.updatedAt = new Date(adapter.now()).toISOString();
+            macroRepo.save(updated);
+            if (panel && typeof panel.setMacros === "function") {
+              panel.setMacros(macroRepo.list());
+            }
+            adapter.toast(`${idx + 1}단계 입력값을 저장했습니다.`);
+          }
+          if (panel && typeof panel.setMode === "function") {
+            panel.setMode("panel");
+          }
+          return { statusHandled: true };
+        });
       },
       onCloseService: function () {
         shutdownService();
@@ -1119,6 +1199,9 @@ function createFloatingServiceController(adapter, deps) {
       },
       onPanelOpen: function () {
         refreshPanelContext();
+        if (panel && typeof panel.setMacros === "function") {
+          panel.setMacros(macroRepo.list());
+        }
       },
       onMacroTabOpen: function () {
         if (panel && typeof panel.setMacros === "function") {

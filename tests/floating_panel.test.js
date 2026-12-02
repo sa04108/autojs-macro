@@ -276,7 +276,12 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="exitConfirmOverlay"',
     'id="btnCancelExit"',
     'id="btnConfirmExit"',
-    'id="btnRefreshMacros"',
+    'id="btnEditMacroPlay"',
+    'id="btnEditMacroRename"',
+    'id="btnEditMacroDelete"',
+    'id="btnEditMacroBack"',
+    'id="runProgressTrack"',
+    'id="runProgressFill"',
     'id="btnStopRunning"',
     'id="btnToggleLogs"',
     'id="btnTestSubTab"',
@@ -298,9 +303,10 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     true
   );
 
-  // Header close button, hybrid macro builder, & legacy jargon must NOT exist
+  // Header close button, manual refresh, hybrid macro builder, & legacy jargon must NOT exist
   for (const forbidden of [
     "btnCloseService",
+    "btnRefreshMacros",
     "Phase 3 연동",
     "btnMinimize",
     "btnQuickDump",
@@ -329,7 +335,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(src.includes('id="tabAnalysis" text="로그" w="0" layout_weight="1"'), true);
   assert.equal(src.includes('id="btnRecordDemo" text="● 녹화" w="0" layout_weight="1"'), true);
   assert.equal(src.includes('id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4"'), true);
-  assert.equal(src.includes('id="btnTestSubTab" text="테스트" w="0" layout_weight="4"'), true);
+  assert.equal(src.includes('id="btnTestSubTab" text="화면 분석" w="0" layout_weight="4"'), true);
   assert.equal(src.includes('id="btnCopyOutput" text="복사" w="0" layout_weight="3"'), true);
   assert.equal(src.includes('id="btnScanScreen" text="화면 분석" visibility="gone"'), true);
 
@@ -342,7 +348,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.ok(analysisScrollIdx > 0 && scanBtnIdx > analysisScrollIdx);
 
   // Delete buttons must use opaque COLORS.danger instead of semi-transparent COLORS.dangerSoft
-  assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.danger, 8)"), true);
+  assert.equal(src.includes("applyBackgroundDrawable(created.btnEditMacroDelete, COLORS.danger, 8)"), true);
   assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.dangerSoft"), false);
 
   assert.equal(formatDumpSummary(null), "화면 분석 결과가 없습니다.");
@@ -461,8 +467,6 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
     mock.clickHandlers.btnToggleFullscreen();
     assert.equal(panel.getState().fullscreen, false);
     panel.setTab("macro");
-    mock.clickHandlers.btnRefreshMacros();
-    assert.equal(refreshMacroCalls, 1);
 
     assert.equal(panel.getState().tab, "macro");
     mock.clickHandlers.btnRecordDemo();
@@ -854,7 +858,7 @@ test("floating_panel updates recording button and dock label cleanly without 직
     panel.setRecordingState(true, 3);
     assert.equal(panel.getState().recording, true);
     assert.equal(panel.getState().recordingStepCount, 3);
-    assert.equal(mock.textMap.dockLabel, "●3");
+    assert.equal(mock.textMap.dockLabel, "녹화 3");
     assert.equal(mock.textMap.btnRecordDemo, "■ 녹화 종료 (3단계)");
 
     panel.setRecordingState(false, 0);
@@ -1059,15 +1063,17 @@ test("floating_panel macro editor hides record/exit bar, shows title + 뒤로, e
 
     // Initially in macro list view
     assert.equal(panel.getState().editingMacroId, "");
+    assert.equal(mock.visibilityMap.contextStrip, 0);
+    assert.equal(mock.visibilityMap.tabBar, 0);
     assert.equal(mock.visibilityMap.macroActionRow, 0);
-    assert.equal(mock.visibilityMap.macroGuideRow, 0);
     assert.equal(mock.visibilityMap.macroEditHeader, 8);
 
-    // Open editor -> hides record/exit row & guide row, shows title + 뒤로
+    // Open editor -> hides contextStrip, tabBar, record/exit row; shows editor header
     assert.equal(panel.openMacroEditor("macro_search_1"), true);
     assert.equal(panel.getState().editingMacroId, "macro_search_1");
+    assert.equal(mock.visibilityMap.contextStrip, 8);
+    assert.equal(mock.visibilityMap.tabBar, 8);
     assert.equal(mock.visibilityMap.macroActionRow, 8);
-    assert.equal(mock.visibilityMap.macroGuideRow, 8);
     assert.equal(mock.visibilityMap.macroEditHeader, 0);
     assert.equal(mock.textMap.tvEditMacroTitle, "검색 자동화");
 
@@ -1087,11 +1093,34 @@ test("floating_panel macro editor hides record/exit bar, shows title + 뒤로, e
     // Non-input step returns false
     assert.equal(panel.updateEditingStepInputMethod(0, "inject"), false);
 
+    // Reorder steps: move step 1 up to index 0
+    assert.equal(panel.moveEditingStep(1, -1), true);
+    assert.equal(updatedMacros[2].steps[0].type, "input");
+    assert.equal(updatedMacros[2].steps[1].type, "tap");
+
+    // Delete step 1 -> leaves 1 step; cannot delete last remaining step
+    assert.equal(panel.deleteEditingStep(1), true);
+    assert.equal(updatedMacros[3].steps.length, 1);
+    assert.equal(panel.deleteEditingStep(0), false);
+
+    // Delete macro confirmation modal
+    assert.equal(panel.showDeleteMacroConfirm("macro_search_1"), true);
+    assert.equal(panel.getState().exitConfirmVisible, true);
+    assert.equal(panel.getState().pendingDeleteMacroId, "macro_search_1");
+    panel.setExitConfirmVisible(false);
+    assert.equal(panel.getState().pendingDeleteMacroId, "");
+
+    // Running HUD progress bar ratio
+    panel.updateProgress({ source: "macro", phase: "step_done", step: 2, totalSteps: 4, ok: true });
+    assert.equal(panel.getState().runningProgressRatio, 0.5);
+
     // Clicking 뒤로 returns to macro list view
+    panel.setMode("panel");
     mock.clickHandlers.btnEditMacroBack();
     assert.equal(panel.getState().editingMacroId, "");
+    assert.equal(mock.visibilityMap.contextStrip, 0);
+    assert.equal(mock.visibilityMap.tabBar, 0);
     assert.equal(mock.visibilityMap.macroActionRow, 0);
-    assert.equal(mock.visibilityMap.macroGuideRow, 0);
     assert.equal(mock.visibilityMap.macroEditHeader, 8);
 
     panel.destroy();
