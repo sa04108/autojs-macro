@@ -2140,11 +2140,12 @@ function createFloatingPanel(deps) {
         if (typeof android !== "undefined" && android.view && android.view.View) {
           const VISIBLE = android.view.View.VISIBLE;
           const GONE = android.view.View.GONE;
+          const hideTopChrome = currentTab === "macro" && isEditing;
           if (floatWin.contextStrip) {
-            floatWin.contextStrip.setVisibility(isEditing ? GONE : VISIBLE);
+            floatWin.contextStrip.setVisibility(hideTopChrome ? GONE : VISIBLE);
           }
           if (floatWin.tabBar) {
-            floatWin.tabBar.setVisibility(isEditing ? GONE : VISIBLE);
+            floatWin.tabBar.setVisibility(hideTopChrome ? GONE : VISIBLE);
           }
           if (floatWin.macroActionRow) {
             floatWin.macroActionRow.setVisibility(isEditing ? GONE : VISIBLE);
@@ -2319,6 +2320,13 @@ function createFloatingPanel(deps) {
         if (typeof android !== "undefined" && android.view && android.view.View) {
           const VISIBLE = android.view.View.VISIBLE;
           const GONE = android.view.View.GONE;
+          const isMacroEditing = Boolean(currentTab === "macro" && editingMacroId && findMacroById(editingMacroId));
+          if (floatWin.contextStrip) {
+            floatWin.contextStrip.setVisibility(isMacroEditing ? GONE : VISIBLE);
+          }
+          if (floatWin.tabBar) {
+            floatWin.tabBar.setVisibility(isMacroEditing ? GONE : VISIBLE);
+          }
           if (floatWin.tabContentMacro) {
             floatWin.tabContentMacro.setVisibility(currentTab === "macro" ? VISIBLE : GONE);
           }

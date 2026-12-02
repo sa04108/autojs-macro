@@ -1115,8 +1115,16 @@ test("floating_panel macro editor hides record/exit bar, shows title + 뒤로, e
     panel.updateProgress({ source: "macro", phase: "step_done", step: 2, totalSteps: 4, ok: true });
     assert.equal(panel.getState().runningProgressRatio, 0.5);
 
-    // Clicking 뒤로 returns to macro list view
-    panel.setMode("panel");
+    // Regression: after running from macro editor and tapping Result [기록], top tabs must be visible on log tab
+    panel.showResult({ type: "success", title: "매크로 실행 완료", actionLabel: "기록" });
+    mock.clickHandlers.btnResultAction();
+    assert.equal(panel.getState().mode, "panel");
+    assert.equal(panel.getState().tab, "analysis");
+    assert.equal(mock.visibilityMap.tabBar, 0);
+    assert.equal(mock.visibilityMap.contextStrip, 0);
+
+    // Switching back to macro tab and clicking 뒤로 returns to macro list view
+    panel.setTab("macro");
     mock.clickHandlers.btnEditMacroBack();
     assert.equal(panel.getState().editingMacroId, "");
     assert.equal(mock.visibilityMap.contextStrip, 0);
