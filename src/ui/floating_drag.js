@@ -221,13 +221,72 @@ function formatMacroStepLabel(step, index) {
   if (type === "confirm_user") {
     return `${idx}. 결제/민감 액션 직전 확인`;
   }
-  if (type === "ai_step") {
-    return `${idx}. AI 간섭: "${String(step.instruction || "판단 실행").slice(0, 28)}"`;
-  }
   if (type === "finish") {
     return `${idx}. 작업 완료`;
   }
   return `${idx}. ${type || "단계"}`;
+}
+
+function formatMacroStepDetails(step) {
+  if (!step || typeof step !== "object") {
+    return "상세 정보 없음";
+  }
+  const lines = [];
+  const type = String(step.type || "unknown");
+  lines.push(`동작: ${type}${step.longClick ? " (길게 누르기)" : ""}`);
+
+  if (step.packageName) {
+    lines.push(`패키지: ${step.packageName}`);
+  }
+  if (step.appName) {
+    lines.push(`앱 이름: ${step.appName}`);
+  }
+  if (step.selector && typeof step.selector === "object") {
+    const sel = step.selector;
+    if (sel.id) {
+      lines.push(`ID: ${sel.id}`);
+    }
+    if (sel.text) {
+      lines.push(`텍스트: "${sel.text}"`);
+    }
+    if (sel.textContains) {
+      lines.push(`텍스트 포함: "${sel.textContains}"`);
+    }
+    if (sel.desc) {
+      lines.push(`설명(desc): "${sel.desc}"`);
+    }
+    if (sel.descContains) {
+      lines.push(`설명 포함: "${sel.descContains}"`);
+    }
+    if (sel.className) {
+      lines.push(`클래스: ${sel.className}`);
+    }
+    if (Array.isArray(sel.bounds) && sel.bounds.length >= 4) {
+      const b = sel.bounds;
+      const cx = Math.round((Number(b[0]) + Number(b[2])) / 2);
+      const cy = Math.round((Number(b[1]) + Number(b[3])) / 2);
+      lines.push(`위치(bounds): [${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}] (중심 ${cx}, ${cy})`);
+    }
+  }
+  if (type === "input") {
+    const valStr = step.value !== undefined && step.value !== null ? String(step.value) : "";
+    lines.push(`입력값: "${valStr}"`);
+    const methodLabel =
+      String(step.inputMethod || "").toLowerCase() === "keyboard"
+        ? "keyboard (소프트키)"
+        : "inject (붙여넣기)";
+    lines.push(`입력 방식: ${methodLabel}`);
+  }
+  if (step.direction) {
+    lines.push(`방향: ${step.direction}`);
+  }
+  if (step.onFailure) {
+    lines.push(`실패 시: ${step.onFailure}`);
+  }
+  if (Array.isArray(step.expectedScreenAnchors) && step.expectedScreenAnchors.length > 0) {
+    lines.push(`화면 앵커: ${step.expectedScreenAnchors.join(", ")}`);
+  }
+  return lines.join("\n");
 }
 
 function formatActionShort(action) {
@@ -621,6 +680,7 @@ module.exports = {
   interpolate: interpolate,
   formatClockTime: formatClockTime,
   formatMacroStepLabel: formatMacroStepLabel,
+  formatMacroStepDetails: formatMacroStepDetails,
   formatRunningLogEntry: formatRunningLogEntry,
   formatProgressTicker: formatProgressTicker
 };

@@ -143,6 +143,8 @@ function createFloatingPanel(deps) {
   const onRunMacro = typeof options.onRunMacro === "function" ? options.onRunMacro : function () {};
   const onDeleteMacro =
     typeof options.onDeleteMacro === "function" ? options.onDeleteMacro : function () {};
+  const onUpdateMacro =
+    typeof options.onUpdateMacro === "function" ? options.onUpdateMacro : function () {};
   const onRefreshMacros =
     typeof options.onRefreshMacros === "function" ? options.onRefreshMacros : function () {};
   const onCloseService =
@@ -199,7 +201,9 @@ function createFloatingPanel(deps) {
   let lastDumpMeta = "하단의 [화면 분석] 버튼을 눌러 UI 요소를 확인하세요";
   let executionLogs = [];
   let macrosList = [];
-  let expandedMacroIds = {};
+  let editingMacroId = "";
+  let expandedStepIndices = {};
+  let openDropdownStepIndex = -1;
   let contextInfo = {
     targetPackage: "",
     hasAccessibility: true,
@@ -1402,25 +1406,86 @@ function createFloatingPanel(deps) {
     });
   }
 
+  function findMacroById(macroId) {
+    const id = String(macroId || "").trim();
+    if (!id) {
+      return null;
+    }
+    for (let i = 0; i < macrosList.length; i += 1) {
+      if (macrosList[i] && String(macrosList[i].id) === id) {
+        return macrosList[i];
+      }
+    }
+    return null;
+  }
+
+  function openMacroEditor(macroId) {
+    const matched = findMacroById(macroId);
+    if (!matched) {
+      return false;
+    }
+    editingMacroId = String(matched.id);
+    expandedStepIndices = {};
+    openDropdownStepIndex = -1;
+    renderMacroList();
+    return true;
+  }
+
+  function closeMacroEditor() {
+    editingMacroId = "";
+    expandedStepIndices = {};
+    openDropdownStepIndex = -1;
+    renderMacroList();
+  }
+
+  function toggleEditStepExpanded(stepIndex) {
+    const idx = Number(stepIndex);
+    if (isNaN(idx) || idx < 0) {
+      return;
+    }
+    expandedStepIndices[idx] = !expandedStepIndices[idx];
+    if (!expandedStepIndices[idx] && openDropdownStepIndex === idx) {
+      openDropdownStepIndex = -1;
+    }
+    renderMacroList();
+  }
+
+  function updateEditingStepInputMethod(stepIndex, nextMethod) {
+    const macro = findMacroById(editingMacroId);
+    if (!macro || !Array.isArray(macro.steps)) {
+      return false;
+    }
+    const idx = Number(stepIndex);
+    if (isNaN(idx) || idx < 0 || idx >= macro.steps.length) {
+      return false;
+    }
+    const targetStep = macro.steps[idx];
+    if (!targetStep || targetStep.type !== "input") {
+      return false;
+    }
+    const normalized = String(nextMethod || "").trim().toLowerCase() === "keyboard" ? "keyboard" : "inject";
+    const cloned = JSON.parse(JSON.stringify(macro));
+    cloned.steps[idx].inputMethod = normalized;
+
+    for (let i = 0; i < macrosList.length; i += 1) {
+      if (macrosList[i] && String(macrosList[i].id) === String(cloned.id)) {
+        macrosList[i] = cloned;
+        break;
+      }
+    }
+    openDropdownStepIndex = -1;
+    onUpdateMacro(cloned);
+    renderMacroList();
+    return true;
+  }
+
   function buildMacroCardView(macro, index) {
     const macroId = String((macro && macro.id) || index);
     const steps = macro && Array.isArray(macro.steps) ? macro.steps : [];
-    let aiStepCount = 0;
-    for (let stIdx = 0; stIdx < steps.length; stIdx += 1) {
-      if (steps[stIdx] && steps[stIdx].type === "ai_step") {
-        aiStepCount += 1;
-      }
-    }
 
     const card = new android.widget.LinearLayout(context);
     card.setOrientation(android.widget.LinearLayout.VERTICAL);
-    applyBackgroundDrawable(
-      card,
-      COLORS.elevated,
-      10,
-      1,
-      aiStepCount > 0 ? COLORS.blueDot : COLORS.border
-    );
+    applyBackgroundDrawable(card, COLORS.elevated, 10, 1, COLORS.border);
     card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
     const cardLp = new android.widget.LinearLayout.LayoutParams(
       android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1455,13 +1520,7 @@ function createFloatingPanel(deps) {
 
     const metaTv = new android.widget.TextView(context);
     const targetPkgLabel = macro && macro.targetPackage ? `${macro.targetPackage} · ` : "";
-    let modeSummary = "토큰 0 고속 재생";
-    if (aiStepCount > 0) {
-      modeSummary = `AI 간섭 ${aiStepCount}곳 포함`;
-    } else if (macro && macro.sourceDemoId) {
-      modeSummary = "녹화 연동 · 0-토큰 재생";
-    }
-    metaTv.setText(`${targetPkgLabel}${steps.length}단계 · ${modeSummary}`);
+    metaTv.setText(`${targetPkgLabel}${steps.length}단계`);
     metaTv.setTextSize(10);
     metaTv.setSingleLine(true);
     if (android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
@@ -1472,35 +1531,18 @@ function createFloatingPanel(deps) {
     infoCol.addView(nameTv);
     infoCol.addView(metaTv);
 
-    const stepsBox = new android.widget.TextView(context);
-    const stepLines = [];
-    for (let s = 0; s < steps.length; s += 1) {
-      stepLines.push(floatingDrag.formatMacroStepLabel(steps[s], s));
-    }
-    stepsBox.setText(stepLines.length > 0 ? stepLines.join("\n") : "단계 정보 없음");
-    stepsBox.setTextSize(10);
-    setTextColorSafe(stepsBox, COLORS.textMuted);
-    stepsBox.setPadding(0, dpToPx(6), 0, 0);
-    stepsBox.setVisibility(
-      expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
-    );
-
-    const btnSteps = new android.widget.TextView(context);
-    btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
-    btnSteps.setTextSize(10);
-    btnSteps.setSingleLine(true);
-    btnSteps.setGravity(android.view.Gravity.CENTER);
-    setTextColorSafe(btnSteps, COLORS.textPrimary);
-    applyBackgroundDrawable(btnSteps, COLORS.elevatedStrong, 8);
-    const stepsBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30));
-    stepsBtnLp.setMargins(0, 0, dpToPx(4), 0);
-    btnSteps.setLayoutParams(stepsBtnLp);
-    btnSteps.setOnClickListener(function () {
-      expandedMacroIds[macroId] = !expandedMacroIds[macroId];
-      stepsBox.setVisibility(
-        expandedMacroIds[macroId] ? android.view.View.VISIBLE : android.view.View.GONE
-      );
-      btnSteps.setText(expandedMacroIds[macroId] ? "닫기" : "단계");
+    const btnEdit = new android.widget.TextView(context);
+    btnEdit.setText("편집");
+    btnEdit.setTextSize(10);
+    btnEdit.setSingleLine(true);
+    btnEdit.setGravity(android.view.Gravity.CENTER);
+    setTextColorSafe(btnEdit, COLORS.textPrimary);
+    applyBackgroundDrawable(btnEdit, COLORS.elevatedStrong, 8);
+    const editBtnLp = new android.widget.LinearLayout.LayoutParams(dpToPx(40), dpToPx(30));
+    editBtnLp.setMargins(0, 0, dpToPx(4), 0);
+    btnEdit.setLayoutParams(editBtnLp);
+    btnEdit.setOnClickListener(function () {
+      openMacroEditor(macroId);
     });
 
     const btnPlay = new android.widget.TextView(context);
@@ -1531,11 +1573,173 @@ function createFloatingPanel(deps) {
     });
 
     topRow.addView(infoCol);
-    topRow.addView(btnSteps);
+    topRow.addView(btnEdit);
     topRow.addView(btnPlay);
     topRow.addView(btnDelete);
     card.addView(topRow);
-    card.addView(stepsBox);
+    return card;
+  }
+
+  function buildEditableStepCardView(step, stepIndex) {
+    const isExpanded = Boolean(expandedStepIndices[stepIndex]);
+    const isDropdownOpen = openDropdownStepIndex === stepIndex;
+
+    const card = new android.widget.LinearLayout(context);
+    card.setOrientation(android.widget.LinearLayout.VERTICAL);
+    applyBackgroundDrawable(
+      card,
+      COLORS.elevated,
+      10,
+      1,
+      isExpanded ? COLORS.blueDot : COLORS.border
+    );
+    card.setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8));
+    const cardLp = new android.widget.LinearLayout.LayoutParams(
+      android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+    );
+    cardLp.setMargins(0, 0, 0, dpToPx(6));
+    card.setLayoutParams(cardLp);
+
+    const headerRow = new android.widget.LinearLayout(context);
+    headerRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+    headerRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+    headerRow.setOnClickListener(function () {
+      toggleEditStepExpanded(stepIndex);
+    });
+
+    const titleTv = new android.widget.TextView(context);
+    titleTv.setText(floatingDrag.formatMacroStepLabel(step, stepIndex));
+    titleTv.setTextSize(11);
+    titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
+    titleTv.setSingleLine(!isExpanded);
+    if (!isExpanded && android.text && android.text.TextUtils && android.text.TextUtils.TruncateAt) {
+      titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+    setTextColorSafe(titleTv, COLORS.textPrimary);
+    const titleLp = new android.widget.LinearLayout.LayoutParams(
+      0,
+      android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+      1
+    );
+    titleLp.setMargins(0, 0, dpToPx(6), 0);
+    titleTv.setLayoutParams(titleLp);
+
+    const arrowTv = new android.widget.TextView(context);
+    arrowTv.setText(isExpanded ? "▴" : "▾");
+    arrowTv.setTextSize(12);
+    setTextColorSafe(arrowTv, COLORS.textSecondary);
+
+    headerRow.addView(titleTv);
+    headerRow.addView(arrowTv);
+    card.addView(headerRow);
+
+    if (isExpanded) {
+      const detailTv = new android.widget.TextView(context);
+      detailTv.setText(floatingDrag.formatMacroStepDetails(step));
+      detailTv.setTextSize(10);
+      setTextColorSafe(detailTv, COLORS.textMuted);
+      applyBackgroundDrawable(detailTv, COLORS.inset, 8, 1, COLORS.border);
+      detailTv.setPadding(dpToPx(8), dpToPx(6), dpToPx(8), dpToPx(6));
+      const detailLp = new android.widget.LinearLayout.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+      );
+      detailLp.setMargins(0, dpToPx(8), 0, 0);
+      detailTv.setLayoutParams(detailLp);
+      card.addView(detailTv);
+
+      if (step && step.type === "input") {
+        const currentMethod =
+          String(step.inputMethod || "").trim().toLowerCase() === "keyboard" ? "keyboard" : "inject";
+
+        const editRow = new android.widget.LinearLayout(context);
+        editRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        editRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        const editRowLp = new android.widget.LinearLayout.LayoutParams(
+          android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+          android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        editRowLp.setMargins(0, dpToPx(8), 0, 0);
+        editRow.setLayoutParams(editRowLp);
+
+        const labelTv = new android.widget.TextView(context);
+        labelTv.setText("입력 방식");
+        labelTv.setTextSize(10);
+        labelTv.setTypeface(null, android.graphics.Typeface.BOLD);
+        setTextColorSafe(labelTv, COLORS.textSecondary);
+        const labelLp = new android.widget.LinearLayout.LayoutParams(
+          android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+          android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        labelLp.setMargins(0, 0, dpToPx(8), 0);
+        labelTv.setLayoutParams(labelLp);
+
+        const dropdownBtn = new android.widget.TextView(context);
+        const currentLabel =
+          currentMethod === "keyboard" ? "keyboard (소프트키)" : "inject (붙여넣기)";
+        dropdownBtn.setText(`${currentLabel} ${isDropdownOpen ? "▴" : "▾"}`);
+        dropdownBtn.setTextSize(10);
+        dropdownBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        dropdownBtn.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        setTextColorSafe(dropdownBtn, "#FFFFFF");
+        applyBackgroundDrawable(dropdownBtn, COLORS.elevatedStrong, 8, 1, COLORS.border);
+        dropdownBtn.setPadding(dpToPx(10), dpToPx(6), dpToPx(10), dpToPx(6));
+        const ddBtnLp = new android.widget.LinearLayout.LayoutParams(
+          0,
+          android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+          1
+        );
+        dropdownBtn.setLayoutParams(ddBtnLp);
+        dropdownBtn.setOnClickListener(function () {
+          openDropdownStepIndex = isDropdownOpen ? -1 : stepIndex;
+          renderMacroList();
+        });
+
+        editRow.addView(labelTv);
+        editRow.addView(dropdownBtn);
+        card.addView(editRow);
+
+        if (isDropdownOpen) {
+          const menuBox = new android.widget.LinearLayout(context);
+          menuBox.setOrientation(android.widget.LinearLayout.VERTICAL);
+          applyBackgroundDrawable(menuBox, COLORS.modalCard, 8, 1, COLORS.modalBorder);
+          menuBox.setPadding(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4));
+          const menuLp = new android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+          );
+          menuLp.setMargins(0, dpToPx(4), 0, 0);
+          menuBox.setLayoutParams(menuLp);
+
+          const methodOptions = [
+            { value: "keyboard", label: "keyboard (소프트키)" },
+            { value: "inject", label: "inject (붙여넣기)" }
+          ];
+          for (let m = 0; m < methodOptions.length; m += 1) {
+            const opt = methodOptions[m];
+            const selected = currentMethod === opt.value;
+            const optTv = new android.widget.TextView(context);
+            optTv.setText((selected ? "✓ " : "   ") + opt.label);
+            optTv.setTextSize(10);
+            if (selected) {
+              optTv.setTypeface(null, android.graphics.Typeface.BOLD);
+              applyBackgroundDrawable(optTv, COLORS.primary, 6);
+              setTextColorSafe(optTv, "#FFFFFF");
+            } else {
+              setTextColorSafe(optTv, COLORS.textPrimary);
+            }
+            optTv.setPadding(dpToPx(8), dpToPx(7), dpToPx(8), dpToPx(7));
+            optTv.setOnClickListener(function () {
+              updateEditingStepInputMethod(stepIndex, opt.value);
+            });
+            menuBox.addView(optTv);
+          }
+          card.addView(menuBox);
+        }
+      }
+    }
+
     return card;
   }
 
@@ -1543,11 +1747,38 @@ function createFloatingPanel(deps) {
     if (!floatWin) {
       return;
     }
+    const editingMacro = editingMacroId ? findMacroById(editingMacroId) : null;
+    if (editingMacroId && !editingMacro) {
+      editingMacroId = "";
+      expandedStepIndices = {};
+      openDropdownStepIndex = -1;
+    }
+    const isEditing = Boolean(editingMacro);
+
     runUi(function () {
       try {
         if (floatWin.tabMacro) {
           floatWin.tabMacro.setText(`매크로 (${macrosList.length})`);
         }
+
+        if (typeof android !== "undefined" && android.view && android.view.View) {
+          const VISIBLE = android.view.View.VISIBLE;
+          const GONE = android.view.View.GONE;
+          if (floatWin.macroActionRow) {
+            floatWin.macroActionRow.setVisibility(isEditing ? GONE : VISIBLE);
+          }
+          if (floatWin.macroGuideRow) {
+            floatWin.macroGuideRow.setVisibility(isEditing ? GONE : VISIBLE);
+          }
+          if (floatWin.macroEditHeader) {
+            floatWin.macroEditHeader.setVisibility(isEditing ? VISIBLE : GONE);
+          }
+        }
+
+        if (isEditing && floatWin.tvEditMacroTitle) {
+          floatWin.tvEditMacroTitle.setText(String(editingMacro.name || editingMacro.id));
+        }
+
         const container = floatWin.macroListBox;
         if (
           !container ||
@@ -1560,6 +1791,31 @@ function createFloatingPanel(deps) {
           return;
         }
         container.removeAllViews();
+
+        if (isEditing) {
+          const steps = Array.isArray(editingMacro.steps) ? editingMacro.steps : [];
+          if (steps.length === 0) {
+            const noStepsTv = new android.widget.TextView(context);
+            noStepsTv.setText("저장된 단계가 없습니다.");
+            noStepsTv.setTextSize(11);
+            setTextColorSafe(noStepsTv, COLORS.textSecondary);
+            noStepsTv.setPadding(dpToPx(8), dpToPx(20), dpToPx(8), dpToPx(20));
+            noStepsTv.setGravity(android.view.Gravity.CENTER);
+            container.addView(noStepsTv);
+            return;
+          }
+          for (let s = 0; s < steps.length; s += 1) {
+            try {
+              container.addView(buildEditableStepCardView(steps[s], s));
+            } catch (stepCardErr) {
+              appendLog(
+                "[UI 오류] 단계 카드 표시 실패: " +
+                  ((stepCardErr && stepCardErr.message) || String(stepCardErr))
+              );
+            }
+          }
+          return;
+        }
 
         if (macrosList.length === 0) {
           const emptyTv = new android.widget.TextView(context);
@@ -1928,6 +2184,7 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnRecordDemo, COLORS.primary, 10);
     applyBackgroundDrawable(created.btnExitApp, COLORS.danger, 10);
     applyBackgroundDrawable(created.btnRefreshMacros, COLORS.elevatedStrong, 8);
+    applyBackgroundDrawable(created.btnEditMacroBack, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.tvAnalysisMeta, COLORS.elevated, 8);
     applyBackgroundDrawable(created.analysisScroll, COLORS.inset, 10, 1, COLORS.border);
     applyBackgroundDrawable(created.exitConfirmCard, COLORS.modalCard, 14, 1, COLORS.modalBorder);
@@ -2023,13 +2280,17 @@ function createFloatingPanel(deps) {
       '        <text id="tabAnalysis" text="로그" w="0" layout_weight="1" h="28" gravity="center" singleLine="true" ellipsize="end" clickable="true" textColor="#CBD5E1" textSize="11sp"/>' +
       "      </horizontal>" +
       '      <vertical id="tabContentMacro" w="*" h="0" layout_weight="1" padding="12">' +
-      '        <horizontal w="*" h="36" marginBottom="8" gravity="center_vertical">' +
+      '        <horizontal id="macroActionRow" w="*" h="36" marginBottom="8" gravity="center_vertical">' +
       '          <text id="btnRecordDemo" text="● 녹화" w="0" layout_weight="1" h="36" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold" marginRight="6"/>' +
       '          <text id="btnExitApp" text="종료" w="58" h="36" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="12sp" textStyle="bold"/>' +
       "        </horizontal>" +
-      '        <horizontal w="*" marginBottom="6" gravity="center_vertical">' +
+      '        <horizontal id="macroGuideRow" w="*" marginBottom="6" gravity="center_vertical">' +
       '          <text id="tvMacroGuide" text="저장된 매크로 그대로 재생 (화면 변경 시 Decision-1 복구)" w="0" layout_weight="1" textColor="#9CA3AF" textSize="10sp" singleLine="true" ellipsize="end" marginRight="6"/>' +
       '          <text id="btnRefreshMacros" text="새로고침" h="26" paddingLeft="8" paddingRight="8" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="10sp"/>' +
+      "        </horizontal>" +
+      '        <horizontal id="macroEditHeader" visibility="gone" w="*" h="36" marginBottom="8" gravity="center_vertical">' +
+      '          <text id="tvEditMacroTitle" text="" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="8"/>' +
+      '          <text id="btnEditMacroBack" text="뒤로" w="56" h="32" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "        </horizontal>" +
       '        <scroll id="macroListScroll" w="*" h="0" layout_weight="1">' +
       '          <vertical id="macroListBox" w="*"/>' +
@@ -2208,6 +2469,11 @@ function createFloatingPanel(deps) {
     if (created.btnRefreshMacros && typeof created.btnRefreshMacros.on === "function") {
       created.btnRefreshMacros.on("click", function () {
         onRefreshMacros();
+      });
+    }
+    if (created.btnEditMacroBack && typeof created.btnEditMacroBack.on === "function") {
+      created.btnEditMacroBack.on("click", function () {
+        closeMacroEditor();
       });
     }
 
@@ -2713,6 +2979,10 @@ function createFloatingPanel(deps) {
     showResult: showResult,
     setContextInfo: setContextInfo,
     setMacros: setMacros,
+    openMacroEditor: openMacroEditor,
+    closeMacroEditor: closeMacroEditor,
+    toggleEditStepExpanded: toggleEditStepExpanded,
+    updateEditingStepInputMethod: updateEditingStepInputMethod,
     appendLog: appendLog,
     getLogs: function () {
       return executionLogs.slice();
@@ -2747,6 +3017,8 @@ function createFloatingPanel(deps) {
         lastDumpText: lastDumpText,
         logCount: executionLogs.length,
         macroCount: macrosList.length,
+        editingMacroId: editingMacroId,
+        expandedStepIndices: Object.assign({}, expandedStepIndices),
         stopPending: stopPending,
         result: currentResult
       };

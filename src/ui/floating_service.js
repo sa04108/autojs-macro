@@ -1014,6 +1014,28 @@ function createFloatingServiceController(adapter, deps) {
         }
         adapter.toast(removed ? "저장된 매크로를 삭제했습니다." : "매크로를 찾을 수 없습니다.");
       },
+      onUpdateMacro: function (updatedMacro) {
+        if (!updatedMacro || typeof updatedMacro !== "object" || !updatedMacro.id) {
+          return false;
+        }
+        try {
+          macroRepo.save(updatedMacro);
+          if (panel && typeof panel.setMacros === "function") {
+            panel.setMacros(macroRepo.list());
+          }
+          logger.info("macro_updated", {
+            macroId: updatedMacro.id,
+            steps: Array.isArray(updatedMacro.steps) ? updatedMacro.steps.length : 0
+          });
+          adapter.toast("매크로 설정을 저장했습니다.");
+          return true;
+        } catch (updateErr) {
+          const errMsg = (updateErr && updateErr.message) || String(updateErr);
+          logger.warn("macro_update_failed", { macroId: updatedMacro.id, reason: errMsg });
+          adapter.toast("매크로 저장 실패: " + errMsg);
+          return false;
+        }
+      },
       onRefreshMacros: function () {
         if (panel && typeof panel.setMacros === "function") {
           panel.setMacros(macroRepo.list());
