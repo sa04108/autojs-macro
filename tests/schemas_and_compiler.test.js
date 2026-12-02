@@ -13,9 +13,7 @@ const {
   normalizeSelectorFromSnapshot,
   stripVolatileNodeIndex,
   extractTemplateParamNames,
-  countAiSteps,
-  compileTraceToMacro,
-  compileHybridMacroFromAiOutput
+  compileTraceToMacro
 } = require("../src/core/macro_compiler");
 const {
   sanitizeMacroId,
@@ -364,70 +362,6 @@ test("macro_repo falls back to storage mirror when file write fails or throws", 
   assert.equal(repo.list().length, 1);
   assert.equal(repo.remove("fallback_macro_1"), true);
   assert.equal(repo.list().length, 0);
-});
-
-test("ai_step is allowed in macro definitions but rejected in real-time agent steps, and compileHybridMacroFromAiOutput compiles valid hybrid macro", () => {
-  // Real-time agent step must reject ai_step
-  const agentStepRes = validateAction({
-    type: "ai_step",
-    instruction: "화면에서 정산 금액을 계산해 입력한다"
-  });
-  assert.equal(agentStepRes.valid, false);
-
-  // Macro step accepts ai_step
-  const macroStepRes = validateAction(
-    {
-      type: "ai_step",
-      instruction: "화면에서 정산 금액을 계산해 입력한다",
-      maxSteps: 6
-    },
-    { forbidNodeIndex: true, allowMacroSteps: true }
-  );
-  assert.equal(macroStepRes.valid, true);
-
-  const compiled = compileHybridMacroFromAiOutput({
-    aiData: {
-      name: "정산 하이브리드 매크로",
-      params: [{ name: "totalAmount", type: "number", required: true }],
-      stepsJson: JSON.stringify([
-        {
-          type: "tap",
-          selector: { id: "btn_start", nodeIndex: 3 },
-          expectedScreenAnchors: ["홈", "정산하기"]
-        },
-        {
-          type: "ai_step",
-          instruction: "잔액을 읽고 {{totalAmount}}원 균등 정산 금액을 입력해줘",
-          maxSteps: 10,
-          stopCondition: "확인 버튼이 활성화될 때"
-        },
-        {
-          type: "tap",
-          selector: { text: "확인" }
-        }
-      ])
-    },
-    demonstration: {
-      id: "demo_meal_1",
-      title: "식권 정산 녹화",
-      targetPackage: "com.example.meal",
-      steps: [{ seq: 1, eventType: "tap" }]
-    },
-    guidance: "금액 입력 구간에서 AI가 균등 정산 계산",
-    now: 1700000123000
-  });
-
-  assert.equal(compiled.schemaVersion, MACRO_SCHEMA_VERSION);
-  assert.equal(compiled.targetPackage, "com.example.meal");
-  assert.equal(compiled.sourceDemoId, "demo_meal_1");
-  assert.equal(compiled.aiGuidance, "금액 입력 구간에서 AI가 균등 정산 계산");
-  assert.equal(compiled.steps[0].selector.nodeIndex, undefined);
-  assert.deepEqual(compiled.steps[0].expectedScreenAnchors, ["홈", "정산하기"]);
-  assert.equal(compiled.steps[1].type, "ai_step");
-  assert.equal(compiled.steps[1].maxSteps, 10);
-  assert.equal(countAiSteps(compiled), 1);
-  assert.equal(compiled.params.some((p) => p.name === "totalAmount"), true);
-  assert.equal(validateMacroDefinition(compiled).valid, true);
 });
 
 test("validateAction validates input.inputMethod and compiler preserves valid inputMethod", () => {

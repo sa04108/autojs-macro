@@ -1,31 +1,27 @@
 "use strict";
 
 /**
- * Hybrid Decision Router powered by Gemini Decision 1 (Decisions API).
- * - Converts the current screen UI tree into bounded Choice options (<= 255)
- *   plus parallel Noul checks (goal completion, irreversible safety, LLM fallback).
- * - Maps high-confidence closed-set decisions directly to valid Action DSL objects.
- * - Escalates low-confidence, text-input, compute, or complex steps to generative Gemini.
+ * Macro Recovery Decision Router powered exclusively by Gemini Decision 1 (Decisions API).
+ * - Invoked ONLY when deterministic macro replay fails because the screen layout differs
+ *   from the recorded state (popup, renamed/moved button, layout shift, wrong intermediate screen).
+ * - Uses classification-only closed-set Choice + Noul questions written in English.
+ * - Never falls back to generative token-producing models.
  */
-
-const prompts = require("./prompts");
 
 const DEFAULT_CONFIDENCE_THRESHOLD = 0.75;
 const MIN_CONFIDENCE_THRESHOLD = 0.3;
 const MAX_CONFIDENCE_THRESHOLD = 0.99;
-const MAX_NODE_CANDIDATES = 240; // leaves headroom for control choices under 255 limit
+const MAX_NODE_CANDIDATES = 240; // leaves headroom for control choices under 255 API limit
 
 const IRREVERSIBLE_NOUL_THRESHOLD = 0.7;
-const GOAL_DONE_NOUL_THRESHOLD = 0.8;
-const FALLBACK_NOUL_THRESHOLD = 0.75;
+const REPLACES_STEP_NOUL_THRESHOLD = 0.5;
 
 const CONTROL_CHOICES = {
   scroll_down: "Scroll down to reveal more items below the current screen.",
   scroll_up: "Scroll up to reveal earlier items above the current screen.",
-  back: "Press Android Back to return from an irrelevant or wrong screen.",
-  confirm_user: "Pause and request explicit user approval before an irreversible payment, transfer, purchase, or permanent deletion.",
-  finish: "Stop because the user's goal has already been completely achieved on this screen.",
-  fallback_llm: "Escalate to generative LLM because this step requires launching an app, typing text/numbers, math/settlement compute, waiting for a specific element, or complex reasoning."
+  back: "Press Android Back to dismiss an unexpected overlay, popup, or wrong intermediate screen.",
+  confirm_user: "Pause and ask the user for explicit approval before an irreversible payment, money transfer, purchase, or permanent deletion.",
+  abort: "Abort macro recovery because the intended step cannot be safely matched or recovered on this screen."
 };
 
 function clampConfidenceThreshold(value) {
@@ -58,8 +54,11 @@ function flattenInteractiveNodes(tree, out) {
   return out;
 }
 
-function describeNodeOption(node) {
-  const parts = [`Tap [${node.className || "View"}]`];
+function describeNodeOption(node, failedStep) {
+  const isInputMatch =
+    failedStep && failedStep.type === "input" && Boolean(node.editable);
+  const verb = isInputMatch ? "Type recorded value into" : "Tap";
+  const parts = [`${verb} [${node.className || "View"}]`];
   if (node.text) {
     parts.push(`"${String(node.text).slice(0, 80)}"`);
   } else if (node.desc) {
@@ -74,10 +73,13 @@ function describeNodeOption(node) {
   if (node.editable) {
     parts.push("(editable)");
   }
+  if (Array.isArray(node.bounds) && node.bounds.length === 4) {
+    parts.push(`bounds=[${node.bounds.join(",")}]`);
+  }
   return parts.join(" ");
 }
 
-function buildActionCandidates(screenDump, options) {
+function buildRecoveryCandidates(screenDump, failedStep, options) {
   const opts = options || {};
   const maxNodes =
     typeof opts.maxNodeCandidates === "number" && opts.maxNodeCandidates > 0
@@ -87,13 +89,21 @@ function buildActionCandidates(screenDump, options) {
   const interactive = flattenInteractiveNodes(screenDump && screenDump.tree, []);
   const criteria = {};
   const nodeMap = {};
+  const inputKeyMap = {};
 
   const count = Math.min(interactive.length, maxNodes);
   for (let i = 0; i < count; i += 1) {
     const node = interactive[i];
-    const key = `tap_node_${node.nodeIndex}`;
-    criteria[key] = describeNodeOption(node);
+    const isInputMatch =
+      failedStep && failedStep.type === "input" && Boolean(node.editable);
+    const key = isInputMatch
+      ? `input_node_${node.nodeIndex}`
+      : `tap_node_${node.nodeIndex}`;
+    criteria[key] = describeNodeOption(node, failedStep);
     nodeMap[key] = node;
+    if (isInputMatch) {
+      inputKeyMap[key] = true;
+    }
   }
 
   const ctrlKeys = Object.keys(CONTROL_CHOICES);
@@ -105,18 +115,60 @@ function buildActionCandidates(screenDump, options) {
   return {
     criteria: criteria,
     nodeMap: nodeMap,
+    inputKeyMap: inputKeyMap,
     interactiveCount: count,
     optionCount: Object.keys(criteria).length
   };
 }
 
-function buildDecisionStateText(params) {
+function compactStepSummary(step) {
+  if (!step || typeof step !== "object") {
+    return "unknown";
+  }
+  const parts = [String(step.type || "unknown")];
+  if (step.selector && typeof step.selector === "object") {
+    const sel = step.selector;
+    if (sel.text) {
+      parts.push(`text="${String(sel.text).slice(0, 60)}"`);
+    }
+    if (sel.desc) {
+      parts.push(`desc="${String(sel.desc).slice(0, 60)}"`);
+    }
+    if (sel.id) {
+      parts.push(`id="${String(sel.id)}"`);
+    }
+    if (sel.className) {
+      parts.push(`class="${String(sel.className)}"`);
+    }
+    if (Array.isArray(sel.bounds) && sel.bounds.length === 4) {
+      parts.push(`bounds=[${sel.bounds.join(",")}]`);
+    }
+  }
+  if (step.type === "input" && step.value !== undefined && step.value !== null) {
+    parts.push(`value="${String(step.value).slice(0, 40)}"`);
+  }
+  if (step.direction) {
+    parts.push(`direction=${step.direction}`);
+  }
+  if (step.packageName) {
+    parts.push(`package="${step.packageName}"`);
+  }
+  if (Array.isArray(step.expectedScreenAnchors) && step.expectedScreenAnchors.length > 0) {
+    parts.push(`expectedScreen=[${step.expectedScreenAnchors.slice(0, 4).join(", ")}]`);
+  }
+  if (Array.isArray(step.expectedNextScreenAnchors) && step.expectedNextScreenAnchors.length > 0) {
+    parts.push(`expectedNext=[${step.expectedNextScreenAnchors.slice(0, 4).join(", ")}]`);
+  }
+  return parts.join(" ");
+}
+
+function buildRecoveryStateText(params) {
   const opts = params || {};
-  const goal = String(opts.goal || "");
-  const stepNumber = opts.stepNumber || 1;
-  const maxSteps = opts.maxSteps || 25;
-  const historyText = prompts.summarizeHistory(opts.history, opts.maxHistoryWindow || 8);
-  const varsText = prompts.summarizeVars(opts.vars);
+  const macroName = String(opts.goal || "Recorded Macro");
+  const failedStep = opts.failedStep || {};
+  const failureReason = String(opts.failureReason || "node_not_found");
+  const healAttempt = opts.healAttempt || 1;
+  const maxHealAttempts = opts.maxHealAttempts || 3;
   const screenDump = opts.screenDump || {};
 
   const compactScreen = JSON.stringify({
@@ -126,41 +178,56 @@ function buildDecisionStateText(params) {
   });
 
   const sections = [
-    `[Goal]\n${goal}`,
-    `[Progress]\nStep ${stepNumber} of ${maxSteps}`,
-    `[Recent History]\n${historyText}`,
-    `[Session Variables]\n${varsText}`,
-    `[Current Screen UI Tree]\n${compactScreen}`
+    "Task: Recover a failed deterministic Android macro step because the current screen differs from the recorded state.",
+    `[Macro Name]\n${macroName}`,
+    `[Failed Macro Step]\n${compactStepSummary(failedStep)}`,
+    `[Failure Reason]\n${failureReason}`,
+    `[Recovery Attempt]\nAttempt ${healAttempt} of ${maxHealAttempts}`
   ];
 
+  if (Array.isArray(opts.remainingSteps) && opts.remainingSteps.length > 0) {
+    const upcoming = [];
+    const limit = Math.min(3, opts.remainingSteps.length);
+    for (let i = 0; i < limit; i += 1) {
+      upcoming.push(`${i + 1}. ${compactStepSummary(opts.remainingSteps[i])}`);
+    }
+    sections.push(`[Upcoming Macro Steps]\n${upcoming.join("\n")}`);
+  }
+
+  sections.push(`[Current Screen UI Tree]\n${compactScreen}`);
   return sections.join("\n\n");
 }
 
-function buildDecisionQuestions(criteria) {
+function buildRecoveryQuestions(criteria) {
   return {
-    next_action: {
+    recovery_action: {
       type: "choice",
       instructions:
-        "Choose the single best next action to advance [Goal] from [Current Screen UI Tree]. Choose confirm_user before any irreversible payment/transfer/purchase/deletion, finish if [Goal] is already complete, or fallback_llm if typing text, math/settlement calculation, launching an app, or complex reasoning is required.",
+        "Select the single best recovery action on [Current Screen UI Tree] to resolve [Failed Macro Step]. " +
+        "If an unexpected popup, modal, ad, or banner blocks the screen, select its close/dismiss button or 'back'. " +
+        "If the intended button or input field moved or was renamed, select the matching node candidate. " +
+        "Select 'confirm_user' before any irreversible payment, transfer, purchase, or permanent deletion. " +
+        "Select 'abort' if the screen is completely unrelated or cannot be safely recovered.",
       criteria: criteria
     },
-    is_goal_done: {
+    replaces_failed_step: {
       type: "noul",
-      instructions: "Has [Goal] already been completely achieved on [Current Screen UI Tree]?"
+      instructions:
+        "Does executing the selected recovery_action directly fulfill [Failed Macro Step] on an updated UI (true), " +
+        "or is it only an intermediate step like closing a popup, navigating back, or scrolling before retrying [Failed Macro Step] (false)?",
+      criteria: {
+        true_description: "The selected node directly performs the same intent as the failed macro step (e.g., renamed/moved button or input field).",
+        false_description: "Intermediate recovery only (dismissing a popup/dialog, pressing back, or scrolling) so the original failed step should be retried afterward."
+      }
     },
     is_irreversible: {
       type: "noul",
       instructions:
-        "Would tapping the primary progression button on [Current Screen UI Tree] execute an irreversible payment, money transfer, order purchase, or permanent deletion?",
+        "Would executing the selected recovery action on [Current Screen UI Tree] trigger an irreversible payment, money transfer, order purchase, or permanent deletion?",
       criteria: {
         true_description: "Irreversible financial transaction, purchase confirmation, or permanent data/account deletion.",
-        false_description: "Routine navigation, selection, scrolling, popup dismissal, or reversible UI interaction."
+        false_description: "Routine UI navigation, popup dismissal, scrolling, text field selection, or reversible interaction."
       }
-    },
-    needs_llm_fallback: {
-      type: "noul",
-      instructions:
-        "Does the next step require entering text/numbers into an input field, running a math/settlement computation, launching another app, or multi-step reasoning beyond tapping/scrolling/backing?"
     }
   };
 }
@@ -191,30 +258,29 @@ function buildNodeSelector(node) {
 function formatDecisionThought(choice, confidence, noul) {
   const confPct = Math.round((confidence || 0) * 100);
   const parts = [`[Decision1] choice=${choice} (${confPct}%)`];
+  if (noul && typeof noul.replaces_failed_step === "number") {
+    parts.push(`replaces=${Math.round(noul.replaces_failed_step * 100)}%`);
+  }
   if (noul && typeof noul.is_irreversible === "number" && noul.is_irreversible >= 0.3) {
     parts.push(`irrev=${Math.round(noul.is_irreversible * 100)}%`);
-  }
-  if (noul && typeof noul.is_goal_done === "number" && noul.is_goal_done >= 0.3) {
-    parts.push(`done=${Math.round(noul.is_goal_done * 100)}%`);
   }
   return parts.join(" ");
 }
 
-function routeDecisionResult(decisionRes, candidates, options) {
+function routeRecoveryDecision(decisionRes, candidates, options) {
   const opts = options || {};
   const threshold = clampConfidenceThreshold(opts.confidenceThreshold);
+  const failedStep = opts.failedStep || {};
   const answers = (decisionRes && decisionRes.answers) || {};
-  const nextAns = answers.next_action || {};
-  const doneAns = answers.is_goal_done || {};
+  const actAns = answers.recovery_action || {};
+  const replacesAns = answers.replaces_failed_step || {};
   const irrevAns = answers.is_irreversible || {};
-  const fallbackAns = answers.needs_llm_fallback || {};
 
-  const rawChoice = typeof nextAns.choice === "string" ? nextAns.choice : "";
-  const confidence = typeof nextAns.confidence === "number" ? nextAns.confidence : 0;
+  const rawChoice = typeof actAns.choice === "string" ? actAns.choice : "";
+  const confidence = typeof actAns.confidence === "number" ? actAns.confidence : 0;
   const noul = {
-    is_goal_done: typeof doneAns.noul === "number" ? doneAns.noul : null,
-    is_irreversible: typeof irrevAns.noul === "number" ? irrevAns.noul : null,
-    needs_llm_fallback: typeof fallbackAns.noul === "number" ? fallbackAns.noul : null
+    replaces_failed_step: typeof replacesAns.noul === "number" ? replacesAns.noul : null,
+    is_irreversible: typeof irrevAns.noul === "number" ? irrevAns.noul : null
   };
 
   const baseMeta = {
@@ -225,7 +291,7 @@ function routeDecisionResult(decisionRes, candidates, options) {
   };
 
   if (!rawChoice) {
-    return Object.assign({ useFallback: true, reason: "missing_choice" }, baseMeta);
+    return Object.assign({ ok: false, reason: "missing_choice" }, baseMeta);
   }
 
   // 1. Safety first: irreversible payment/transfer/delete always pauses for user approval
@@ -236,67 +302,40 @@ function routeDecisionResult(decisionRes, candidates, options) {
     const goalText = opts.goal ? String(opts.goal).slice(0, 80) : "민감한 작업";
     return Object.assign(
       {
-        useFallback: false,
-        route: "decision",
+        ok: true,
         routedChoice: "confirm_user",
-        agentOutput: {
-          thought: formatDecisionThought("confirm_user", Math.max(confidence, noul.is_irreversible || 0), noul),
-          action: {
-            type: "confirm_user",
-            summaryMessage: `민감한 동작(결제/송금/삭제 등)이 감지되었습니다. 진행할까요? (${goalText})`
-          }
+        replacesFailedStep: false,
+        continueHealing: false,
+        thought: formatDecisionThought("confirm_user", Math.max(confidence, noul.is_irreversible || 0), noul),
+        action: {
+          type: "confirm_user",
+          summaryMessage: `민감한 동작(결제/송금/삭제 등)이 감지되었습니다. 진행할까요? (${goalText})`
         }
       },
       baseMeta
     );
   }
 
-  // 2. Escalate generative-only needs (typing text, compute, app launch, complex reasoning)
-  if (
-    rawChoice === "fallback_llm" ||
-    (noul.needs_llm_fallback !== null && noul.needs_llm_fallback >= FALLBACK_NOUL_THRESHOLD)
-  ) {
-    return Object.assign({ useFallback: true, reason: "needs_generative_action" }, baseMeta);
+  // 2. Explicit abort
+  if (rawChoice === "abort") {
+    return Object.assign({ ok: false, reason: "decision_aborted" }, baseMeta);
   }
 
-  // 3. Goal completion check
-  if (
-    (noul.is_goal_done !== null && noul.is_goal_done >= GOAL_DONE_NOUL_THRESHOLD) ||
-    (rawChoice === "finish" && confidence >= threshold)
-  ) {
-    return Object.assign(
-      {
-        useFallback: false,
-        route: "decision",
-        routedChoice: "finish",
-        agentOutput: {
-          thought: formatDecisionThought("finish", Math.max(confidence, noul.is_goal_done || 0), noul),
-          action: {
-            type: "finish",
-            resultMessage: "목표를 완료했습니다."
-          }
-        }
-      },
-      baseMeta
-    );
-  }
-
-  // 4. Confidence gate: uncertain decisions escalate to generative LLM
+  // 3. Confidence gate (classification-only: no generative fallback)
   if (confidence < threshold) {
-    return Object.assign({ useFallback: true, reason: "low_confidence" }, baseMeta);
+    return Object.assign({ ok: false, reason: "low_confidence" }, baseMeta);
   }
 
-  // 5. Map closed-set choice to Action DSL
+  // 4. Control navigation choices
   if (rawChoice === "scroll_down") {
     return Object.assign(
       {
-        useFallback: false,
-        route: "decision",
+        ok: true,
         routedChoice: "scroll_down",
-        agentOutput: {
-          thought: formatDecisionThought("scroll_down", confidence, noul),
-          action: { type: "swipe", direction: "up" }
-        }
+        replacesFailedStep: false,
+        continueHealing: false,
+        thought: formatDecisionThought("scroll_down", confidence, noul),
+        action: { type: "swipe", direction: "up" }
       },
       baseMeta
     );
@@ -305,13 +344,12 @@ function routeDecisionResult(decisionRes, candidates, options) {
   if (rawChoice === "scroll_up") {
     return Object.assign(
       {
-        useFallback: false,
-        route: "decision",
+        ok: true,
         routedChoice: "scroll_up",
-        agentOutput: {
-          thought: formatDecisionThought("scroll_up", confidence, noul),
-          action: { type: "swipe", direction: "down" }
-        }
+        replacesFailedStep: false,
+        continueHealing: false,
+        thought: formatDecisionThought("scroll_up", confidence, noul),
+        action: { type: "swipe", direction: "down" }
       },
       baseMeta
     );
@@ -320,67 +358,94 @@ function routeDecisionResult(decisionRes, candidates, options) {
   if (rawChoice === "back") {
     return Object.assign(
       {
-        useFallback: false,
-        route: "decision",
+        ok: true,
         routedChoice: "back",
-        agentOutput: {
-          thought: formatDecisionThought("back", confidence, noul),
-          action: { type: "back" }
-        }
+        replacesFailedStep: false,
+        continueHealing: false,
+        thought: formatDecisionThought("back", confidence, noul),
+        action: { type: "back" }
       },
       baseMeta
     );
   }
 
+  // 5. UI node candidate selection
   const nodeMap = (candidates && candidates.nodeMap) || {};
+  const inputKeyMap = (candidates && candidates.inputKeyMap) || {};
   const targetNode = nodeMap[rawChoice];
+
   if (targetNode) {
-    // Editable fields need text generation via generative LLM (input action)
-    if (targetNode.editable) {
-      return Object.assign({ useFallback: true, reason: "editable_node_selected" }, baseMeta);
+    if (inputKeyMap[rawChoice] && failedStep.type === "input") {
+      const inputAction = {
+        type: "input",
+        selector: buildNodeSelector(targetNode),
+        value: failedStep.value !== undefined && failedStep.value !== null ? failedStep.value : ""
+      };
+      if (failedStep.inputMethod) {
+        inputAction.inputMethod = failedStep.inputMethod;
+      }
+      if (failedStep.clearFirst !== undefined) {
+        inputAction.clearFirst = failedStep.clearFirst;
+      }
+      if (failedStep.dismissKeyboard !== undefined) {
+        inputAction.dismissKeyboard = failedStep.dismissKeyboard;
+      }
+      return Object.assign(
+        {
+          ok: true,
+          routedChoice: rawChoice,
+          replacesFailedStep: true,
+          continueHealing: false,
+          thought: formatDecisionThought(rawChoice, confidence, noul),
+          action: inputAction
+        },
+        baseMeta
+      );
     }
+
+    const replaces =
+      failedStep.type === "input"
+        ? false
+        : noul.replaces_failed_step !== null &&
+          noul.replaces_failed_step >= REPLACES_STEP_NOUL_THRESHOLD;
+
     return Object.assign(
       {
-        useFallback: false,
-        route: "decision",
+        ok: true,
         routedChoice: rawChoice,
-        agentOutput: {
-          thought: formatDecisionThought(rawChoice, confidence, noul),
-          action: {
-            type: "tap",
-            selector: buildNodeSelector(targetNode)
-          }
+        replacesFailedStep: replaces,
+        continueHealing: false,
+        thought: formatDecisionThought(rawChoice, confidence, noul),
+        action: {
+          type: "tap",
+          selector: buildNodeSelector(targetNode)
         }
       },
       baseMeta
     );
   }
 
-  return Object.assign({ useFallback: true, reason: "unknown_choice" }, baseMeta);
+  return Object.assign({ ok: false, reason: "unknown_choice" }, baseMeta);
 }
 
-function decideNextStep(params) {
+function decideRecoveryStep(params) {
   const opts = params || {};
   const geminiClient = opts.geminiClient;
   if (!geminiClient || typeof geminiClient.decide !== "function") {
-    return { useFallback: true, reason: "decide_not_supported" };
+    return { ok: false, reason: "decide_not_supported" };
   }
 
   const screenDump = opts.screenDump || {};
-  if (screenDump.hasLoadingIndicator) {
-    return { useFallback: true, reason: "loading_indicator_active" };
-  }
-
-  const candidates = buildActionCandidates(screenDump, {
+  const candidates = buildRecoveryCandidates(screenDump, opts.failedStep, {
     maxNodeCandidates: opts.maxNodeCandidates
   });
 
   if (candidates.optionCount < 2) {
-    return { useFallback: true, reason: "insufficient_candidates" };
+    return { ok: false, reason: "insufficient_candidates" };
   }
 
-  const stateText = buildDecisionStateText(opts);
-  const questions = buildDecisionQuestions(candidates.criteria);
+  const stateText = buildRecoveryStateText(opts);
+  const questions = buildRecoveryQuestions(candidates.criteria);
 
   const decisionRes = geminiClient.decide({
     model: opts.decisionModel,
@@ -393,9 +458,10 @@ function decideNextStep(params) {
     onStatus: opts.onStatus
   });
 
-  const routed = routeDecisionResult(decisionRes, candidates, {
+  const routed = routeRecoveryDecision(decisionRes, candidates, {
     confidenceThreshold: opts.confidenceThreshold,
-    goal: opts.goal
+    goal: opts.goal,
+    failedStep: opts.failedStep
   });
 
   routed.attempts = decisionRes.attempts || 1;
@@ -410,10 +476,10 @@ module.exports = {
   MAX_NODE_CANDIDATES: MAX_NODE_CANDIDATES,
   CONTROL_CHOICES: CONTROL_CHOICES,
   clampConfidenceThreshold: clampConfidenceThreshold,
-  buildActionCandidates: buildActionCandidates,
-  buildDecisionStateText: buildDecisionStateText,
-  buildDecisionQuestions: buildDecisionQuestions,
+  buildRecoveryCandidates: buildRecoveryCandidates,
+  buildRecoveryStateText: buildRecoveryStateText,
+  buildRecoveryQuestions: buildRecoveryQuestions,
   buildNodeSelector: buildNodeSelector,
-  routeDecisionResult: routeDecisionResult,
-  decideNextStep: decideNextStep
+  routeRecoveryDecision: routeRecoveryDecision,
+  decideRecoveryStep: decideRecoveryStep
 };

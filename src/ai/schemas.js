@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Action DSL & Macro JSON Schema Definitions and Runtime Validators.
+ * Action DSL & Macro JSON Schema Validators.
  * - Enforces whitelist-only compute operations (no dynamic code execution).
  * - Forbids volatile nodeIndex in saved Macro definitions (schemaVersion: 1).
  */
@@ -26,8 +26,6 @@ const ACTION_TYPES = [
   "finish"
 ];
 
-const MACRO_ONLY_ACTION_TYPES = ["ai_step"];
-
 const ON_FAILURE_POLICIES = ["retry", "ai_heal", "abort"];
 
 const VALID_SWIPE_DIRECTIONS = ["up", "down", "left", "right"];
@@ -49,191 +47,6 @@ const SELECTOR_KEYS = [
   "checked",
   "enabled"
 ];
-
-function buildSelectorSchema() {
-  return {
-    type: "OBJECT",
-    properties: {
-      id: { type: "STRING" },
-      text: { type: "STRING" },
-      textContains: { type: "STRING" },
-      desc: { type: "STRING" },
-      descContains: { type: "STRING" },
-      className: { type: "STRING" },
-      bounds: {
-        type: "ARRAY",
-        items: { type: "INTEGER" }
-      },
-      nodeIndex: { type: "INTEGER" },
-      clickable: { type: "BOOLEAN" },
-      editable: { type: "BOOLEAN" },
-      scrollable: { type: "BOOLEAN" }
-    }
-  };
-}
-
-function buildAgentStepResponseSchema() {
-  return {
-    type: "OBJECT",
-    properties: {
-      thought: {
-        type: "STRING",
-        description: "Concise reasoning for the next single action"
-      },
-      needVision: {
-        type: "BOOLEAN",
-        description: "Set true only if UI tree lacks necessary visual information"
-      },
-      action: {
-        type: "OBJECT",
-        properties: {
-          type: {
-            type: "STRING",
-            enum: ACTION_TYPES.slice()
-          },
-          appName: { type: "STRING" },
-          packageName: { type: "STRING" },
-          selector: buildSelectorSchema(),
-          longClick: { type: "BOOLEAN" },
-          containerSelector: buildSelectorSchema(),
-          totalSummarySelector: buildSelectorSchema(),
-          scrollToTop: { type: "BOOLEAN" },
-          expectedTotal: { type: "STRING" },
-          value: { type: "STRING" },
-          inputMethod: {
-            type: "STRING",
-            enum: VALID_INPUT_METHODS.slice(),
-            description:
-              "Use 'keyboard' to tap real soft-keyboard keys when the app ignores direct setText/paste; default 'inject'"
-          },
-          clearFirst: { type: "BOOLEAN" },
-          dismissKeyboard: { type: "BOOLEAN" },
-          count: { type: "INTEGER" },
-          direction: { type: "STRING", enum: VALID_SWIPE_DIRECTIONS.slice() },
-          timeoutMs: { type: "INTEGER" },
-          expectedText: { type: "STRING" },
-          operator: { type: "STRING" },
-          saveAs: { type: "STRING" },
-          expressionType: {
-            type: "STRING",
-            enum: computeSandbox.WHITELIST_OPERATIONS.slice()
-          },
-          dataVar: { type: "STRING" },
-          itemRuleJson: {
-            type: "STRING",
-            description: "JSON-encoded itemRule object for scan_scroll_list / apply_scroll_inputs"
-          },
-          inputVarsJson: {
-            type: "STRING",
-            description: "JSON-encoded inputVars map for compute"
-          },
-          paramsJson: {
-            type: "STRING",
-            description: "JSON-encoded params object for compute"
-          },
-          fields: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                name: { type: "STRING" },
-                label: { type: "STRING" },
-                type: { type: "STRING" },
-                options: {
-                  type: "ARRAY",
-                  items: { type: "STRING" }
-                }
-              },
-              required: ["name"]
-            }
-          },
-          promptMessage: { type: "STRING" },
-          askPurpose: {
-            type: "STRING",
-            enum: ["clarify_once", "runtime_param"]
-          },
-          summaryMessage: { type: "STRING" },
-          stopBeforeFinalTap: { type: "BOOLEAN" },
-          resultMessage: { type: "STRING" }
-        },
-        required: ["type"]
-      }
-    },
-    required: ["thought", "action"]
-  };
-}
-
-function buildDemoSummaryResponseSchema() {
-  return {
-    type: "OBJECT",
-    properties: {
-      title: {
-        type: "STRING",
-        description: "Short descriptive Korean title for the recorded demonstration (under 30 characters)"
-      },
-      userNote: {
-        type: "STRING",
-        description: "Concise one-line Korean summary of the user's intent and what inputs may vary on future runs"
-      }
-    },
-    required: ["title", "userNote"]
-  };
-}
-
-function buildHealStepResponseSchema() {
-  const base = buildAgentStepResponseSchema();
-  base.properties.replacesFailedStep = {
-    type: "BOOLEAN",
-    description:
-      "Set true when this recovery action directly fulfills the failed step on an updated UI so the original failed selector should NOT be retried."
-  };
-  base.properties.continueHealing = {
-    type: "BOOLEAN",
-    description:
-      "Set true when additional recovery steps are needed after this action before retrying or continuing the macro."
-  };
-  return base;
-}
-
-function buildHybridMacroResponseSchema() {
-  return {
-    type: "OBJECT",
-    properties: {
-      name: {
-        type: "STRING",
-        description: "Concise Korean name for the compiled hybrid macro (under 40 characters)"
-      },
-      targetPackage: {
-        type: "STRING",
-        description: "Primary Android package name of the target app"
-      },
-      params: {
-        type: "ARRAY",
-        items: {
-          type: "OBJECT",
-          properties: {
-            name: { type: "STRING" },
-            label: { type: "STRING" },
-            type: { type: "STRING" },
-            required: { type: "BOOLEAN" },
-            default: { type: "STRING" }
-          },
-          required: ["name"]
-        }
-      },
-      stepsJson: {
-        type: "STRING",
-        description:
-          "JSON-encoded array of Macro Action steps. Deterministic steps use stable selectors (id/text/desc/className, never nodeIndex); AI judgment/adaptation points use type='ai_step'."
-      },
-      summary: {
-        type: "STRING",
-        description: "Short Korean summary describing where 0-token steps and ai_step are used"
-      }
-    },
-    required: ["name", "stepsJson"]
-  };
-}
 
 function normalizeActionJsonFields(action) {
   const errors = [];
@@ -346,11 +159,7 @@ function validateAction(action, options) {
   }
 
   const type = action.type;
-  const allowMacroSteps = Boolean(opts.allowMacroSteps);
-  const isAllowedType =
-    typeof type === "string" &&
-    (ACTION_TYPES.indexOf(type) !== -1 ||
-      (allowMacroSteps && MACRO_ONLY_ACTION_TYPES.indexOf(type) !== -1));
+  const isAllowedType = typeof type === "string" && ACTION_TYPES.indexOf(type) !== -1;
   if (!isAllowedType) {
     errors.push(`unsupported action type: ${String(type)}`);
     return { valid: false, errors: errors };
@@ -474,48 +283,8 @@ function validateAction(action, options) {
     if (typeof action.resultMessage !== "string" || !action.resultMessage.trim()) {
       errors.push("finish requires non-empty resultMessage");
     }
-  } else if (type === "ai_step") {
-    if (typeof action.instruction !== "string" || !action.instruction.trim()) {
-      errors.push("ai_step requires non-empty instruction");
-    }
-    if (action.maxSteps !== undefined) {
-      if (
-        typeof action.maxSteps !== "number" ||
-        Math.floor(action.maxSteps) !== action.maxSteps ||
-        action.maxSteps < 1 ||
-        action.maxSteps > 30
-      ) {
-        errors.push("ai_step.maxSteps must be an integer between 1 and 30");
-      }
-    }
-    if (action.stopCondition !== undefined && typeof action.stopCondition !== "string") {
-      errors.push("ai_step.stopCondition must be a string");
-    }
-    if (action.saveAs !== undefined && typeof action.saveAs !== "string") {
-      errors.push("ai_step.saveAs must be a string");
-    }
   }
 
-  return {
-    valid: errors.length === 0,
-    errors: errors
-  };
-}
-
-function validateAgentResponse(response) {
-  const errors = [];
-  if (!response || typeof response !== "object" || Array.isArray(response)) {
-    return { valid: false, errors: ["agent response must be a JSON object"] };
-  }
-  if (typeof response.thought !== "string" || !response.thought.trim()) {
-    errors.push("agent response requires non-empty thought string");
-  }
-  const actRes = validateAction(response.action, { forbidNodeIndex: false });
-  if (!actRes.valid) {
-    for (let i = 0; i < actRes.errors.length; i += 1) {
-      errors.push(actRes.errors[i]);
-    }
-  }
   return {
     valid: errors.length === 0,
     errors: errors
@@ -540,13 +309,6 @@ function validateMacroDefinition(macro) {
     errors.push("macro.name must be a non-empty string");
   }
 
-  if (macro.sourceDemoId !== undefined && typeof macro.sourceDemoId !== "string") {
-    errors.push("macro.sourceDemoId must be a string");
-  }
-  if (macro.aiGuidance !== undefined && typeof macro.aiGuidance !== "string") {
-    errors.push("macro.aiGuidance must be a string");
-  }
-
   if (macro.params !== undefined) {
     if (!Array.isArray(macro.params)) {
       errors.push("macro.params must be an array");
@@ -565,7 +327,7 @@ function validateMacroDefinition(macro) {
   } else {
     for (let s = 0; s < macro.steps.length; s += 1) {
       const step = macro.steps[s];
-      const stepRes = validateAction(step, { forbidNodeIndex: true, allowMacroSteps: true });
+      const stepRes = validateAction(step, { forbidNodeIndex: true });
       if (!stepRes.valid) {
         for (let e = 0; e < stepRes.errors.length; e += 1) {
           errors.push(`step[${s}]: ${stepRes.errors[e]}`);
@@ -609,16 +371,10 @@ function validateMacroDefinition(macro) {
 module.exports = {
   MACRO_SCHEMA_VERSION: MACRO_SCHEMA_VERSION,
   ACTION_TYPES: ACTION_TYPES,
-  MACRO_ONLY_ACTION_TYPES: MACRO_ONLY_ACTION_TYPES,
   ON_FAILURE_POLICIES: ON_FAILURE_POLICIES,
   VALID_INPUT_METHODS: VALID_INPUT_METHODS,
-  buildAgentStepResponseSchema: buildAgentStepResponseSchema,
-  buildDemoSummaryResponseSchema: buildDemoSummaryResponseSchema,
-  buildHealStepResponseSchema: buildHealStepResponseSchema,
-  buildHybridMacroResponseSchema: buildHybridMacroResponseSchema,
   normalizeActionJsonFields: normalizeActionJsonFields,
   validateSelector: validateSelector,
   validateAction: validateAction,
-  validateAgentResponse: validateAgentResponse,
   validateMacroDefinition: validateMacroDefinition
 };

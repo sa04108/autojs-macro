@@ -131,7 +131,7 @@ test("formatMacroStepLabel and formatProgressTicker format readable Korean descr
     totalSteps: 4,
     action: { type: "tap", selector: { id: "btn_next" } }
   });
-  assert.equal(macroHeal.title, "매크로 2/4 · AI 예외 복구 중");
+  assert.equal(macroHeal.title, "매크로 2/4 · Decision-1 복구 중");
   assert.equal(macroHeal.dotState, "warning");
 });
 

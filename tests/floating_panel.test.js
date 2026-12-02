@@ -121,6 +121,7 @@ function makeMockPanelRuntime() {
       tvAiMeta: makeView("tvAiMeta", 600, 30),
       btnClearCmd: makeView("btnClearCmd", 162, 114),
       btnRunAi: makeView("btnRunAi", 480, 114),
+      btnRecordDemo: makeView("btnRecordDemo", 480, 108),
       btnExitApp: makeView("btnExitApp", 174, 114),
       tabContentMacro: makeView("tabContentMacro", 900, 500),
       tvMacroGuide: makeView("tvMacroGuide", 600, 30),
@@ -260,13 +261,12 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="viewPanel"',
     'id="viewRunning"',
     'id="viewResult"',
-    'id="tabAi"',
     'id="tabMacro"',
     'id="tabAnalysis"',
     'id="btnOpenSettings"',
     'id="btnToggleFullscreen"',
     'id="btnCollapsePanel"',
-    'id="btnRunAi"',
+    'id="btnRecordDemo"',
     'id="btnExitApp"',
     'id="exitConfirmOverlay"',
     'id="btnCancelExit"',
@@ -277,8 +277,6 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="btnTestSubTab"',
     'id="btnCopyOutput"',
     'id="btnScanScreen"',
-    'id="aiContentScroll"',
-    'id="aiContentInner"',
     'id="analysisSubBar"'
   ]) {
     assert.equal(src.includes(id), true, `missing ${id}`);
@@ -305,7 +303,12 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     "btnStopMini",
     "덤프",
     "AI 매크로 만들기",
-    "btnBuildAiMacro"
+    "btnBuildAiMacro",
+    "tabAi",
+    "btnRunAi",
+    "직접 녹화",
+    "AI 자동 실행",
+    "linkedDemoBar"
   ]) {
     assert.equal(src.includes(forbidden), false, `unexpected legacy string: ${forbidden}`);
   }
@@ -316,14 +319,14 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.equal(otaSrc.includes("플로팅"), false);
   assert.equal(mainSrc.includes("플로팅"), false);
 
-  // Log/Test tab layout invariants & ordering
-  assert.equal(src.includes('id="tabAi" text="AI 명령" w="0" layout_weight="1"'), true);
+  // 2-Tab (매크로 / 로그) layout invariants & ordering
+  assert.equal(src.includes('id="tabMacro" text="매크로 (0)" w="0" layout_weight="1"'), true);
   assert.equal(src.includes('id="tabAnalysis" text="로그" w="0" layout_weight="1"'), true);
+  assert.equal(src.includes('id="btnRecordDemo" text="● 녹화" w="0" layout_weight="1"'), true);
   assert.equal(src.includes('id="btnToggleLogs" text="실행 기록" w="0" layout_weight="4"'), true);
   assert.equal(src.includes('id="btnTestSubTab" text="테스트" w="0" layout_weight="4"'), true);
   assert.equal(src.includes('id="btnCopyOutput" text="복사" w="0" layout_weight="3"'), true);
   assert.equal(src.includes('id="btnScanScreen" text="화면 분석" visibility="gone"'), true);
-  assert.equal(src.includes('id="btnRunAi" text="▶ AI 자동 실행" w="0" layout_weight="1"'), true);
 
   const logsBtnIdx = src.indexOf('id="btnToggleLogs"');
   const testBtnIdx = src.indexOf('id="btnTestSubTab"');
@@ -334,9 +337,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
   assert.ok(analysisScrollIdx > 0 && scanBtnIdx > analysisScrollIdx);
 
   // Delete buttons must use opaque COLORS.danger instead of semi-transparent COLORS.dangerSoft
-  assert.equal(src.includes("applyBackgroundDrawable(btnDemoDel, COLORS.danger, 8)"), true);
   assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.danger, 8)"), true);
-  assert.equal(src.includes("applyBackgroundDrawable(btnDemoDel, COLORS.dangerSoft"), false);
   assert.equal(src.includes("applyBackgroundDrawable(btnDelete, COLORS.dangerSoft"), false);
 
   assert.equal(formatDumpSummary(null), "화면 분석 결과가 없습니다.");
@@ -350,7 +351,7 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
   let settingsCalls = 0;
   let refreshMacroCalls = 0;
   let openCalls = 0;
-  let cmdReceived = "";
+  let recordToggleCalls = 0;
   const dockChanges = [];
 
   try {
@@ -378,8 +379,8 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
       onPanelOpen: () => {
         openCalls += 1;
       },
-      onCommand: (cmd) => {
-        cmdReceived = cmd;
+      onToggleRecord: () => {
+        recordToggleCalls += 1;
       },
       onDockPositionChange: (pos) => {
         dockChanges.push(pos);
@@ -458,10 +459,9 @@ test("floating_panel handles fullscreen toggle, settings gear, bottom exit confi
     mock.clickHandlers.btnRefreshMacros();
     assert.equal(refreshMacroCalls, 1);
 
-    panel.setTab("ai");
-    mock.textMap.cmdInput = "정산 금액 입력해줘";
-    mock.clickHandlers.btnRunAi();
-    assert.equal(cmdReceived, "정산 금액 입력해줘");
+    assert.equal(panel.getState().tab, "macro");
+    mock.clickHandlers.btnRecordDemo();
+    assert.equal(recordToggleCalls, 1);
 
     // Exit button opens confirmation modal WITHOUT immediately closing service
     mock.clickHandlers.btnExitApp();
@@ -679,7 +679,7 @@ test("floating_panel running log drawer: button alignment left of Stop, toggle/s
       phase: "think",
       step: 1,
       maxSteps: 5,
-      model: "gemini-2.5-flash"
+      decisionModel: "gemini-decision-1"
     });
     assert.equal(panel.getState().mode, "running");
     assert.equal(panel.getState().runningLogExpanded, false);
@@ -836,67 +836,26 @@ test("floating_panel triggers onMacroTabOpen on tab click and routes result pill
   }
 });
 
-test("floating_panel supports empty-input inline feedback, linked demo banner, and passes demoId on run", async () => {
+test("floating_panel updates recording button and dock label cleanly without 직접 wording", () => {
   const mock = makeMockPanelRuntime();
-  const commands = [];
-
   try {
     const adapter = createAutoJsAdapter({
       now: () => 8000,
       getScreenMetrics: () => ({ width: 1080, height: 2400 })
     });
-
-    const panel = createFloatingPanel({
-      adapter,
-      onCommand: (cmd, opts) => {
-        commands.push({ cmd, opts });
-      }
-    });
-
+    const panel = createFloatingPanel({ adapter });
     panel.show();
-    panel.setDemos([
-      {
-        demoSchemaVersion: 1,
-        id: "demo_1",
-        title: "정산 시범 녹화",
-        targetPackage: "com.example.meal",
-        steps: [{ seq: 1, eventType: "tap" }, { seq: 2, eventType: "input", value: "1000" }]
-      }
-    ]);
 
-    // 1. Show inline feedback and verify visibility & state
-    panel.showInputFeedback("명령어를 입력해 주세요.", 20);
-    assert.equal(panel.getState().inputFeedback, "명령어를 입력해 주세요.");
-    assert.equal(mock.textMap.tvCmdFeedback, "명령어를 입력해 주세요.");
-    assert.equal(mock.visibilityMap.tvCmdFeedback, 0);
+    panel.setRecordingState(true, 3);
+    assert.equal(panel.getState().recording, true);
+    assert.equal(panel.getState().recordingStepCount, 3);
+    assert.equal(mock.textMap.dockLabel, "●3");
+    assert.equal(mock.textMap.btnRecordDemo, "■ 녹화 종료 (3단계)");
 
-    await new Promise((r) => setTimeout(r, 40));
-    assert.equal(panel.getState().inputFeedback, "");
-    assert.equal(mock.visibilityMap.tvCmdFeedback, 8);
-
-    // 2. Link demo and run with empty text -> forwards demoId
-    assert.equal(panel.setSelectedDemo("demo_1"), true);
-    assert.equal(panel.getState().selectedDemoId, "demo_1");
-    assert.equal(mock.visibilityMap.linkedDemoBar, 0);
-    assert.equal(mock.textMap.tvLinkedDemoLabel.includes("정산 시범 녹화"), true);
-
-    mock.textMap.cmdInput = "";
-    mock.clickHandlers.btnRunAi();
-    assert.equal(commands.length, 1);
-    assert.equal(commands[0].cmd, "");
-    assert.equal(commands[0].opts.demoId, "demo_1");
-
-    // 3. Unlink via clear button
-    mock.clickHandlers.btnClearLinkedDemo();
-    assert.equal(panel.getState().selectedDemoId, "");
-    assert.equal(mock.visibilityMap.linkedDemoBar, 8);
-
-    // 4. Deleting selected demo clears linkedDemoBar automatically
-    panel.setSelectedDemo("demo_1");
-    assert.equal(panel.getState().selectedDemoId, "demo_1");
-    panel.setDemos([]);
-    assert.equal(panel.getState().selectedDemoId, "");
-    assert.equal(mock.visibilityMap.linkedDemoBar, 8);
+    panel.setRecordingState(false, 0);
+    assert.equal(panel.getState().recording, false);
+    assert.equal(mock.textMap.dockLabel, "매크로");
+    assert.equal(mock.textMap.btnRecordDemo, "● 녹화");
 
     panel.destroy();
   } finally {
@@ -930,10 +889,8 @@ test("floating_panel log/test sub-tabs, half-screen panel height cap, and landsc
     assert.equal(panel.getState().panelWindowHeightDp, 400);
     assert.equal(panel.getState().compactPanelMode, false);
     assert.equal(mock.layoutParamsMap.panelContainer.height, 1200);
-    assert.equal(mock.layoutParamsMap.tabContentAi.weight, 1);
     assert.equal(mock.layoutParamsMap.tabContentMacro.weight, 1);
     assert.equal(mock.layoutParamsMap.tabContentAnalysis.weight, 1);
-    assert.equal(mock.layoutParamsMap.aiContentScroll.weight, 1);
     assert.equal(mock.layoutParamsMap.macroListScroll.weight, 1);
     assert.equal(mock.layoutParamsMap.analysisScroll.weight, 1);
 
@@ -1004,7 +961,6 @@ test("floating_panel renders Skip permissions badge when stopBeforePay is false 
       model: "gemini-2.5-flash"
     });
     assert.equal(mock.textMap.tvReadinessBadge, "⚡ Skip permissions");
-    assert.equal(mock.textMap.tvAiMeta.includes("Skip permissions ON"), true);
 
     // Safe mode ON takes precedence over skipPermissions
     panel.setContextInfo({
@@ -1012,7 +968,6 @@ test("floating_panel renders Skip permissions badge when stopBeforePay is false 
       skipPermissions: true
     });
     assert.equal(mock.textMap.tvReadinessBadge, "안전모드 ON");
-    assert.equal(mock.textMap.tvAiMeta.includes("결제 직전 정지 ON"), true);
 
     panel.destroy();
   } finally {

@@ -53,7 +53,7 @@ test("playMacro replays saved macro locally with ZERO Gemini API calls and binds
   });
 
   const spyGemini = {
-    generateJson: () => {
+    decide: () => {
       geminiCalls += 1;
       throw new Error("Should not call Gemini on happy path");
     }
@@ -187,11 +187,14 @@ test("playMacro recovers via onFailure: ai_heal by dismissing unexpected popup a
   });
 
   const mockGemini = {
-    generateJson: () => ({
+    decide: () => ({
       ok: true,
-      data: {
-        thought: "Close blocking ad popup",
-        action: { type: "tap", selector: { text: "광고 닫기" } }
+      attempts: 1,
+      durationMs: 50,
+      answers: {
+        recovery_action: { type: "choice", choice: "tap_node_1", confidence: 0.92 },
+        replaces_failed_step: { type: "noul", noul: 0.1 },
+        is_irreversible: { type: "noul", noul: 0.01 }
       }
     })
   };
@@ -257,7 +260,7 @@ test("playMacro NEVER retries or ai_heals past Stop-before-pay or blockedPackage
   });
 
   const spyGemini = {
-    generateJson: () => {
+    decide: () => {
       healCalls += 1;
       return { ok: true, data: { thought: "bypass", action: { type: "back" } } };
     }
@@ -341,187 +344,6 @@ test("playMacro emits onProgress step and step_done events", () => {
   assert.equal(events[1].ok, true);
 });
 
-test("playMacro executes hybrid macro with ai_step sharing vars and linked demo, and enforces API key & stop-before-pay", () => {
-  let step1Clicked = false;
-  let aiTypedAmount = "";
-  let step3Clicked = false;
-  let observedPrompts = [];
-  const progressPhases = [];
-
-  const adapter = createAutoJsAdapter({
-    getWindows: () => [
-      {
-        packageName: "com.example.meal",
-        children: [
-          {
-            packageName: "com.example.meal",
-            id: "com.example.meal:id/btn_open_split",
-            text: "정산 입력 열기",
-            clickable: true,
-            bounds: [10, 100, 300, 180],
-            click: () => {
-              step1Clicked = true;
-              return true;
-            }
-          },
-          {
-            packageName: "com.example.meal",
-            id: "com.example.meal:id/et_amount",
-            editable: true,
-            text: aiTypedAmount,
-            bounds: [10, 220, 500, 300],
-            performAction: () => true,
-            setText: (v) => {
-              aiTypedAmount = v;
-              return true;
-            }
-          },
-          {
-            packageName: "com.example.meal",
-            id: "com.example.meal:id/btn_apply_list",
-            text: "목록 반영",
-            clickable: true,
-            bounds: [10, 340, 300, 420],
-            click: () => {
-              step3Clicked = true;
-              return true;
-            }
-          }
-        ]
-      }
-    ]
-  });
-
-  let geminiCall = 0;
-  const mockGemini = {
-    generateJson: (req) => {
-      geminiCall += 1;
-      observedPrompts.push(req.userPrompt);
-      if (geminiCall === 1) {
-        return {
-          ok: true,
-          data: {
-            thought: "Enter computed amount",
-            action: { type: "input", selector: { id: "et_amount" }, value: "25000" }
-          }
-        };
-      }
-      return {
-        ok: true,
-        data: {
-          thought: "Section complete",
-          action: { type: "finish", resultMessage: "입력 완료" }
-        }
-      };
-    }
-  };
-
-  const mockDemoRepo = {
-    get: (id) =>
-      id === "demo_split_1"
-        ? {
-            demoSchemaVersion: 1,
-            id: "demo_split_1",
-            title: "정산 시범",
-            targetPackage: "com.example.meal",
-            steps: [{ seq: 1, eventType: "tap", targetSnapshot: { text: "정산 입력 열기" } }]
-          }
-        : null
-  };
-
-  const hybridMacro = {
-    schemaVersion: 1,
-    id: "hybrid_split",
-    name: "하이브리드 정산",
-    targetPackage: "com.example.meal",
-    sourceDemoId: "demo_split_1",
-    params: [{ name: "totalAmount", type: "number", required: true }],
-    steps: [
-      { type: "tap", selector: { id: "btn_open_split" }, onFailure: "abort" },
-      {
-        type: "ai_step",
-        instruction: "총액 {{totalAmount}}원 기준으로 금액 입력",
-        maxSteps: 4,
-        saveAs: "aiSummary",
-        onFailure: "abort"
-      },
-      { type: "tap", selector: { id: "btn_apply_list" }, onFailure: "abort" },
-      { type: "finish", resultMessage: "전체 완료" }
-    ]
-  };
-
-  const res = playMacro({
-    macro: hybridMacro,
-    paramValues: { totalAmount: "25000" },
-    adapter,
-    geminiClient: mockGemini,
-    demoRepo: mockDemoRepo,
-    onProgress: (evt) => progressPhases.push(`${evt.source}:${evt.phase}`)
-  });
-
-  assert.equal(res.ok, true);
-  assert.equal(step1Clicked, true);
-  assert.equal(aiTypedAmount, "25000");
-  assert.equal(step3Clicked, true);
-  assert.equal(res.vars.aiSummary, "입력 완료");
-  assert.equal(observedPrompts[0].includes("총액 25000원 기준으로 금액 입력"), true);
-  assert.equal(observedPrompts[0].includes("정산 시범"), true);
-  assert.equal(progressPhases.includes("macro:ai_step"), true);
-
-  // Missing geminiClient on ai_step fails cleanly with ai_step_requires_api_key
-  const noKeyRes = playMacro({
-    macro: hybridMacro,
-    paramValues: { totalAmount: "25000" },
-    adapter
-  });
-  assert.equal(noKeyRes.ok, false);
-  assert.equal(noKeyRes.reason, "ai_step_requires_api_key");
-  assert.equal(noKeyRes.failedStepIndex, 1);
-
-  // Stop-before-pay inside ai_step halts immediately
-  const payConfirm = createConfirmDialog({
-    uiPresenter: {
-      presentApproval: () => ({ approved: false, stoppedBeforePay: true, reason: "stop_before_pay" })
-    }
-  });
-  const payAdapter = createAutoJsAdapter({
-    getWindows: () => [
-      {
-        packageName: "com.example.meal",
-        children: [
-          {
-            packageName: "com.example.meal",
-            id: "com.example.meal:id/btn_pay",
-            text: "최종 결제",
-            clickable: true,
-            bounds: [10, 500, 400, 600],
-            click: () => true
-          }
-        ]
-      }
-    ]
-  });
-  const payAiStop = playMacro({
-    macro: {
-      schemaVersion: 1,
-      id: "hybrid_pay_stop",
-      name: "결제 보호 하이브리드",
-      steps: [{ type: "ai_step", instruction: "결제 버튼 누르기", maxSteps: 3, onFailure: "abort" }]
-    },
-    adapter: payAdapter,
-    confirmDialog: payConfirm,
-    config: { stopBeforePay: true },
-    geminiClient: {
-      generateJson: () => ({
-        ok: true,
-        data: { thought: "tap pay", action: { type: "tap", selector: { id: "btn_pay" } } }
-      })
-    }
-  });
-  assert.equal(payAiStop.ok, false);
-  assert.equal(payAiStop.status, "stopped_before_pay");
-});
-
 test("playMacro detects screen_mismatch, disables blind bounds fallback under ai_heal, and supports replacesFailedStep + multi-step heal", () => {
   // 1. Pre-step anchor mismatch prevents blind bounds tap and routes directly to ai_heal with replacesFailedStep
   let blindCoordClicks = 0;
@@ -554,15 +376,16 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
   });
 
   const healReplaceGemini = {
-    generateJson: (req) => {
-      capturedHealPrompt = req.userPrompt;
+    decide: (req) => {
+      capturedHealPrompt = req.input;
       return {
         ok: true,
-        data: {
-          thought: "Button text changed from 확인 to 다음으로 이동; tap replacement directly",
-          replacesFailedStep: true,
-          continueHealing: false,
-          action: { type: "tap", selector: { id: "btn_proceed_v2" } }
+        attempts: 1,
+        durationMs: 60,
+        answers: {
+          recovery_action: { type: "choice", choice: "tap_node_1", confidence: 0.91 },
+          replaces_failed_step: { type: "noul", noul: 0.9 },
+          is_irreversible: { type: "noul", noul: 0.02 }
         }
       };
     }
@@ -573,7 +396,6 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
       schemaVersion: 1,
       id: "replace_heal_macro",
       name: "화면 변화 복구 테스트",
-      aiGuidance: "버튼 문구가 바뀌면 진행 버튼을 누른다",
       steps: [
         {
           type: "tap",
@@ -597,7 +419,7 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
   assert.equal(renamedBtnClicks, 1);
   assert.equal(replaceRes.healedCount, 1);
   assert.equal(capturedHealPrompt.includes("screen_mismatch"), true);
-  assert.equal(capturedHealPrompt.includes("버튼 문구가 바뀌면 진행 버튼을 누른다"), true);
+  assert.equal(capturedHealPrompt.includes("[Failed Macro Step]"), true);
 
   // 2. Multi-step healing (2 blocking overlays dismissed before retrying target step)
   let overlayLayer = 2;
@@ -666,26 +488,16 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
 
   let multiHealTurn = 0;
   const multiHealGemini = {
-    generateJson: () => {
+    decide: () => {
       multiHealTurn += 1;
-      if (multiHealTurn === 1) {
-        return {
-          ok: true,
-          data: {
-            thought: "Close notice popup first",
-            replacesFailedStep: false,
-            continueHealing: true,
-            action: { type: "tap", selector: { text: "공지 닫기" } }
-          }
-        };
-      }
       return {
         ok: true,
-        data: {
-          thought: "Close coupon popup second",
-          replacesFailedStep: false,
-          continueHealing: false,
-          action: { type: "tap", selector: { text: "쿠폰 닫기" } }
+        attempts: 1,
+        durationMs: 50,
+        answers: {
+          recovery_action: { type: "choice", choice: "tap_node_1", confidence: 0.93 },
+          replaces_failed_step: { type: "noul", noul: 0.1 },
+          is_irreversible: { type: "noul", noul: 0.01 }
         }
       };
     }
@@ -760,15 +572,16 @@ test("playMacro detects screen_mismatch, disables blind bounds fallback under ai
     },
     adapter: transitionAdapter,
     geminiClient: {
-      generateJson: (req) => {
-        transitionPrompt = req.userPrompt;
+      decide: (req) => {
+        transitionPrompt = req.input;
         return {
           ok: true,
-          data: {
-            thought: "Retry advancing to completion screen",
-            replacesFailedStep: true,
-            continueHealing: false,
-            action: { type: "tap", selector: { id: "btn_next" } }
+          attempts: 1,
+          durationMs: 50,
+          answers: {
+            recovery_action: { type: "choice", choice: "tap_node_1", confidence: 0.92 },
+            replaces_failed_step: { type: "noul", noul: 0.9 },
+            is_irreversible: { type: "noul", noul: 0.01 }
           }
         };
       }
