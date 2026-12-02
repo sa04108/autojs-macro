@@ -385,9 +385,10 @@ function createAutoJsAdapter(overrides) {
       const eventNames = [
         "VIEW_CLICKED",
         "VIEW_LONG_CLICKED",
+        "VIEW_SELECTED",
+        "VIEW_FOCUSED",
         "VIEW_TEXT_CHANGED",
         "VIEW_SCROLLED",
-        "VIEW_FOCUSED",
         "WINDOW_STATE_CHANGED",
         "WINDOW_CONTENT_CHANGED"
       ];
