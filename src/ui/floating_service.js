@@ -199,27 +199,35 @@ function createFloatingServiceController(adapter, deps) {
   let activeInputMonitor = null;
   let activeTouchWatcher = null;
   let panel = null;
+  let recordedCompilableCount = 0;
 
   const demoRecorder = demoRecorderModule.createDemoRecorder({
     adapter: adapter,
     maskPii: currentConfig.piiMaskingEnabled,
-    onStepRecorded: function (step, totalCount) {
-      if (panel && typeof panel.setRecordingState === "function") {
-        panel.setRecordingState(true, totalCount);
+    onStepRecorded: function (step) {
+      if (!step || !demoRecorderModule.isStepCompilable(step)) {
+        if (panel && typeof panel.appendLog === "function" && step && step.value === demoRecorderModule.MASKED_PASSWORD_TOKEN) {
+          panel.appendLog("[보안 제외] 비밀번호 입력은 매크로 단계에 기록하지 않습니다.");
+        }
+        return;
       }
-      if (panel && typeof panel.appendLog === "function" && step) {
+      recordedCompilableCount += 1;
+      if (panel && typeof panel.setRecordingState === "function") {
+        panel.setRecordingState(true, recordedCompilableCount);
+      }
+      if (panel && typeof panel.appendLog === "function") {
         if (step.eventType === "screen_transition") {
           const nextHint =
             Array.isArray(step.nextScreenAnchors) && step.nextScreenAnchors.length > 0
               ? ` (→ ${step.nextScreenAnchors[0]})`
               : "";
-          panel.appendLog(`[녹화 ${totalCount}단계] 화면 전환${nextHint}`);
+          panel.appendLog(`[녹화 ${recordedCompilableCount}단계] 화면 전환${nextHint}`);
           return;
         }
         const snap = step.targetSnapshot || {};
-        const label = snap.text || snap.desc || snap.id || snap.className || "(요소 미식별)";
+        const label = snap.text || snap.desc || snap.id || snap.className || step.packageName || "";
         const valInfo = step.value ? ` 값="${step.value}"` : "";
-        panel.appendLog(`[녹화 ${totalCount}단계] ${step.eventType} "${label}"${valInfo}`);
+        panel.appendLog(`[녹화 ${recordedCompilableCount}단계] ${step.eventType}${label ? ` "${label}"` : ""}${valInfo}`);
       }
     }
   });
@@ -819,6 +827,7 @@ function createFloatingServiceController(adapter, deps) {
 
     const startRes = demoRecorder.start();
     if (startRes.ok) {
+      recordedCompilableCount = 0;
       if (panel && typeof panel.setRecordingState === "function") {
         panel.setRecordingState(true, 0);
       }
@@ -839,15 +848,6 @@ function createFloatingServiceController(adapter, deps) {
     const trace = demoRecorderModule.demoToCompilerTrace(demo);
     if (!trace || trace.length === 0) {
       return { saved: false, macro: null, error: "empty_trace" };
-    }
-    if (!existingMacroId && demo && Array.isArray(demo.steps)) {
-      const traceWithoutAutoLaunch = demoRecorderModule.demoToCompilerTrace(demo, { autoLaunchApp: false });
-      const droppedCount = demo.steps.length - traceWithoutAutoLaunch.length;
-      if (droppedCount > 0 && panel && typeof panel.appendLog === "function") {
-        panel.appendLog(
-          `[녹화 안내] ${droppedCount}개 비밀번호 입력 동작은 보안상 저장에서 제외되었습니다.`
-        );
-      }
     }
     const compiled = macroCompilerModule.compileTraceToMacro({
       id: existingMacroId || undefined,
@@ -878,6 +878,7 @@ function createFloatingServiceController(adapter, deps) {
     }
 
     const recRes = demoRecorder.stop();
+    recordedCompilableCount = 0;
     if (panel && typeof panel.setRecordingState === "function") {
       panel.setRecordingState(false, 0);
     }
