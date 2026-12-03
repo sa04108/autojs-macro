@@ -63,25 +63,12 @@ function describeNodeOption(node, failedStep) {
     parts.push(`"${String(node.text).slice(0, 80)}"`);
   } else if (node.desc) {
     parts.push(`desc="${String(node.desc).slice(0, 80)}"`);
-  } else if (node.hintText) {
-    parts.push(`hint="${String(node.hintText).slice(0, 80)}"`);
-  } else if (node.tooltipText) {
-    parts.push(`tooltip="${String(node.tooltipText).slice(0, 80)}"`);
   }
   if (node.id) {
     const idStr = String(node.id);
     const slashIdx = idStr.indexOf("/");
     const shortId = slashIdx !== -1 ? idStr.slice(slashIdx + 1) : idStr;
     parts.push(`(id:${shortId})`);
-  }
-  if (node.roleDescription || node.chromeRole) {
-    parts.push(`(role:${String(node.roleDescription || node.chromeRole).slice(0, 32)})`);
-  }
-  if (node.stateDescription) {
-    parts.push(`(state:${String(node.stateDescription).slice(0, 32)})`);
-  }
-  if (node.inWebView) {
-    parts.push("(webview)");
   }
   if (node.editable) {
     parts.push("(editable)");
@@ -184,26 +171,11 @@ function buildRecoveryStateText(params) {
   const maxHealAttempts = opts.maxHealAttempts || 3;
   const screenDump = opts.screenDump || {};
 
-  const screenPayload = {
+  const compactScreen = JSON.stringify({
     packageName: screenDump.packageName || "",
     hasLoadingIndicator: Boolean(screenDump.hasLoadingIndicator),
     tree: Array.isArray(screenDump.tree) ? screenDump.tree : []
-  };
-  if (
-    screenDump.diagnostics &&
-    (screenDump.diagnostics.webViewCount > 0 || screenDump.diagnostics.opaqueViewCount > 0)
-  ) {
-    screenPayload.diagnostics = {
-      webViewCount: screenDump.diagnostics.webViewCount || 0,
-      emptyWebViewCount: screenDump.diagnostics.emptyWebViewCount || 0,
-      opaqueViewCount: screenDump.diagnostics.opaqueViewCount || 0,
-      emptyOpaqueViewCount: screenDump.diagnostics.emptyOpaqueViewCount || 0,
-      containers: Array.isArray(screenDump.diagnostics.containers)
-        ? screenDump.diagnostics.containers
-        : []
-    };
-  }
-  const compactScreen = JSON.stringify(screenPayload);
+  });
 
   const sections = [
     "Task: Recover a failed deterministic Android macro step because the current screen differs from the recorded state.",

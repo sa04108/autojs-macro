@@ -44,50 +44,6 @@ const COLORS = {
   blueDot: "#3B82F6"
 };
 
-function summarizeContainerGroup(list) {
-  let maxAreaRatio = null;
-  let totalMeaningful = 0;
-  let totalLabeled = 0;
-  let hasEmptyLarge = false;
-  let hasTruncated = false;
-  const classNames = [];
-
-  for (let i = 0; i < list.length; i += 1) {
-    const c = list[i];
-    if (!c) {
-      continue;
-    }
-    if (c.className && classNames.indexOf(c.className) === -1) {
-      classNames.push(c.className);
-    }
-    const m = Number(c.meaningfulDescendantCount) || 0;
-    const l = Number(c.labeledDescendantCount) || 0;
-    totalMeaningful += m;
-    totalLabeled += l;
-    if (c.truncatedInside) {
-      hasTruncated = true;
-    }
-    if (typeof c.areaRatio === "number" && isFinite(c.areaRatio)) {
-      if (maxAreaRatio === null || c.areaRatio > maxAreaRatio) {
-        maxAreaRatio = c.areaRatio;
-      }
-      if (c.areaRatio >= 0.25 && l <= 1) {
-        hasEmptyLarge = true;
-      }
-    }
-  }
-
-  return {
-    count: list.length,
-    classNames: classNames,
-    maxAreaRatio: maxAreaRatio,
-    totalMeaningful: totalMeaningful,
-    totalLabeled: totalLabeled,
-    hasEmptyLarge: hasEmptyLarge,
-    hasTruncated: hasTruncated
-  };
-}
-
 function formatDumpSummary(dumpResult) {
   if (!dumpResult || typeof dumpResult !== "object") {
     return "화면 분석 결과가 없습니다.";
@@ -101,61 +57,10 @@ function formatDumpSummary(dumpResult) {
       ` (로딩 중: ${dumpResult.hasLoadingIndicator ? "예" : "아니오"})`
   );
   if (dumpResult.stats) {
-    const statParts = [
-      `전체 ${dumpResult.stats.totalRawNodes || 0}`,
-      `제외 창 ${dumpResult.stats.excludedWindows || 0}`
-    ];
-    if (dumpResult.stats.skippedOffScreenNodes > 0) {
-      statParts.push(`화면밖 ${dumpResult.stats.skippedOffScreenNodes}`);
-    }
-    if (dumpResult.stats.rescuedFromInvisibleParent > 0) {
-      statParts.push(`숨김부모 구제 ${dumpResult.stats.rescuedFromInvisibleParent}`);
-    }
-    if (dumpResult.stats.truncated) {
-      statParts.push("⚠️ 상한 절단");
-    }
-    lines.push(`통계: ${statParts.join(" / ")}`);
+    lines.push(
+      `통계: 전체 ${dumpResult.stats.totalRawNodes || 0} / 제외 창 ${dumpResult.stats.excludedWindows || 0}`
+    );
   }
-
-  const diag = dumpResult.diagnostics;
-  if (diag && typeof diag === "object") {
-    const containers = Array.isArray(diag.containers) ? diag.containers : [];
-    const wvList = [];
-    const opaqueList = [];
-    for (let ci = 0; ci < containers.length; ci += 1) {
-      if (containers[ci] && containers[ci].kind === "webview") {
-        wvList.push(containers[ci]);
-      } else if (containers[ci]) {
-        opaqueList.push(containers[ci]);
-      }
-    }
-
-    if (wvList.length > 0) {
-      const wvSummary = summarizeContainerGroup(wvList);
-      const areaPrefix =
-        wvSummary.maxAreaRatio !== null ? `화면 ${Math.round(wvSummary.maxAreaRatio * 100)}%, ` : "";
-      const isEmptyWv = wvSummary.totalMeaningful === 0 || wvSummary.hasEmptyLarge;
-      const statusLabel = isEmptyWv ? "⚠️ DOM 미노출 · Vision 폴백 대상" : "DOM 포착됨";
-      const refreshNote = diag.webViewRefreshed ? " [재시도 적용]" : "";
-      lines.push(
-        `웹뷰 진단: WebView ${wvSummary.count}개 (${areaPrefix}내부 요소 ${wvSummary.totalMeaningful}개 · 라벨 ${wvSummary.totalLabeled}개 — ${statusLabel})${refreshNote}`
-      );
-    } else if (diag.webViewNodeCount > 0) {
-      lines.push(`웹뷰 진단: WebView 속성(chromeRole) 요소 ${diag.webViewNodeCount}개 포착됨`);
-    }
-
-    if (opaqueList.length > 0) {
-      const opSummary = summarizeContainerGroup(opaqueList);
-      const clsLabel = opSummary.classNames.length > 0 ? opSummary.classNames.join("/") : "Canvas";
-      const areaPrefix2 =
-        opSummary.maxAreaRatio !== null ? `화면 ${Math.round(opSummary.maxAreaRatio * 100)}%, ` : "";
-      const isEmptyOp = opSummary.totalMeaningful === 0 || opSummary.hasEmptyLarge;
-      lines.push(
-        `비표준 뷰: ${clsLabel} ${opSummary.count}개 (${areaPrefix2}내부 요소 ${opSummary.totalMeaningful}개${isEmptyOp ? " — ⚠️ Vision 폴백 대상" : ""})`
-      );
-    }
-  }
-
   lines.push("--- 주요 화면 요소 (최대 30개) ---");
 
   const nodes = Array.isArray(dumpResult.nodes) ? dumpResult.nodes : [];
@@ -173,25 +78,12 @@ function formatDumpSummary(dumpResult) {
   const limit = nodes.length > 30 ? 30 : nodes.length;
   for (let i = 0; i < limit; i += 1) {
     const n = nodes[i];
-    const parts = [`[${n.nodeIndex}]`];
-    if (n.inWebView) {
-      parts.push("[WV]");
-    }
-    parts.push(n.className || "View");
+    const parts = [`[${n.nodeIndex}]`, n.className || "View"];
     if (n.text) {
       parts.push(`"${n.text}"`);
     }
     if (n.desc) {
       parts.push(`desc="${n.desc}"`);
-    }
-    if (!n.text && n.hintText) {
-      parts.push(`hint="${n.hintText}"`);
-    }
-    if (n.stateDescription) {
-      parts.push(`state="${n.stateDescription}"`);
-    }
-    if (n.roleDescription || n.chromeRole) {
-      parts.push(`role=${n.roleDescription || n.chromeRole}`);
     }
     if (n.id) {
       parts.push(`id=${n.id}`);
@@ -200,17 +92,11 @@ function formatDumpSummary(dumpResult) {
     if (n.clickable) {
       flags.push("click");
     }
-    if (n.longClickable) {
-      flags.push("longClick");
-    }
     if (n.editable) {
       flags.push("edit");
     }
     if (n.scrollable) {
       flags.push("scroll");
-    }
-    if (n.selected) {
-      flags.push("selected");
     }
     if (flags.length > 0) {
       parts.push(`(${flags.join(",")})`);
@@ -222,17 +108,7 @@ function formatDumpSummary(dumpResult) {
   }
 
   if (nodes.length > limit) {
-    let remainingWv = 0;
-    for (let r = limit; r < nodes.length; r += 1) {
-      if (nodes[r] && nodes[r].inWebView) {
-        remainingWv += 1;
-      }
-    }
-    lines.push(
-      remainingWv > 0
-        ? `... 외 ${nodes.length - limit}개 요소 (이 중 WebView ${remainingWv}개)`
-        : `... 외 ${nodes.length - limit}개 요소`
-    );
+    lines.push(`... 외 ${nodes.length - limit}개 요소`);
   }
 
   return lines.join("\n");
