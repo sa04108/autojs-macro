@@ -1344,3 +1344,98 @@ test("floating_panel btnEditMacroDuplicate invokes onDuplicateMacro with editing
 });
 
 
+
+test("formatDumpSummary displays WebView/opaque diagnostics, [WV] badges, extended attrs, and truncation flags", () => {
+  const summaryWithDom = formatDumpSummary({
+    packageName: "com.example.hybrid",
+    screenHash: "a1b2c3d4",
+    hasLoadingIndicator: false,
+    stats: {
+      totalRawNodes: 45,
+      excludedWindows: 1,
+      skippedOffScreenNodes: 4,
+      rescuedFromInvisibleParent: 2,
+      truncated: false
+    },
+    diagnostics: {
+      webViewCount: 1,
+      emptyWebViewCount: 0,
+      opaqueViewCount: 0,
+      emptyOpaqueViewCount: 0,
+      webViewNodeCount: 2,
+      webViewRefreshed: true,
+      containers: [
+        {
+          kind: "webview",
+          className: "WebView",
+          bounds: [0, 200, 1080, 2200],
+          areaRatio: 0.833,
+          rawChildCount: 2,
+          meaningfulDescendantCount: 2,
+          labeledDescendantCount: 2,
+          truncatedInside: false
+        }
+      ]
+    },
+    nodes: [
+      {
+        nodeIndex: 1,
+        className: "EditText",
+        hintText: "금액 입력",
+        stateDescription: "필수",
+        roleDescription: "텍스트 상자",
+        inWebView: true,
+        editable: true,
+        clickable: true,
+        bounds: [40, 300, 900, 400]
+      }
+    ]
+  });
+
+  assert.equal(summaryWithDom.includes("화면밖 4"), true);
+  assert.equal(summaryWithDom.includes("숨김부모 구제 2"), true);
+  assert.equal(summaryWithDom.includes("웹뷰 진단: WebView 1개 (화면 83%, 내부 요소 2개 · 라벨 2개 — DOM 포착됨) [재시도 적용]"), true);
+  assert.equal(summaryWithDom.includes('[1] [WV] EditText hint="금액 입력" state="필수" role=텍스트 상자 (click,edit)'), true);
+
+  const summaryEmptyWv = formatDumpSummary({
+    packageName: "com.example.hybrid",
+    screenHash: "deadbeef",
+    hasLoadingIndicator: false,
+    stats: { totalRawNodes: 210, excludedWindows: 0, truncated: true },
+    diagnostics: {
+      webViewCount: 1,
+      emptyWebViewCount: 1,
+      opaqueViewCount: 1,
+      emptyOpaqueViewCount: 1,
+      webViewNodeCount: 0,
+      webViewRefreshed: false,
+      containers: [
+        {
+          kind: "webview",
+          className: "WebView",
+          bounds: [0, 200, 1080, 2200],
+          areaRatio: 0.8,
+          rawChildCount: 0,
+          meaningfulDescendantCount: 0,
+          labeledDescendantCount: 0,
+          truncatedInside: false
+        },
+        {
+          kind: "opaque",
+          className: "FlutterView",
+          bounds: [0, 200, 1080, 2200],
+          areaRatio: 0.8,
+          rawChildCount: 0,
+          meaningfulDescendantCount: 0,
+          labeledDescendantCount: 0,
+          truncatedInside: false
+        }
+      ]
+    },
+    nodes: []
+  });
+
+  assert.equal(summaryEmptyWv.includes("⚠️ 상한 절단"), true);
+  assert.equal(summaryEmptyWv.includes("⚠️ DOM 미노출 · Vision 폴백 대상"), true);
+  assert.equal(summaryEmptyWv.includes("비표준 뷰: FlutterView 1개"), true);
+});

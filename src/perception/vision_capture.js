@@ -11,10 +11,12 @@
  * - Automatically falls back to UI-tree-only mode on FLAG_SECURE or permission denial
  */
 
-const { isSystemUiPackage } = require("./ui_dumper");
+const uiDumper = require("./ui_dumper");
+const isSystemUiPackage = uiDumper.isSystemUiPackage;
 
 const DEFAULT_MAX_WIDTH = 720;
 const DEFAULT_JPEG_QUALITY = 75;
+const DEFAULT_MIN_OPAQUE_AREA_RATIO = 0.25;
 const WINDOW_CAPTURE_MIN_SDK = 34;
 const ACCESSIBILITY_WINDOW_TYPE_APPLICATION = 1;
 const ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS = 2;
@@ -177,17 +179,54 @@ function selectTargetApplicationWindow(windows, selfPackage) {
   };
 }
 
-function shouldUseVisionFallback(screenDump, options) {
+function evaluateVisionFallback(screenDump, options) {
   const opts = options || {};
   if (opts.forceVision) {
-    return true;
+    return { shouldUse: true, reason: "forced" };
   }
   if (!screenDump || typeof screenDump !== "object") {
-    return true;
+    return { shouldUse: true, reason: "invalid_dump" };
   }
+
+  const minOpaqueAreaRatio =
+    typeof opts.minOpaqueAreaRatio === "number" &&
+    isFinite(opts.minOpaqueAreaRatio) &&
+    opts.minOpaqueAreaRatio > 0
+      ? opts.minOpaqueAreaRatio
+      : DEFAULT_MIN_OPAQUE_AREA_RATIO;
+
   const nodes = Array.isArray(screenDump.nodes) ? screenDump.nodes : [];
   if (nodes.length === 0) {
-    return true;
+    return { shouldUse: true, reason: "empty_tree" };
+  }
+
+  // Check visible WebView / opaque containers regardless of native chrome labels (app bars, bottom tabs)
+  const containers =
+    screenDump.diagnostics && Array.isArray(screenDump.diagnostics.containers)
+      ? screenDump.diagnostics.containers
+      : [];
+  for (let c = 0; c < containers.length; c += 1) {
+    const container = containers[c];
+    if (!container || typeof container !== "object") {
+      continue;
+    }
+    const labeledInside = Number(container.labeledDescendantCount) || 0;
+    const meaningfulInside = Number(container.meaningfulDescendantCount) || 0;
+    const areaRatio =
+      typeof container.areaRatio === "number" && isFinite(container.areaRatio)
+        ? container.areaRatio
+        : null;
+
+    const isLargeArea = areaRatio !== null && areaRatio >= minOpaqueAreaRatio;
+    const isUnmeasuredEmpty = areaRatio === null && meaningfulInside === 0 && nodes.length <= 2;
+
+    if ((isLargeArea && labeledInside <= 1) || isUnmeasuredEmpty) {
+      return {
+        shouldUse: true,
+        reason: container.kind === "webview" ? "empty_webview_area" : "empty_opaque_view_area",
+        container: container
+      };
+    }
   }
 
   let labeledCount = 0;
@@ -197,27 +236,25 @@ function shouldUseVisionFallback(screenDump, options) {
     if (!n) {
       continue;
     }
-    if ((n.text && n.text.trim()) || (n.desc && n.desc.trim())) {
+    if (uiDumper.hasNodeLabel(n)) {
       labeledCount += 1;
     }
-    const cls = String(n.className || "").toLowerCase();
-    if (
-      cls.indexOf("surfaceview") !== -1 ||
-      cls.indexOf("textureview") !== -1 ||
-      cls.indexOf("flutterview") !== -1 ||
-      cls.indexOf("canvas") !== -1
-    ) {
+    if (uiDumper.isOpaqueViewClass(n.className) || uiDumper.isWebViewClass(n.className)) {
       canvasLikeCount += 1;
     }
   }
 
   if (labeledCount === 0) {
-    return true;
+    return { shouldUse: true, reason: "no_labeled_nodes" };
   }
   if (canvasLikeCount > 0 && labeledCount <= 1) {
-    return true;
+    return { shouldUse: true, reason: "canvas_with_few_labels" };
   }
-  return false;
+  return { shouldUse: false, reason: "ui_tree_sufficient" };
+}
+
+function shouldUseVisionFallback(screenDump, options) {
+  return evaluateVisionFallback(screenDump, options).shouldUse;
 }
 
 function encodeBitmapOpenCvFree(bitmap, maxWidth, jpegQuality) {
@@ -639,8 +676,10 @@ function createVisionCapture(options) {
 module.exports = {
   DEFAULT_MAX_WIDTH: DEFAULT_MAX_WIDTH,
   DEFAULT_JPEG_QUALITY: DEFAULT_JPEG_QUALITY,
+  DEFAULT_MIN_OPAQUE_AREA_RATIO: DEFAULT_MIN_OPAQUE_AREA_RATIO,
   WINDOW_CAPTURE_MIN_SDK: WINDOW_CAPTURE_MIN_SDK,
   selectTargetApplicationWindow: selectTargetApplicationWindow,
+  evaluateVisionFallback: evaluateVisionFallback,
   shouldUseVisionFallback: shouldUseVisionFallback,
   createVisionCapture: createVisionCapture
 };
