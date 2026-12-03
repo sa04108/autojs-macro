@@ -401,3 +401,69 @@ test("validateAction validates input.inputMethod and compiler preserves valid in
   assert.equal(compiled.steps[0].inputMethod, "keyboard");
   assert.equal(validateMacroDefinition(compiled).valid, true);
 });
+
+test("macroRepo.duplicate deep-clones macro with unique id, auto-incremented copy name, and fresh timestamps", () => {
+  const files = {};
+  let clock = 1730000000000;
+  const adapter = createAutoJsAdapter({
+    now: () => {
+      clock += 1000;
+      return clock;
+    },
+    ensureDir: () => {},
+    writeFile: (p, content) => {
+      files[p] = String(content);
+      return true;
+    },
+    readFile: (p) => files[p],
+    exists: (p) => Object.prototype.hasOwnProperty.call(files, p),
+    listFiles: () => Object.keys(files),
+    removeFile: (p) => {
+      delete files[p];
+      return true;
+    }
+  });
+
+  const repo = createMacroRepo(adapter, { macroDir: "macros" });
+  const source = {
+    schemaVersion: 1,
+    id: "morning_routine",
+    name: "출근 루틴",
+    targetPackage: "com.example.app",
+    createdAt: "2026-11-29T08:00:00.000Z",
+    params: [],
+    steps: [
+      { type: "launch_app", packageName: "com.example.app" },
+      { type: "input", selector: { text: "검색" }, value: "아메리카노", onFailure: "ai_heal" }
+    ]
+  };
+  repo.save(source);
+
+  // Missing macro returns null
+  assert.equal(repo.duplicate("non_existent_id"), null);
+
+  // First duplicate -> "(복사본)"
+  const copy1 = repo.duplicate("morning_routine");
+  assert.ok(copy1);
+  assert.notEqual(copy1.id, source.id);
+  assert.equal(copy1.name, "출근 루틴 (복사본)");
+  assert.equal(copy1.targetPackage, source.targetPackage);
+  assert.deepEqual(copy1.steps, source.steps);
+  assert.notEqual(copy1.createdAt, source.createdAt);
+
+  // Mutating copy1 steps does not affect source
+  copy1.steps[1].value = "라떼";
+  repo.save(copy1);
+  assert.equal(repo.get("morning_routine").steps[1].value, "아메리카노");
+
+  // Second duplicate of source -> "(복사본 2)"
+  const copy2 = repo.duplicate("morning_routine");
+  assert.equal(copy2.name, "출근 루틴 (복사본 2)");
+  assert.notEqual(copy2.id, copy1.id);
+
+  // Duplicating a copy itself avoids "(복사본) (복사본)" stacking -> "(복사본 3)"
+  const copy3 = repo.duplicate(copy1.id);
+  assert.equal(copy3.name, "출근 루틴 (복사본 3)");
+  assert.equal(repo.list().length, 4);
+});
+

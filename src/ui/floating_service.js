@@ -1238,6 +1238,33 @@ function createFloatingServiceController(adapter, deps) {
           return { statusHandled: true };
         });
       },
+      onDuplicateMacro: function (macroId) {
+        try {
+          const cloned = macroRepo.duplicate(String(macroId || ""));
+          if (!cloned) {
+            adapter.toast("복제할 매크로를 찾을 수 없습니다.");
+            return null;
+          }
+          if (panel && typeof panel.setMacros === "function") {
+            panel.setMacros(macroRepo.list());
+          }
+          if (panel && typeof panel.openMacroEditor === "function") {
+            panel.openMacroEditor(cloned.id);
+          }
+          logger.info("macro_duplicated", {
+            sourceId: String(macroId || ""),
+            duplicatedId: cloned.id,
+            name: cloned.name
+          });
+          adapter.toast(`매크로를 복제했습니다: "${cloned.name}"`);
+          return cloned;
+        } catch (dupErr) {
+          const errMsg = (dupErr && dupErr.message) || String(dupErr);
+          logger.warn("macro_duplicate_failed", { macroId: String(macroId || ""), reason: errMsg });
+          adapter.toast("매크로 복제 실패: " + errMsg);
+          return null;
+        }
+      },
       onEditStepValue: function (macroId, stepIndex) {
         const target = macroRepo.get(String(macroId || ""));
         const idx = Number(stepIndex);

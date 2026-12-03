@@ -147,6 +147,8 @@ function createFloatingPanel(deps) {
     typeof options.onUpdateMacro === "function" ? options.onUpdateMacro : function () {};
   const onRenameMacro =
     typeof options.onRenameMacro === "function" ? options.onRenameMacro : function () {};
+  const onDuplicateMacro =
+    typeof options.onDuplicateMacro === "function" ? options.onDuplicateMacro : function () {};
   const onEditStepValue =
     typeof options.onEditStepValue === "function" ? options.onEditStepValue : function () {};
   const onAppendRecord =
@@ -719,6 +721,117 @@ function createFloatingPanel(deps) {
     if (typeof view.setText === "function") {
       try {
         view.setText("✎");
+      } catch (err3) {
+        // Ignore fallback text error
+      }
+    }
+  }
+
+  function applyDuplicateIconButton(view) {
+    if (!view) {
+      return;
+    }
+    try {
+      if (typeof view.setContentDescription === "function") {
+        view.setContentDescription("매크로 복제");
+      }
+    } catch (err) {
+      // Ignore content description failure
+    }
+
+    try {
+      if (
+        typeof android !== "undefined" &&
+        android.graphics &&
+        android.graphics.Bitmap &&
+        android.graphics.Canvas &&
+        android.graphics.Paint &&
+        android.graphics.Path &&
+        android.graphics.RectF &&
+        android.graphics.drawable &&
+        android.graphics.drawable.BitmapDrawable &&
+        android.graphics.drawable.LayerDrawable &&
+        typeof context !== "undefined" &&
+        context &&
+        typeof context.getResources === "function" &&
+        typeof view.setBackground === "function"
+      ) {
+        const bgDrawable = createGradientDrawable(COLORS.elevatedStrong, 8);
+        const wPx = Math.max(24, dpToPx(32));
+        const hPx = Math.max(24, dpToPx(30));
+        const bmp = android.graphics.Bitmap.createBitmap(
+          wPx,
+          hPx,
+          android.graphics.Bitmap.Config.ARGB_8888
+        );
+        const canvas = new android.graphics.Canvas(bmp);
+        const paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        const iconColor = parseColorInt("#E5E7EB");
+        if (iconColor !== null) {
+          paint.setColor(iconColor);
+        }
+        paint.setStyle(android.graphics.Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(1.8, dpToPx(1.5)));
+        paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+
+        const cx = wPx / 2;
+        const cy = hPx / 2;
+        const boxW = dpToPx(9.2);
+        const boxH = dpToPx(10.6);
+        const shift = dpToPx(2.8);
+        const radius = dpToPx(1.6);
+
+        // Front rounded rectangle (bottom-right)
+        const fLeft = cx - boxW / 2 + shift / 2;
+        const fTop = cy - boxH / 2 + shift / 2;
+        const fRight = fLeft + boxW;
+        const fBottom = fTop + boxH;
+        canvas.drawRoundRect(
+          new android.graphics.RectF(fLeft, fTop, fRight, fBottom),
+          radius,
+          radius,
+          paint
+        );
+
+        // Back rectangle outline (top-left L-shape behind the front rectangle)
+        const bLeft = fLeft - shift;
+        const bTop = fTop - shift;
+        const bRight = bLeft + boxW;
+        const bBottom = bTop + boxH;
+        const backPath = new android.graphics.Path();
+        backPath.moveTo(bLeft + dpToPx(1.2), bBottom);
+        backPath.lineTo(bLeft + radius, bBottom);
+        backPath.quadTo(bLeft, bBottom, bLeft, bBottom - radius);
+        backPath.lineTo(bLeft, bTop + radius);
+        backPath.quadTo(bLeft, bTop, bLeft + radius, bTop);
+        backPath.lineTo(bRight - radius, bTop);
+        backPath.quadTo(bRight, bTop, bRight, bTop + radius);
+        backPath.lineTo(bRight, fTop - dpToPx(0.8));
+        canvas.drawPath(backPath, paint);
+
+        const iconDrawable = new android.graphics.drawable.BitmapDrawable(
+          context.getResources(),
+          bmp
+        );
+        if (bgDrawable) {
+          view.setBackground(new android.graphics.drawable.LayerDrawable([bgDrawable, iconDrawable]));
+        } else {
+          view.setBackground(iconDrawable);
+        }
+        if (typeof view.setText === "function") {
+          view.setText("");
+        }
+        return;
+      }
+    } catch (err2) {
+      // Fallback to text glyph below
+    }
+
+    applyBackgroundDrawable(view, COLORS.elevatedStrong, 8);
+    if (typeof view.setText === "function") {
+      try {
+        view.setText("⧉");
       } catch (err3) {
         // Ignore fallback text error
       }
@@ -2730,6 +2843,7 @@ function createFloatingPanel(deps) {
     applyBackgroundDrawable(created.btnExitApp, COLORS.danger, 10);
     applyBackgroundDrawable(created.btnEditMacroPlay, COLORS.primary, 8);
     applyEditPencilIconButton(created.btnEditMacroRename);
+    applyDuplicateIconButton(created.btnEditMacroDuplicate);
     applyBackgroundDrawable(created.btnEditMacroAppendRecord, COLORS.elevatedStrong, 8);
     applyBackgroundDrawable(created.btnEditMacroDelete, COLORS.danger, 8);
     applyBackgroundDrawable(created.btnEditMacroBack, COLORS.elevatedStrong, 8);
@@ -2874,7 +2988,8 @@ function createFloatingPanel(deps) {
       '        <vertical id="macroEditHeader" visibility="gone" w="*" marginBottom="8">' +
       '          <horizontal w="*" h="34" gravity="center_vertical">' +
       '            <text id="tvEditMacroTitle" text="" w="0" layout_weight="1" textColor="#F9FAFB" textSize="13sp" textStyle="bold" singleLine="true" ellipsize="end" marginRight="6"/>' +
-      '            <text id="btnEditMacroRename" text="✎" w="32" h="30" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="14sp" marginRight="6"/>' +
+      '            <text id="btnEditMacroRename" text="✎" w="32" h="30" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="14sp" marginRight="4"/>' +
+      '            <text id="btnEditMacroDuplicate" text="⧉" w="32" h="30" padding="0" includeFontPadding="false" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="14sp" marginRight="6"/>' +
       '            <text id="btnEditMacroBack" text="뒤로" w="48" h="30" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
       "          </horizontal>" +
       '          <horizontal w="*" h="30" marginTop="6" gravity="center_vertical">' +
@@ -3085,6 +3200,13 @@ function createFloatingPanel(deps) {
       created.btnEditMacroRename.on("click", function () {
         if (editingMacroId) {
           onRenameMacro(editingMacroId);
+        }
+      });
+    }
+    if (created.btnEditMacroDuplicate && typeof created.btnEditMacroDuplicate.on === "function") {
+      created.btnEditMacroDuplicate.on("click", function () {
+        if (editingMacroId) {
+          onDuplicateMacro(editingMacroId);
         }
       });
     }

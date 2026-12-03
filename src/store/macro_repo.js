@@ -310,12 +310,85 @@ function createMacroRepo(adapter, options) {
     return Boolean(fileRemoved || storageRemoved);
   }
 
+  function buildDuplicateName(sourceName, existingMacros) {
+    const raw = String(sourceName || "매크로").trim() || "매크로";
+    const stem = raw.replace(/\s*\(복사본(?:\s+\d+)?\)$/, "").trim() || raw;
+    const used = {};
+    const listArr = Array.isArray(existingMacros) ? existingMacros : [];
+    for (let i = 0; i < listArr.length; i += 1) {
+      const m = listArr[i];
+      if (m && m.name) {
+        used[String(m.name).trim()] = true;
+      }
+    }
+    const firstCandidate = `${stem} (복사본)`;
+    if (!used[firstCandidate]) {
+      return firstCandidate;
+    }
+    let seq = 2;
+    while (used[`${stem} (복사본 ${seq})`]) {
+      seq += 1;
+    }
+    return `${stem} (복사본 ${seq})`;
+  }
+
+  function buildDuplicateId(sourceId, nowMs) {
+    const cleanBase = String(sourceId || "macro")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .replace(/_copy_\d+(?:_\d+)?$/, "")
+      .slice(0, 48) || "macro";
+    const ts = typeof nowMs === "number" && isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    let candidate = `${cleanBase}_copy_${ts}`.slice(0, 80);
+    let seq = 2;
+    while (exists(candidate)) {
+      const suffix = `_${seq}`;
+      candidate = `${cleanBase}_copy_${ts}`.slice(0, 80 - suffix.length) + suffix;
+      seq += 1;
+    }
+    return sanitizeMacroId(candidate);
+  }
+
+  function duplicate(id, duplicateOptions) {
+    const source = get(id);
+    if (!source) {
+      return null;
+    }
+    const dupOpts = duplicateOptions && typeof duplicateOptions === "object" ? duplicateOptions : {};
+    const nowMs =
+      typeof dupOpts.nowMs === "number" && isFinite(dupOpts.nowMs)
+        ? dupOpts.nowMs
+        : typeof adapter.now === "function"
+          ? adapter.now()
+          : Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const cloned = JSON.parse(JSON.stringify(source));
+    cloned.id = buildDuplicateId(source.id, nowMs);
+    cloned.name =
+      typeof dupOpts.name === "string" && dupOpts.name.trim()
+        ? dupOpts.name.trim()
+        : buildDuplicateName(source.name || source.id, list());
+    cloned.createdAt = nowIso;
+    cloned.updatedAt = nowIso;
+    if (cloned.runCount !== undefined) {
+      cloned.runCount = 0;
+    }
+    if (cloned.lastRunAt !== undefined) {
+      delete cloned.lastRunAt;
+    }
+    if (cloned.lastStatus !== undefined) {
+      delete cloned.lastStatus;
+    }
+    save(cloned);
+    return cloned;
+  }
+
   return {
     save: save,
     get: get,
     exists: exists,
     list: list,
     remove: remove,
+    duplicate: duplicate,
     getMacroDir: function () {
       return macroDir;
     }

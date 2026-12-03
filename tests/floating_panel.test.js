@@ -125,6 +125,11 @@ function makeMockPanelRuntime() {
       macroGuideRow: makeView("macroGuideRow", 800, 78),
       macroEditHeader: makeView("macroEditHeader", 800, 108),
       tvEditMacroTitle: makeView("tvEditMacroTitle", 600, 78),
+      btnEditMacroRename: makeView("btnEditMacroRename", 96, 90),
+      btnEditMacroDuplicate: makeView("btnEditMacroDuplicate", 96, 90),
+      btnEditMacroPlay: makeView("btnEditMacroPlay", 280, 90),
+      btnEditMacroAppendRecord: makeView("btnEditMacroAppendRecord", 280, 90),
+      btnEditMacroDelete: makeView("btnEditMacroDelete", 156, 90),
       btnEditMacroBack: makeView("btnEditMacroBack", 168, 96),
       btnRecordDemo: makeView("btnRecordDemo", 480, 108),
       btnExitApp: makeView("btnExitApp", 174, 114),
@@ -278,6 +283,7 @@ test("floating_panel.js satisfies v2 layout invariants, header icons, exit modal
     'id="btnConfirmExit"',
     'id="btnEditMacroPlay"',
     'id="btnEditMacroRename"',
+    'id="btnEditMacroDuplicate"',
     'id="btnEditMacroAppendRecord"',
     'id="btnEditMacroDelete"',
     'id="btnEditMacroBack"',
@@ -1278,4 +1284,63 @@ test("floating_panel compensates for status-bar WindowManager origin offset in s
     mock.restore();
   }
 });
+
+test("floating_panel btnEditMacroDuplicate invokes onDuplicateMacro with editingMacroId and can switch editor to copy", () => {
+  const mock = makeMockPanelRuntime();
+  const duplicatedIds = [];
+  const macros = [
+    {
+      schemaVersion: 1,
+      id: "macro_orig",
+      name: "원본 매크로",
+      targetPackage: "com.example.app",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      params: [],
+      steps: [{ type: "tap", selector: { text: "확인" }, onFailure: "ai_heal" }]
+    }
+  ];
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 30000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({
+      adapter,
+      onDuplicateMacro: (macroId) => {
+        duplicatedIds.push(macroId);
+        const copy = {
+          schemaVersion: 1,
+          id: "macro_orig_copy_1",
+          name: "원본 매크로 (복사본)",
+          targetPackage: "com.example.app",
+          createdAt: "2026-12-02T00:00:00.000Z",
+          params: [],
+          steps: [{ type: "tap", selector: { text: "확인" }, onFailure: "ai_heal" }]
+        };
+        macros.unshift(copy);
+        panel.setMacros(macros);
+        panel.openMacroEditor(copy.id);
+      }
+    });
+
+    panel.show();
+    panel.setMode("panel");
+    panel.setMacros(macros);
+    panel.openMacroEditor("macro_orig");
+    assert.equal(panel.getState().editingMacroId, "macro_orig");
+
+    assert.equal(typeof mock.clickHandlers.btnEditMacroDuplicate, "function");
+    mock.clickHandlers.btnEditMacroDuplicate();
+
+    assert.deepEqual(duplicatedIds, ["macro_orig"]);
+    assert.equal(panel.getState().editingMacroId, "macro_orig_copy_1");
+    assert.equal(mock.textMap.tvEditMacroTitle, "원본 매크로 (복사본)");
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
 
