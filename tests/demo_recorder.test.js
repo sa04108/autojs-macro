@@ -817,131 +817,186 @@ test("demo_recorder falls through empty Rhino CharSequence objects, enriches nul
   assert.deepEqual(trace[1].action.selector.bounds, [200, 800, 880, 920]);
 });
 
-test("demo_recorder captures WebView button clicks (e.g. addUser) via touch coordinates, VIEW_FOCUSED, and touch-correlated WINDOW_CONTENT_CHANGED", function () {
-  let touchCallback = null;
-  let activeTree = {
-    packageName: "com.bizplay.bizzeropay",
+test("demo_recorder captures label-less View(click) buttons via event.raw, child labels, pre-dump source extraction, and lastDump bounds enrichment", function () {
+  const korailHomeTree = {
+    packageName: "com.korail.talk",
     className: "android.widget.FrameLayout",
+    bounds: [0, 0, 1080, 2340],
     children: [
-      { id: "", text: "함께결제", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
-      { id: "btnAball", desc: "ball", className: "android.view.View", clickable: true, bounds: [720, 773, 813, 812] },
-      { id: "addUser", text: "직원추가", className: "android.widget.TextView", clickable: true, bounds: [804, 1880, 1020, 2102] }
+      {
+        className: "android.view.View",
+        clickable: true,
+        bounds: [108, 506, 468, 650],
+        children: [
+          {
+            className: "android.view.View",
+            desc: "출발역 서울 선택됨",
+            bounds: [108, 506, 468, 650]
+          }
+        ]
+      },
+      {
+        className: "android.view.View",
+        clickable: true,
+        bounds: [60, 1046, 1020, 1190],
+        children: [
+          {
+            className: "android.widget.TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          }
+        ]
+      }
     ]
   };
+  const nextScreenTree = {
+    packageName: "com.korail.talk",
+    className: "android.widget.FrameLayout",
+    bounds: [0, 0, 1080, 2340],
+    children: [
+      { className: "android.widget.TextView", text: "열차 선택", bounds: [40, 100, 400, 180] }
+    ]
+  };
+
+  let activeTree = korailHomeTree;
+  let touchWatcherCalled = false;
+  let dumpCount = 0;
+  let sourceReadBeforeDump = false;
 
   const env = createMemoryFileAdapter({
     getCurrentPackage: function () {
       return activeTree.packageName;
     },
     getWindows: function () {
+      dumpCount += 1;
       return [activeTree];
     },
-    startOutsideTouchWatcher: function (cb) {
-      touchCallback = cb;
-      return { id: "tw_1" };
-    },
-    stopOutsideTouchWatcher: function () {
-      touchCallback = null;
-      return true;
+    startOutsideTouchWatcher: function () {
+      touchWatcherCalled = true;
+      return { id: "should_not_attach" };
     }
   });
 
+  const diagnostics = [];
   const recorder = demoRecorderModule.createDemoRecorder({
     adapter: env.adapter,
-    contentCheckThrottleMs: 100
+    onEventDiagnostic: function (diag) {
+      diagnostics.push(diag);
+    }
   });
   const startRes = recorder.start();
-  assert.equal(startRes.touchWatcherAttached, true);
-  assert.equal(typeof touchCallback, "function");
+  assert.equal(startRes.ok, true);
+  assert.equal(touchWatcherCalled, false);
 
-  // 0. Background WINDOW_CONTENT_CHANGED without any user touch -> must be ignored
-  env.emitAccessibility({
-    eventType: 2048,
-    packageName: "com.bizplay.bizzeropay",
-    timestamp: 500
-  });
+  // Old WebView-only events (VIEW_FOCUSED, VIEW_SELECTED, WINDOW_CONTENT_CHANGED) must be ignored
+  env.emitAccessibility({ eventType: 8, packageName: "com.korail.talk", timestamp: 100 });
+  env.emitAccessibility({ eventType: 4, packageName: "com.korail.talk", timestamp: 120 });
+  env.emitAccessibility({ eventType: 2048, packageName: "com.korail.talk", timestamp: 140 });
   assert.equal(recorder.getStepCount(), 0);
 
-  // 1. Scenario A: Valid outside touch coordinates inside addUser bounds + WebView DOM change (no VIEW_CLICKED)
-  touchCallback({ x: 910, y: 1990, at: 1000 });
-  activeTree = {
-    packageName: "com.bizplay.bizzeropay",
-    className: "android.widget.FrameLayout",
-    children: [
-      { id: "", text: "직원 검색", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
-      { id: "schKeyword", text: "", className: "android.widget.EditText", editable: true, clickable: true, bounds: [60, 220, 960, 320] }
-    ]
-  };
+  // Case 1: Label-less View(click) with child TextView + verify lazy source is read BEFORE safeDumpScreen()
+  const dumpBeforeCase1 = dumpCount;
   env.emitAccessibility({
-    eventType: 2048, // TYPE_WINDOW_CONTENT_CHANGED
-    packageName: "com.bizplay.bizzeropay",
-    timestamp: 1200
+    eventType: 1, // TYPE_VIEW_CLICKED
+    packageName: "com.korail.talk",
+    className: "android.view.View",
+    timestamp: 1000,
+    getSource: function () {
+      sourceReadBeforeDump = dumpCount === dumpBeforeCase1;
+      return {
+        className: () => "android.view.View",
+        text: () => "",
+        desc: () => "",
+        id: () => "",
+        clickable: () => true,
+        bounds: () => [60, 1046, 1020, 1190],
+        childCount: () => 1,
+        child: () => ({
+          className: () => "android.widget.TextView",
+          text: () => "열차 조회",
+          desc: () => ""
+        })
+      };
+    }
   });
+  assert.equal(sourceReadBeforeDump, true);
   assert.equal(recorder.getStepCount(), 1);
 
-  // 2. Scenario B: VIEW_FOCUSED on clickable WebView button even WITHOUT prior ACTION_OUTSIDE
-  activeTree = {
-    packageName: "com.bizplay.bizzeropay",
-    className: "android.widget.FrameLayout",
-    children: [
-      { id: "", text: "함께결제", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] },
-      { id: "addUser", text: "직원추가", className: "android.widget.TextView", clickable: true, bounds: [804, 1880, 1020, 2102] }
-    ]
-  };
+  // Case 2: Label-less View(click) without child API, screen transitions immediately -> enriched from lastDump by contained bounds!
+  activeTree = nextScreenTree;
   env.emitAccessibility({
-    eventType: 8, // TYPE_VIEW_FOCUSED
-    packageName: "com.bizplay.bizzeropay",
-    timestamp: 3050,
+    eventType: 1,
+    packageName: "com.korail.talk",
+    className: "android.view.View",
+    timestamp: 2000,
     source: {
-      id: "addUser",
-      text: "직원추가",
-      className: "android.widget.TextView",
+      className: "android.view.View",
+      text: "",
+      desc: "",
+      id: "",
       clickable: true,
-      bounds: [804, 1880, 1020, 2102]
+      bounds: [108, 506, 468, 650]
     }
   });
   assert.equal(recorder.getStepCount(), 2);
 
-  // 3. Scenario C: Android 10+ zeroed (0,0) touch + NO VIEW_CLICKED/VIEW_FOCUSED/VIEW_SELECTED, only WINDOW_CONTENT_CHANGED
-  //    -> Must NOT create an unidentified step
-  touchCallback({ x: 0, y: 0, at: 5000 });
-  activeTree = {
-    packageName: "com.bizplay.bizzeropay",
-    className: "android.widget.FrameLayout",
-    children: [
-      { id: "", text: "결제 완료", className: "android.widget.TextView", bounds: [0, 143, 1080, 197] }
-    ]
-  };
+  // Reset activeTree to home so lastDump refreshes via WINDOW_STATE_CHANGED, then test AutoJs6 AccessibilityEventWrapper.raw
+  activeTree = korailHomeTree;
+  env.emitAccessibility({ eventType: 32, packageName: "com.korail.talk", timestamp: 2500 });
+
+  // Case 3: AutoJs6 AccessibilityEventWrapper where getText() lives ONLY on event.raw and source is null
+  activeTree = nextScreenTree;
   env.emitAccessibility({
-    eventType: 2048,
-    packageName: "com.bizplay.bizzeropay",
-    timestamp: 5300
+    eventType: 1,
+    packageName: "com.korail.talk",
+    className: "android.view.View",
+    source: null,
+    raw: {
+      getText: () => ["열차 조회"],
+      getContentDescription: () => null
+    },
+    timestamp: 3000
   });
-  assert.equal(recorder.getStepCount(), 2);
+  assert.equal(recorder.getStepCount(), 3);
+
+  // Case 4: Unidentifiable click (source=null and raw.getText() empty) emits diagnostic and does not record
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.korail.talk",
+    className: "android.view.View",
+    source: null,
+    raw: { getText: () => [], getContentDescription: () => null },
+    timestamp: 4000
+  });
+  assert.equal(recorder.getStepCount(), 3);
+  assert.equal(diagnostics.some((d) => d.reason === "empty_selector" && d.hasSource === false), true);
+
+  // Case 5: Screen transition without prior click emits transition_without_click diagnostic
+  activeTree = korailHomeTree;
+  env.emitAccessibility({
+    eventType: 32, // TYPE_WINDOW_STATE_CHANGED (after transitionLinkWindowMs)
+    packageName: "com.korail.talk",
+    timestamp: 8000
+  });
+  assert.equal(diagnostics.some((d) => d.reason === "transition_without_click"), true);
 
   const rec = recorder.stop();
-  assert.equal(touchCallback, null);
-
   const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
-  assert.equal(trace.length, 2);
-  // Step 1: hit-tested addUser from coordinates
-  assert.equal(trace[0].action.type, "tap");
-  assert.equal(trace[0].action.selector.id, "addUser");
-  assert.deepEqual(trace[0].action.selector.bounds, [804, 1880, 1020, 2102]);
-  assert.deepEqual(trace[0].expectedNextScreenAnchors, ["직원 검색"]);
-
-  // Step 2: VIEW_FOCUSED addUser
-  assert.equal(trace[1].action.type, "tap");
-  assert.equal(trace[1].action.selector.id, "addUser");
+  assert.equal(trace.length, 3);
+  assert.equal(trace[0].action.selector.text, "열차 조회");
+  assert.deepEqual(trace[0].action.selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(trace[1].action.selector.desc, "출발역 서울 선택됨");
+  assert.deepEqual(trace[1].action.selector.bounds, [108, 506, 468, 650]);
+  assert.equal(trace[2].action.selector.text, "열차 조회");
+  assert.deepEqual(trace[2].action.selector.bounds, [452, 1089, 629, 1147]);
 
   const compiled = macroCompiler.compileTraceToMacro({
     trace: trace,
-    name: "비즈제로페이 WebView 테스트",
+    name: "코레일톡 예매 테스트",
     now: 1700000300000
   });
   assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
-  assert.equal(compiled.steps.length, 2);
-  assert.equal(compiled.steps.some(function (s) { return Boolean(s.unidentified); }), false);
+  assert.equal(compiled.steps.length, 3);
 });
 
 test("floating_service toggleAppendRecording appends newly recorded steps directly to existing macro without duplicating launch_app", function () {

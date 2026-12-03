@@ -44,11 +44,91 @@ const COLORS = {
   blueDot: "#3B82F6"
 };
 
-function formatDumpSummary(dumpResult) {
+function formatNodeLine(n, detailed) {
+  const parts = [`[${n.nodeIndex}]`, n.className || "View"];
+  if (n.text) {
+    parts.push(`"${n.text}"`);
+  }
+  if (n.desc) {
+    parts.push(`desc="${n.desc}"`);
+  }
+  if (n.id) {
+    parts.push(`id=${n.id}`);
+  }
+  const flags = [];
+  if (n.clickable) {
+    flags.push("click");
+  }
+  if (n.editable) {
+    flags.push("edit");
+  }
+  if (n.scrollable) {
+    flags.push("scroll");
+  }
+  if (detailed) {
+    if (n.checkable) {
+      flags.push("check");
+    }
+    if (n.checked) {
+      flags.push("checked");
+    }
+    if (n.enabled === false) {
+      flags.push("disabled");
+    }
+  }
+  if (flags.length > 0) {
+    parts.push(`(${flags.join(",")})`);
+  }
+  if (Array.isArray(n.bounds) && n.bounds.length >= 4) {
+    parts.push(`[${n.bounds.join(",")}]`);
+    if (detailed) {
+      const w = Number(n.bounds[2]) - Number(n.bounds[0]);
+      const h = Number(n.bounds[3]) - Number(n.bounds[1]);
+      if (w > 0 && h > 0) {
+        const cx = Math.round((Number(n.bounds[0]) + Number(n.bounds[2])) / 2);
+        const cy = Math.round((Number(n.bounds[1]) + Number(n.bounds[3])) / 2);
+        parts.push(`${w}x${h}@(${cx},${cy})`);
+      }
+    }
+  }
+  return parts.join(" ");
+}
+
+function appendDetailedTreeLines(treeNodes, depth, lines) {
+  if (!Array.isArray(treeNodes) || treeNodes.length === 0) {
+    return;
+  }
+  let indent = "";
+  for (let d = 0; d < depth; d += 1) {
+    indent += "  ";
+  }
+  for (let i = 0; i < treeNodes.length; i += 1) {
+    const item = treeNodes[i];
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    if (item.group) {
+      const boundsStr =
+        Array.isArray(item.bounds) && item.bounds.length >= 4
+          ? ` [${item.bounds.join(",")}]`
+          : "";
+      lines.push(`${indent}▾ ${item.className || "Group"}${boundsStr}`);
+      appendDetailedTreeLines(item.children, depth + 1, lines);
+    } else {
+      lines.push(`${indent}${formatNodeLine(item, true)}`);
+      if (Array.isArray(item.children) && item.children.length > 0) {
+        appendDetailedTreeLines(item.children, depth + 1, lines);
+      }
+    }
+  }
+}
+
+function formatDumpSummary(dumpResult, options) {
   if (!dumpResult || typeof dumpResult !== "object") {
     return "화면 분석 결과가 없습니다.";
   }
 
+  const detailed = Boolean(options && options.detailed);
   const lines = [];
   lines.push(`패키지: ${dumpResult.packageName || "(알 수 없음)"}`);
   lines.push(`화면 해시: ${dumpResult.screenHash || "-"}`);
@@ -57,13 +137,19 @@ function formatDumpSummary(dumpResult) {
       ` (로딩 중: ${dumpResult.hasLoadingIndicator ? "예" : "아니오"})`
   );
   if (dumpResult.stats) {
+    const truncNote = dumpResult.stats.truncated ? " / 상한 절단" : "";
     lines.push(
-      `통계: 전체 ${dumpResult.stats.totalRawNodes || 0} / 제외 창 ${dumpResult.stats.excludedWindows || 0}`
+      `통계: 전체 ${dumpResult.stats.totalRawNodes || 0} / 제외 창 ${dumpResult.stats.excludedWindows || 0}${truncNote}`
     );
   }
-  lines.push("--- 주요 화면 요소 (최대 30개) ---");
 
   const nodes = Array.isArray(dumpResult.nodes) ? dumpResult.nodes : [];
+  lines.push(
+    detailed
+      ? `--- 전체 화면 요소 상세 (${nodes.length}개) ---`
+      : "--- 주요 화면 요소 (최대 30개) ---"
+  );
+
   if (nodes.length === 0) {
     if (dumpResult.stats && dumpResult.stats.excludedWindows > 0) {
       lines.push(
@@ -74,37 +160,23 @@ function formatDumpSummary(dumpResult) {
         "※ 안내: 화면 요소를 읽지 못했습니다. 대상 앱이 활성화되어 있는지 확인하거나, 접근성 서비스를 껐다가 다시 켜주세요."
       );
     }
+    return lines.join("\n");
   }
+
+  if (detailed) {
+    if (Array.isArray(dumpResult.tree) && dumpResult.tree.length > 0) {
+      appendDetailedTreeLines(dumpResult.tree, 0, lines);
+    } else {
+      for (let d = 0; d < nodes.length; d += 1) {
+        lines.push(formatNodeLine(nodes[d], true));
+      }
+    }
+    return lines.join("\n");
+  }
+
   const limit = nodes.length > 30 ? 30 : nodes.length;
   for (let i = 0; i < limit; i += 1) {
-    const n = nodes[i];
-    const parts = [`[${n.nodeIndex}]`, n.className || "View"];
-    if (n.text) {
-      parts.push(`"${n.text}"`);
-    }
-    if (n.desc) {
-      parts.push(`desc="${n.desc}"`);
-    }
-    if (n.id) {
-      parts.push(`id=${n.id}`);
-    }
-    const flags = [];
-    if (n.clickable) {
-      flags.push("click");
-    }
-    if (n.editable) {
-      flags.push("edit");
-    }
-    if (n.scrollable) {
-      flags.push("scroll");
-    }
-    if (flags.length > 0) {
-      parts.push(`(${flags.join(",")})`);
-    }
-    if (Array.isArray(n.bounds)) {
-      parts.push(`[${n.bounds.join(",")}]`);
-    }
-    lines.push(parts.join(" "));
+    lines.push(formatNodeLine(nodes[i], false));
   }
 
   if (nodes.length > limit) {
@@ -205,7 +277,9 @@ function createFloatingPanel(deps) {
       ? Math.max(0, Math.min(1, options.initialDockYRatio))
       : 0.22;
 
+  let lastDumpResult = null;
   let lastDumpText = "";
+  let dumpDetailExpanded = false;
   let lastDumpMeta = "하단의 [화면 분석] 버튼을 눌러 UI 요소를 확인하세요";
   let executionLogs = [];
   let macrosList = [];
@@ -1219,7 +1293,10 @@ function createFloatingPanel(deps) {
     if (floatWin.tvAnalysisMeta && typeof floatWin.tvAnalysisMeta.setVisibility === "function") {
       floatWin.tvAnalysisMeta.setVisibility(isCompact ? GONE : VISIBLE);
     }
-    setLayoutDimsSafe(floatWin.btnScanScreen, MATCH_PARENT, dpToPx(isCompact ? 28 : 36));
+    const bottomBtnH = dpToPx(isCompact ? 28 : 36);
+    setLayoutDimsSafe(floatWin.analysisBottomBar, MATCH_PARENT, bottomBtnH);
+    setLayoutDimsSafe(floatWin.btnScanScreen, undefined, bottomBtnH, undefined);
+    setLayoutDimsSafe(floatWin.btnToggleDumpDetail, undefined, bottomBtnH, undefined);
 
     if (floatWin.exitConfirmCard && typeof floatWin.exitConfirmCard.setPadding === "function") {
       try {
@@ -2490,6 +2567,13 @@ function createFloatingPanel(deps) {
     });
   }
 
+  function getCurrentDumpText() {
+    if (lastDumpResult) {
+      return formatDumpSummary(lastDumpResult, { detailed: dumpDetailExpanded });
+    }
+    return lastDumpText;
+  }
+
   function renderAnalysisView() {
     if (!floatWin) {
       return;
@@ -2497,6 +2581,15 @@ function createFloatingPanel(deps) {
     runUi(function () {
       try {
         const isLog = analysisSubView === "log";
+        const VISIBLE =
+          typeof android !== "undefined" && android.view && android.view.View
+            ? android.view.View.VISIBLE
+            : 0;
+        const GONE =
+          typeof android !== "undefined" && android.view && android.view.View
+            ? android.view.View.GONE
+            : 8;
+
         if (floatWin.btnToggleLogs) {
           applyBackgroundDrawable(
             floatWin.btnToggleLogs,
@@ -2516,18 +2609,31 @@ function createFloatingPanel(deps) {
         if (floatWin.btnCopyOutput) {
           applyBackgroundDrawable(floatWin.btnCopyOutput, COLORS.elevatedStrong, 8);
         }
+        if (
+          floatWin.analysisBottomBar &&
+          typeof floatWin.analysisBottomBar.setVisibility === "function"
+        ) {
+          floatWin.analysisBottomBar.setVisibility(isLog ? GONE : VISIBLE);
+        }
         if (floatWin.btnScanScreen) {
           applyBackgroundDrawable(floatWin.btnScanScreen, COLORS.primary, 8);
-          if (
-            typeof android !== "undefined" &&
-            android.view &&
-            android.view.View &&
-            typeof floatWin.btnScanScreen.setVisibility === "function"
-          ) {
-            floatWin.btnScanScreen.setVisibility(
-              isLog ? android.view.View.GONE : android.view.View.VISIBLE
-            );
+          if (typeof floatWin.btnScanScreen.setVisibility === "function") {
+            floatWin.btnScanScreen.setVisibility(isLog ? GONE : VISIBLE);
           }
+        }
+        if (floatWin.btnToggleDumpDetail) {
+          const showDetailBtn = !isLog && Boolean(lastDumpResult);
+          if (typeof floatWin.btnToggleDumpDetail.setVisibility === "function") {
+            floatWin.btnToggleDumpDetail.setVisibility(showDetailBtn ? VISIBLE : GONE);
+          }
+          if (typeof floatWin.btnToggleDumpDetail.setText === "function") {
+            floatWin.btnToggleDumpDetail.setText(dumpDetailExpanded ? "요약 보기" : "자세히 보기");
+          }
+          applyBackgroundDrawable(
+            floatWin.btnToggleDumpDetail,
+            dumpDetailExpanded ? COLORS.neutralChip : COLORS.elevatedStrong,
+            8
+          );
         }
 
         if (isLog) {
@@ -2546,8 +2652,9 @@ function createFloatingPanel(deps) {
             floatWin.tvAnalysisMeta.setText(lastDumpMeta);
           }
           if (floatWin.analysisOutput) {
+            const displayDump = getCurrentDumpText();
             floatWin.analysisOutput.setText(
-              lastDumpText ||
+              displayDump ||
                 "하단의 [화면 분석] 버튼을 눌러 현재 대상 앱에서 읽을 수 있는 버튼과 텍스트를 확인하세요."
             );
           }
@@ -3012,7 +3119,10 @@ function createFloatingPanel(deps) {
       '        <scroll id="analysisScroll" w="*" h="0" layout_weight="1" marginTop="6" padding="8">' +
       '          <text id="analysisOutput" w="*" text="아직 실행 기록이 없습니다. 매크로를 녹화하거나 실행하면 단계별 로그가 기록됩니다." textColor="#E5E7EB" textSize="10sp"/>' +
       "        </scroll>" +
-      '        <text id="btnScanScreen" text="화면 분석" visibility="gone" w="*" h="36" marginTop="6" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
+      '        <horizontal id="analysisBottomBar" visibility="gone" w="*" h="36" marginTop="6" gravity="center_vertical">' +
+      '          <text id="btnScanScreen" text="화면 분석" visibility="gone" w="0" layout_weight="3" h="36" gravity="center" singleLine="true" clickable="true" textColor="#FFFFFF" textSize="11sp" textStyle="bold"/>' +
+      '          <text id="btnToggleDumpDetail" text="자세히 보기" visibility="gone" w="0" layout_weight="2" h="36" marginLeft="6" gravity="center" singleLine="true" clickable="true" textColor="#E5E7EB" textSize="11sp" textStyle="bold"/>' +
+      "        </horizontal>" +
       "      </vertical>" +
       "    </vertical>" +
       '    <frame id="exitConfirmOverlay" visibility="gone" w="*" h="*" bg="#B3000000" clickable="true" gravity="center" padding="10">' +
@@ -3250,10 +3360,19 @@ function createFloatingPanel(deps) {
         onDump();
       });
     }
+    if (created.btnToggleDumpDetail && typeof created.btnToggleDumpDetail.on === "function") {
+      created.btnToggleDumpDetail.on("click", function () {
+        if (!lastDumpResult) {
+          return;
+        }
+        dumpDetailExpanded = !dumpDetailExpanded;
+        renderAnalysisView();
+      });
+    }
     if (created.btnCopyOutput && typeof created.btnCopyOutput.on === "function") {
       created.btnCopyOutput.on("click", function () {
         const copyText =
-          analysisSubView === "log" ? executionLogs.join("\n") : lastDumpText;
+          analysisSubView === "log" ? executionLogs.join("\n") : getCurrentDumpText();
         onCopyText(copyText || "");
       });
     }
@@ -3633,12 +3752,23 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function setDumpDetailExpanded(expanded) {
+    if (!lastDumpResult) {
+      dumpDetailExpanded = false;
+      return;
+    }
+    dumpDetailExpanded = Boolean(expanded);
+    renderAnalysisView();
+  }
+
   function showDumpResult(dumpResult) {
-    lastDumpText = formatDumpSummary(dumpResult);
-    if (dumpResult && typeof dumpResult === "object") {
-      const pkg = dumpResult.packageName || "(알 수 없음)";
-      const count = (dumpResult.nodes && dumpResult.nodes.length) || 0;
-      const stateLabel = dumpResult.hasLoadingIndicator ? "로딩 중" : "안정됨";
+    lastDumpResult = dumpResult && typeof dumpResult === "object" ? dumpResult : null;
+    dumpDetailExpanded = false;
+    lastDumpText = formatDumpSummary(dumpResult, { detailed: false });
+    if (lastDumpResult) {
+      const pkg = lastDumpResult.packageName || "(알 수 없음)";
+      const count = (lastDumpResult.nodes && lastDumpResult.nodes.length) || 0;
+      const stateLabel = lastDumpResult.hasLoadingIndicator ? "로딩 중" : "안정됨";
       lastDumpMeta = `${pkg} · ${count}개 요소 · ${stateLabel}`;
     } else {
       lastDumpMeta = "화면 분석 결과";
@@ -3779,6 +3909,7 @@ function createFloatingPanel(deps) {
       return executionLogs.slice();
     },
     showDumpResult: showDumpResult,
+    setDumpDetailExpanded: setDumpDetailExpanded,
     setDockPosition: setDockPosition,
     destroy: destroy,
     getState: function () {
@@ -3808,6 +3939,7 @@ function createFloatingPanel(deps) {
         dockEdge: dockEdge,
         dockYRatio: dockYRatio,
         lastDumpText: lastDumpText,
+        dumpDetailExpanded: dumpDetailExpanded,
         logCount: executionLogs.length,
         macroCount: macrosList.length,
         editingMacroId: editingMacroId,

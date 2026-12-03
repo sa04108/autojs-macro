@@ -2,11 +2,11 @@
 
 /**
  * Accessibility-based User Demonstration Recorder
- * - Captures raw AccessibilityEvents (CLICK, TEXT_CHANGED, SCROLLED, WINDOW_STATE_CHANGED)
- * - Filters self-package overlay and Android System UI / IME events
+ * - Captures raw AccessibilityEvents (CLICK, LONG_CLICK, TEXT_CHANGED, SCROLLED, WINDOW_STATE_CHANGED)
+ * - Unwraps AutoJs6 AccessibilityEventWrapper.raw and extracts event.source before screen dumps
+ * - Enriches label-less clickable View containers from child/contained dump nodes
  * - Coalesces rapid typing and scroll bursts into semantic steps
  * - Masks password fields ([MASKED_PASSWORD]) and PII before storing
- * - Records screen_transition Diff fallback when clicks are missed (WebView / custom views)
  * - Bridges recorded demonstrations to macro_compiler.compileTraceToMacro()
  */
 
@@ -16,11 +16,8 @@ const demoSchema = require("./demo_schema");
 const ACCESSIBILITY_EVENT_TYPES = {
   VIEW_CLICKED: 1,
   VIEW_LONG_CLICKED: 2,
-  VIEW_SELECTED: 4,
-  VIEW_FOCUSED: 8,
   VIEW_TEXT_CHANGED: 16,
   WINDOW_STATE_CHANGED: 32,
-  WINDOW_CONTENT_CHANGED: 2048,
   VIEW_SCROLLED: 4096
 };
 
@@ -49,6 +46,29 @@ function readEventProp(obj, methodName, propName) {
   return undefined;
 }
 
+function getUnderlyingRawEvent(event) {
+  if (!event || typeof event !== "object") {
+    return null;
+  }
+  const inner = readEventProp(event, "getRaw", "raw");
+  if (inner && typeof inner === "object" && inner !== event) {
+    return inner;
+  }
+  return null;
+}
+
+function readRawOrEventProp(event, methodName, propName) {
+  const direct = readEventProp(event, methodName, propName);
+  if (direct !== undefined && direct !== null) {
+    return direct;
+  }
+  const inner = getUnderlyingRawEvent(event);
+  if (inner) {
+    return readEventProp(inner, methodName, propName);
+  }
+  return undefined;
+}
+
 function normalizeEventType(rawType) {
   let numType = null;
   if (typeof rawType === "number") {
@@ -67,20 +87,11 @@ function normalizeEventType(rawType) {
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_LONG_CLICKED) {
       return "VIEW_LONG_CLICKED";
     }
-    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_SELECTED) {
-      return "VIEW_SELECTED";
-    }
-    if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_FOCUSED) {
-      return "VIEW_FOCUSED";
-    }
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_TEXT_CHANGED) {
       return "VIEW_TEXT_CHANGED";
     }
     if (numType === ACCESSIBILITY_EVENT_TYPES.WINDOW_STATE_CHANGED) {
       return "WINDOW_STATE_CHANGED";
-    }
-    if (numType === ACCESSIBILITY_EVENT_TYPES.WINDOW_CONTENT_CHANGED) {
-      return "WINDOW_CONTENT_CHANGED";
     }
     if (numType === ACCESSIBILITY_EVENT_TYPES.VIEW_SCROLLED) {
       return "VIEW_SCROLLED";
@@ -95,20 +106,11 @@ function normalizeEventType(rawType) {
   if (str === "TYPE_VIEW_LONG_CLICKED" || str === "VIEW_LONG_CLICKED" || str === "LONG_CLICK" || str === "LONG_TAP") {
     return "VIEW_LONG_CLICKED";
   }
-  if (str === "TYPE_VIEW_SELECTED" || str === "VIEW_SELECTED" || str === "SELECTED") {
-    return "VIEW_SELECTED";
-  }
-  if (str === "TYPE_VIEW_FOCUSED" || str === "VIEW_FOCUSED" || str === "FOCUSED") {
-    return "VIEW_FOCUSED";
-  }
   if (str === "TYPE_VIEW_TEXT_CHANGED" || str === "VIEW_TEXT_CHANGED" || str === "TEXT_CHANGED" || str === "INPUT") {
     return "VIEW_TEXT_CHANGED";
   }
   if (str === "TYPE_WINDOW_STATE_CHANGED" || str === "WINDOW_STATE_CHANGED" || str === "WINDOW") {
     return "WINDOW_STATE_CHANGED";
-  }
-  if (str === "TYPE_WINDOW_CONTENT_CHANGED" || str === "WINDOW_CONTENT_CHANGED" || str === "CONTENT_CHANGED") {
-    return "WINDOW_CONTENT_CHANGED";
   }
   if (str === "TYPE_VIEW_SCROLLED" || str === "VIEW_SCROLLED" || str === "SCROLLED" || str === "SCROLL") {
     return "VIEW_SCROLLED";
@@ -237,7 +239,7 @@ function isPasswordField(source, event) {
   if (srcPwd) {
     return true;
   }
-  const evtPwd = readEventProp(event, "isPassword", "password");
+  const evtPwd = readRawOrEventProp(event, "isPassword", "password");
   if (evtPwd) {
     return true;
   }
@@ -255,32 +257,165 @@ function maskValue(value, isPassword, maskPii) {
   return maskPii ? uiDumper.maskPiiText(str) : str;
 }
 
+function readNodeChildCount(node) {
+  if (!node || typeof node !== "object") {
+    return 0;
+  }
+  try {
+    if (typeof node.childCount === "function") {
+      return Number(node.childCount()) || 0;
+    }
+    if (typeof node.getChildCount === "function") {
+      return Number(node.getChildCount()) || 0;
+    }
+    if (Array.isArray(node.children)) {
+      return node.children.length;
+    }
+  } catch (err) {
+    return 0;
+  }
+  return 0;
+}
+
+function readNodeChildAt(node, idx) {
+  if (!node || typeof node !== "object") {
+    return null;
+  }
+  try {
+    if (typeof node.child === "function") {
+      return node.child(idx);
+    }
+    if (typeof node.getChild === "function") {
+      return node.getChild(idx);
+    }
+    if (Array.isArray(node.children)) {
+      return node.children[idx] || null;
+    }
+  } catch (err) {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Collects a representative text/desc label from direct descendants of a label-less
+ * clickable container (common in Jetpack Compose / custom Views where a parent View(click)
+ * wraps a TextView or View(desc=...)). Aborts if too many distinct labels exist (full-screen container).
+ */
+function collectSourceDescendantLabels(source) {
+  if (!source || typeof source !== "object") {
+    return { text: "", desc: "" };
+  }
+  const MAX_DEPTH = 4;
+  const MAX_VISITED = 16;
+  const MAX_DISTINCT_LABELS = 3;
+
+  let visited = 0;
+  let firstText = "";
+  let firstDesc = "";
+  let distinctCount = 0;
+  const seenLabels = {};
+
+  function walk(node, depth) {
+    if (!node || depth > MAX_DEPTH || visited >= MAX_VISITED || distinctCount > MAX_DISTINCT_LABELS) {
+      return;
+    }
+    const count = readNodeChildCount(node);
+    for (let i = 0; i < count; i += 1) {
+      if (visited >= MAX_VISITED || distinctCount > MAX_DISTINCT_LABELS) {
+        return;
+      }
+      const child = readNodeChildAt(node, i);
+      if (!child) {
+        continue;
+      }
+      visited += 1;
+      const t = firstNonEmptyString([
+        readEventProp(child, "text", "text"),
+        readEventProp(child, "getText", "text")
+      ]);
+      const d = firstNonEmptyString([
+        readEventProp(child, "desc", "desc"),
+        readEventProp(child, "getContentDescription", "contentDescription")
+      ]);
+      if (t) {
+        if (!firstText) {
+          firstText = t;
+        }
+        if (!seenLabels["t:" + t]) {
+          seenLabels["t:" + t] = true;
+          distinctCount += 1;
+        }
+      }
+      if (d) {
+        if (!firstDesc) {
+          firstDesc = d;
+        }
+        if (!seenLabels["d:" + d]) {
+          seenLabels["d:" + d] = true;
+          distinctCount += 1;
+        }
+      }
+      walk(child, depth + 1);
+    }
+  }
+
+  walk(source, 1);
+  if (distinctCount > MAX_DISTINCT_LABELS) {
+    return { text: "", desc: "" };
+  }
+  return { text: firstText, desc: firstDesc };
+}
+
+function isBoundsContainedIn(inner, outer, tolerancePx) {
+  if (!isValidBoundsRect(inner) || !isValidBoundsRect(outer)) {
+    return false;
+  }
+  const tol = typeof tolerancePx === "number" && tolerancePx >= 0 ? tolerancePx : 8;
+  return (
+    inner[0] >= outer[0] - tol &&
+    inner[1] >= outer[1] - tol &&
+    inner[2] <= outer[2] + tol &&
+    inner[3] <= outer[3] + tol
+  );
+}
+
 function extractTargetSnapshot(source, event, options) {
   const opts = options || {};
   const maskPii = opts.maskPii !== undefined ? Boolean(opts.maskPii) : true;
   const pwd = isPasswordField(source, event);
 
   // Evaluate each candidate as a trimmed string so empty Rhino/Java CharSequence objects
-  // (which are truthy in JS) do not block fallthrough to event.getText()/getContentDescription().
+  // (which are truthy in JS) do not block fallthrough to event.raw.getText()/getContentDescription().
   const rawId = firstNonEmptyString([
     readEventProp(source, "id", "id"),
     readEventProp(source, "getViewIdResourceName", "resourceId")
   ]);
-  const rawText = firstNonEmptyString([
+  let rawText = firstNonEmptyString([
     readEventProp(source, "text", "text"),
     readEventProp(source, "getText", "text"),
-    readEventProp(event, "getText", "text")
+    readRawOrEventProp(event, "getText", "text")
   ]);
-  const rawDesc = firstNonEmptyString([
+  let rawDesc = firstNonEmptyString([
     readEventProp(source, "desc", "desc"),
     readEventProp(source, "getContentDescription", "contentDescription"),
-    readEventProp(event, "getContentDescription", "contentDescription")
+    readRawOrEventProp(event, "getContentDescription", "contentDescription")
   ]);
   const rawClass = firstNonEmptyString([
     readEventProp(source, "className", "className"),
     readEventProp(source, "getClassName", "className"),
-    readEventProp(event, "getClassName", "className")
+    readRawOrEventProp(event, "getClassName", "className")
   ]);
+
+  if (!pwd && !rawText && !rawDesc && source) {
+    const childLabels = collectSourceDescendantLabels(source);
+    if (childLabels.text) {
+      rawText = childLabels.text;
+    }
+    if (childLabels.desc) {
+      rawDesc = childLabels.desc;
+    }
+  }
 
   const idStr = rawId;
   const textStr = maskValue(rawText, pwd, maskPii).trim();
@@ -309,19 +444,74 @@ function extractTargetSnapshot(source, event, options) {
 }
 
 /**
- * When event.getSource() is null or lacks id/bounds (e.g., WebView or transient popup buttons),
- * enrich the snapshot by matching event text/desc/id against the current screen dump nodes.
+ * When event.getSource() is null or lacks id/bounds/labels (e.g., Compose View(click) wrappers
+ * or transient popup buttons), enrich the snapshot against the screen dump nodes by:
+ * 1) id/text/desc matching (to recover missing bounds/id), or
+ * 2) bounds containment matching (to recover inner TextView/desc label for a label-less View(click)).
  */
 function enrichSnapshotFromDump(snapshot, dump) {
   if (!snapshot || typeof snapshot !== "object" || !dump || !Array.isArray(dump.nodes) || dump.nodes.length === 0) {
     return snapshot;
   }
   const hasId = Boolean(snapshot.id);
+  const hasLabel = Boolean((snapshot.text && snapshot.text !== MASKED_PASSWORD_TOKEN) || snapshot.desc);
   const hasBounds = isValidBoundsRect(snapshot.bounds);
   if (hasId && hasBounds) {
     return snapshot;
   }
 
+  // Path 1: label-less container with valid bounds -> look up contained label node(s) in dump
+  if (hasBounds && !hasId && !hasLabel && !snapshot.editable && !snapshot.password) {
+    const containedLabeled = [];
+    for (let k = 0; k < dump.nodes.length; k += 1) {
+      const cand = dump.nodes[k];
+      if (!cand || typeof cand !== "object" || !isValidBoundsRect(cand.bounds)) {
+        continue;
+      }
+      const cText = cand.text ? String(cand.text).trim() : "";
+      const cDesc = cand.desc ? String(cand.desc).trim() : "";
+      if (!cText && !cDesc) {
+        continue;
+      }
+      if (isBoundsContainedIn(cand.bounds, snapshot.bounds, 8)) {
+        containedLabeled.push({ node: cand, text: cText, desc: cDesc });
+        if (containedLabeled.length > 3) {
+          break;
+        }
+      }
+    }
+    if (containedLabeled.length >= 1 && containedLabeled.length <= 3) {
+      let pickedText = "";
+      let pickedDesc = "";
+      let pickedId = "";
+      for (let m = 0; m < containedLabeled.length; m += 1) {
+        if (!pickedText && containedLabeled[m].text) {
+          pickedText = containedLabeled[m].text;
+        }
+        if (!pickedDesc && containedLabeled[m].desc) {
+          pickedDesc = containedLabeled[m].desc;
+        }
+        if (!pickedId && containedLabeled[m].node.id) {
+          pickedId = String(containedLabeled[m].node.id).trim();
+        }
+      }
+      if (pickedText || pickedDesc || pickedId) {
+        return {
+          id: snapshot.id || pickedId,
+          text: snapshot.text || pickedText,
+          desc: snapshot.desc || pickedDesc,
+          className: snapshot.className,
+          bounds: snapshot.bounds.slice(0, 4),
+          clickable: Boolean(snapshot.clickable),
+          editable: Boolean(snapshot.editable),
+          scrollable: Boolean(snapshot.scrollable),
+          password: Boolean(snapshot.password)
+        };
+      }
+    }
+  }
+
+  // Path 2: match by id/text/desc to recover missing bounds or id
   let bestNode = null;
   let bestScore = 0;
 
@@ -375,87 +565,6 @@ function enrichSnapshotFromDump(snapshot, dump) {
   };
 }
 
-/**
- * Finds the most specific (smallest-area) clickable or identifiable UI node
- * containing screen coordinates (x, y). Used when ACTION_OUTSIDE provides valid
- * non-zero coordinates on WebView/custom elements that omit VIEW_CLICKED.
- */
-function findNodeSnapshotAtPoint(dump, x, y, options) {
-  const opts = options || {};
-  const maskPii = opts.maskPii !== undefined ? Boolean(opts.maskPii) : true;
-  if (!dump || !Array.isArray(dump.nodes) || dump.nodes.length === 0) {
-    return null;
-  }
-  const px = Number(x);
-  const py = Number(y);
-  if (isNaN(px) || isNaN(py) || !isFinite(px) || !isFinite(py) || (px <= 0 && py <= 0)) {
-    return null;
-  }
-
-  let bestNode = null;
-  let bestScore = -1;
-  let bestArea = Infinity;
-
-  for (let i = 0; i < dump.nodes.length; i += 1) {
-    const node = dump.nodes[i];
-    if (!node || typeof node !== "object" || !isValidBoundsRect(node.bounds)) {
-      continue;
-    }
-    const b = node.bounds;
-    const l = Number(b[0]);
-    const t = Number(b[1]);
-    const r = Number(b[2]);
-    const bot = Number(b[3]);
-    if (px < l || px > r || py < t || py > bot) {
-      continue;
-    }
-    const area = (r - l) * (bot - t);
-    const idStr = node.id ? String(node.id).trim() : "";
-    const textStr = node.text ? String(node.text).trim() : "";
-    const descStr = node.desc ? String(node.desc).trim() : "";
-    const hasIdentity = Boolean(idStr || textStr || descStr);
-
-    if (!node.clickable && !node.editable && !hasIdentity) {
-      continue;
-    }
-
-    let score = 0;
-    if (node.clickable) {
-      score += 50;
-    }
-    if (idStr) {
-      score += 30;
-    }
-    if (textStr || descStr) {
-      score += 20;
-    }
-
-    if (score > bestScore || (score === bestScore && area < bestArea)) {
-      bestScore = score;
-      bestArea = area;
-      bestNode = node;
-    }
-  }
-
-  if (!bestNode) {
-    return null;
-  }
-
-  const rawText = bestNode.text ? String(bestNode.text).trim() : "";
-  const rawDesc = bestNode.desc ? String(bestNode.desc).trim() : "";
-  return {
-    id: bestNode.id ? String(bestNode.id).trim() : "",
-    text: maskValue(rawText, false, maskPii).trim(),
-    desc: maskValue(rawDesc, false, maskPii).trim(),
-    className: simplifyClassName(bestNode.className),
-    bounds: bestNode.bounds.slice(0, 4),
-    clickable: Boolean(bestNode.clickable),
-    editable: Boolean(bestNode.editable),
-    scrollable: Boolean(bestNode.scrollable),
-    password: false
-  };
-}
-
 function buildTargetKey(snapshot) {
   if (!snapshot || typeof snapshot !== "object") {
     return "";
@@ -505,7 +614,7 @@ function extractScreenAnchors(dump, options) {
 }
 
 function inferScrollDirection(event, lastScrollState) {
-  const explicitDir = readEventProp(event, "direction", "direction");
+  const explicitDir = readRawOrEventProp(event, "direction", "direction");
   if (typeof explicitDir === "string") {
     const lower = explicitDir.trim().toLowerCase();
     if (demoSchema.VALID_SWIPE_DIRECTIONS.indexOf(lower) !== -1) {
@@ -513,9 +622,9 @@ function inferScrollDirection(event, lastScrollState) {
     }
   }
 
-  const scrollY = readEventProp(event, "getScrollY", "scrollY");
-  const scrollX = readEventProp(event, "getScrollX", "scrollX");
-  const fromIndex = readEventProp(event, "getFromIndex", "fromIndex");
+  const scrollY = readRawOrEventProp(event, "getScrollY", "scrollY");
+  const scrollX = readRawOrEventProp(event, "getScrollX", "scrollX");
+  const fromIndex = readRawOrEventProp(event, "getFromIndex", "fromIndex");
 
   if (lastScrollState) {
     if (typeof scrollY === "number" && typeof lastScrollState.scrollY === "number" && scrollY !== lastScrollState.scrollY) {
@@ -746,30 +855,21 @@ function createDemoRecorder(options) {
     typeof opts.transitionLinkWindowMs === "number" && opts.transitionLinkWindowMs >= 0
       ? opts.transitionLinkWindowMs
       : 2000;
-  const touchFallbackWindowMs =
-    typeof opts.touchFallbackWindowMs === "number" && opts.touchFallbackWindowMs >= 0
-      ? opts.touchFallbackWindowMs
-      : 1200;
-  const contentCheckThrottleMs =
-    typeof opts.contentCheckThrottleMs === "number" && opts.contentCheckThrottleMs >= 0
-      ? opts.contentCheckThrottleMs
-      : 250;
   const onStepRecorded = typeof opts.onStepRecorded === "function" ? opts.onStepRecorded : null;
+  const onEventDiagnostic =
+    typeof opts.onEventDiagnostic === "function" ? opts.onEventDiagnostic : null;
 
   let recording = false;
   let subscription = null;
-  let touchWatcher = null;
   let startedAt = 0;
   let steps = [];
   let packagesSeen = [];
   let packagesMap = {};
+  let lastDump = null;
   let lastScreenHash = "";
   let lastScreenAnchors = [];
   let lastPackage = "";
   let lastScrollState = null;
-  let lastTouchEvent = null;
-  let lastActionStepAt = 0;
-  let lastContentCheckAt = 0;
 
   function getNow() {
     return adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
@@ -816,48 +916,30 @@ function createDemoRecorder(options) {
     }
   }
 
-  function hasActiveTouchWindow(ts) {
-    return Boolean(
-      lastTouchEvent &&
-        !lastTouchEvent.handled &&
-        ts >= lastTouchEvent.at &&
-        ts - lastTouchEvent.at <= touchFallbackWindowMs
-    );
-  }
-
-  function handleOutsideTouch(touchEvt) {
-    if (!recording) {
+  function emitDiagnostic(info) {
+    if (!onEventDiagnostic) {
       return;
     }
-    const evt = touchEvt && typeof touchEvt === "object" ? touchEvt : {};
-    const at = typeof evt.at === "number" ? evt.at : getNow();
-    const x = Number(evt.x) || 0;
-    const y = Number(evt.y) || 0;
-    let candidateSnap = null;
-    let candidatePackage = "";
-    let candidateHash = "";
-    let candidateAnchors = [];
-
-    if (x > 0 || y > 0) {
-      const dump = safeDumpScreen();
-      if (dump && !isExcludedPackage(dump.packageName)) {
-        candidateSnap = findNodeSnapshotAtPoint(dump, x, y, { maskPii: maskPii });
-        candidatePackage = dump.packageName || "";
-        candidateHash = dump.screenHash || "";
-        candidateAnchors = extractScreenAnchors(dump, { maskPii: maskPii });
-      }
+    try {
+      onEventDiagnostic(info);
+    } catch (err) {
+      // Ignore diagnostic listener error
     }
+  }
 
-    lastTouchEvent = {
-      x: x,
-      y: y,
-      at: at,
-      handled: false,
-      candidateSnap: candidateSnap,
-      candidatePackage: candidatePackage,
-      candidateHash: candidateHash,
-      candidateAnchors: candidateAnchors
-    };
+  function enrichWithFallbackDumps(rawSnap, currentDump, previousDump) {
+    let snap = enrichSnapshotFromDump(rawSnap, currentDump);
+    if (!snap || typeof snap !== "object") {
+      return snap;
+    }
+    const hasBounds = isValidBoundsRect(snap.bounds);
+    const hasLabelOrId = Boolean(
+      snap.id || (snap.text && snap.text !== MASKED_PASSWORD_TOKEN) || snap.desc
+    );
+    if ((!hasBounds || !hasLabelOrId) && previousDump && previousDump !== currentDump) {
+      snap = enrichSnapshotFromDump(snap, previousDump);
+    }
+    return snap;
   }
 
   function pushStep(stepObj) {
@@ -877,7 +959,7 @@ function createDemoRecorder(options) {
       return;
     }
 
-    let kind = normalizeEventType(readEventProp(rawEvent, "getEventType", "eventType"));
+    let kind = normalizeEventType(readRawOrEventProp(rawEvent, "getEventType", "eventType"));
     if (kind === "OTHER" && eventNameHint) {
       kind = normalizeEventType(eventNameHint);
     }
@@ -885,7 +967,7 @@ function createDemoRecorder(options) {
       return;
     }
 
-    const rawPkg = readEventProp(rawEvent, "getPackageName", "packageName");
+    const rawPkg = readRawOrEventProp(rawEvent, "getPackageName", "packageName");
     const eventPkg = rawPkg ? String(rawPkg).trim() : "";
     if (eventPkg && isExcludedPackage(eventPkg)) {
       return;
@@ -894,26 +976,30 @@ function createDemoRecorder(options) {
     const ts =
       typeof rawEvent.timestamp === "number" ? rawEvent.timestamp : getNow();
 
-    // Fast-exit high-frequency WebView fallback events BEFORE dumping screen when no user touch is active
-    if (kind === "WINDOW_CONTENT_CHANGED") {
-      if (!hasActiveTouchWindow(ts)) {
-        return;
-      }
-      if (lastActionStepAt > 0 && ts - lastActionStepAt <= 350) {
-        return;
-      }
-      if (lastContentCheckAt > 0 && ts - lastContentCheckAt < contentCheckThrottleMs) {
-        return;
-      }
-      lastContentCheckAt = ts;
+    // Extract source & target snapshot BEFORE safeDumpScreen():
+    // AutoJs6's AccessibilityEventWrapper.source is lazily resolved and can turn null/stale
+    // if the screen transitions while a full UI tree dump is running.
+    const source = readRawOrEventProp(rawEvent, "getSource", "source");
+    let preExtractedSnap = null;
+    let preExtractedPwd = false;
+    let preExtractedTextVal = "";
+    let preExtractedAddedCount = null;
+
+    if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED" || kind === "VIEW_SCROLLED") {
+      preExtractedSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
+    } else if (kind === "VIEW_TEXT_CHANGED") {
+      preExtractedPwd = isPasswordField(source, rawEvent);
+      preExtractedTextVal = firstNonEmptyString([
+        readRawOrEventProp(rawEvent, "getText", "text"),
+        readEventProp(source, "text", "text"),
+        readEventProp(source, "getText", "text")
+      ]);
+      const rawAdded = readRawOrEventProp(rawEvent, "getAddedCount", "addedCount");
+      preExtractedAddedCount = typeof rawAdded === "number" ? rawAdded : null;
+      preExtractedSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
     }
 
-    if (kind === "VIEW_FOCUSED" || kind === "VIEW_SELECTED") {
-      if (lastActionStepAt > 0 && ts - lastActionStepAt <= 250) {
-        return;
-      }
-    }
-
+    const prevDump = lastDump;
     const dump = safeDumpScreen();
     const pkg = eventPkg || (dump && dump.packageName) || lastPackage || "";
     if (isExcludedPackage(pkg)) {
@@ -925,18 +1011,20 @@ function createDemoRecorder(options) {
 
     const screenHash = (dump && dump.screenHash) || lastScreenHash || "";
     const screenAnchors = dump ? extractScreenAnchors(dump, { maskPii: maskPii }) : lastScreenAnchors.slice();
-    const source = readEventProp(rawEvent, "getSource", "source");
 
     if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
-      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
-      let snap = enrichSnapshotFromDump(rawSnap, dump);
-      if ((!snap || !buildSelectorFromSnapshot(snap)) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap) {
-        snap = lastTouchEvent.candidateSnap;
-      }
-      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
-        lastTouchEvent.handled = true;
-      }
+      const snap = enrichWithFallbackDumps(preExtractedSnap, dump, prevDump);
       if (!snap || !buildSelectorFromSnapshot(snap)) {
+        emitDiagnostic({
+          kind: kind,
+          reason: "empty_selector",
+          packageName: pkg,
+          hasSource: Boolean(source),
+          className: (snap && snap.className) || ""
+        });
+        if (dump) {
+          lastDump = dump;
+        }
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
@@ -956,52 +1044,9 @@ function createDemoRecorder(options) {
         nextScreenAnchors: []
       };
       pushStep(step);
-      lastActionStepAt = ts;
-      lastPackage = pkg;
-      lastScreenHash = screenHash;
-      lastScreenAnchors = screenAnchors;
-      return;
-    }
-
-    if (kind === "VIEW_FOCUSED" || kind === "VIEW_SELECTED") {
-      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
-      let snap = enrichSnapshotFromDump(rawSnap, dump);
-      if ((!snap || !buildSelectorFromSnapshot(snap)) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap) {
-        snap = lastTouchEvent.candidateSnap;
+      if (dump) {
+        lastDump = dump;
       }
-      if (!snap || snap.editable || !snap.clickable || !buildSelectorFromSnapshot(snap)) {
-        return;
-      }
-      const prevStep = steps.length > 0 ? steps[steps.length - 1] : null;
-      const focusKey = buildTargetKey(snap);
-      if (
-        prevStep &&
-        prevStep.eventType === "tap" &&
-        prevStep.packageName === pkg &&
-        focusKey &&
-        buildTargetKey(prevStep.targetSnapshot) === focusKey &&
-        ts - prevStep.timestamp <= 600
-      ) {
-        return;
-      }
-      const focusStep = {
-        seq: 0,
-        timestamp: ts,
-        eventType: "tap",
-        packageName: pkg,
-        screenHash: screenHash,
-        screenAnchors: screenAnchors,
-        targetSnapshot: snap,
-        value: null,
-        direction: null,
-        nextScreenHash: "",
-        nextScreenAnchors: []
-      };
-      pushStep(focusStep);
-      if (lastTouchEvent && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
-        lastTouchEvent.handled = true;
-      }
-      lastActionStepAt = ts;
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -1009,19 +1054,20 @@ function createDemoRecorder(options) {
     }
 
     if (kind === "VIEW_TEXT_CHANGED") {
-      const pwd = isPasswordField(source, rawEvent);
-      const rawTextVal = firstNonEmptyString([
-        readEventProp(rawEvent, "getText", "text"),
-        readEventProp(source, "text", "text"),
-        readEventProp(source, "getText", "text")
-      ]);
-      const safeVal = maskValue(rawTextVal, pwd, maskPii);
-      const rawSnap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
-      const snap = enrichSnapshotFromDump(rawSnap, dump);
-      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
-        lastTouchEvent.handled = true;
-      }
+      const pwd = preExtractedPwd;
+      const safeVal = maskValue(preExtractedTextVal, pwd, maskPii);
+      const snap = enrichWithFallbackDumps(preExtractedSnap, dump, prevDump);
       if (!pwd && (!snap || !buildSelectorFromSnapshot(snap))) {
+        emitDiagnostic({
+          kind: kind,
+          reason: "empty_selector",
+          packageName: pkg,
+          hasSource: Boolean(source),
+          className: (snap && snap.className) || ""
+        });
+        if (dump) {
+          lastDump = dump;
+        }
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
@@ -1038,8 +1084,7 @@ function createDemoRecorder(options) {
           imeVisible = false;
         }
       }
-      const rawAdded = readEventProp(rawEvent, "getAddedCount", "addedCount");
-      const addedCount = typeof rawAdded === "number" ? rawAdded : null;
+      const addedCount = preExtractedAddedCount;
       const detectedInputMethod =
         imeVisible ||
         (addedCount !== null && addedCount > 0 && addedCount <= 2) ||
@@ -1061,7 +1106,9 @@ function createDemoRecorder(options) {
         if (snap && hasStableSelectorAttr(snap)) {
           prev.targetSnapshot = snap;
         }
-        lastActionStepAt = ts;
+        if (dump) {
+          lastDump = dump;
+        }
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
@@ -1083,7 +1130,9 @@ function createDemoRecorder(options) {
         nextScreenAnchors: []
       };
       pushStep(step);
-      lastActionStepAt = ts;
+      if (dump) {
+        lastDump = dump;
+      }
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -1091,13 +1140,10 @@ function createDemoRecorder(options) {
     }
 
     if (kind === "VIEW_SCROLLED") {
-      if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
-        lastTouchEvent.handled = true;
-      }
       const dir = inferScrollDirection(rawEvent, lastScrollState);
-      const scrollY = readEventProp(rawEvent, "getScrollY", "scrollY");
-      const scrollX = readEventProp(rawEvent, "getScrollX", "scrollX");
-      const fromIndex = readEventProp(rawEvent, "getFromIndex", "fromIndex");
+      const scrollY = readRawOrEventProp(rawEvent, "getScrollY", "scrollY");
+      const scrollX = readRawOrEventProp(rawEvent, "getScrollX", "scrollX");
+      const fromIndex = readRawOrEventProp(rawEvent, "getFromIndex", "fromIndex");
       lastScrollState = {
         scrollX: typeof scrollX === "number" ? scrollX : undefined,
         scrollY: typeof scrollY === "number" ? scrollY : undefined,
@@ -1115,14 +1161,15 @@ function createDemoRecorder(options) {
         prev.timestamp = ts;
         prev.nextScreenHash = screenHash;
         prev.nextScreenAnchors = screenAnchors;
-        lastActionStepAt = ts;
+        if (dump) {
+          lastDump = dump;
+        }
         lastPackage = pkg;
         lastScreenHash = screenHash;
         lastScreenAnchors = screenAnchors;
         return;
       }
 
-      const snap = extractTargetSnapshot(source, rawEvent, { maskPii: maskPii });
       const step = {
         seq: 0,
         timestamp: ts,
@@ -1130,14 +1177,16 @@ function createDemoRecorder(options) {
         packageName: pkg,
         screenHash: screenHash,
         screenAnchors: screenAnchors,
-        targetSnapshot: snap,
+        targetSnapshot: preExtractedSnap,
         value: null,
         direction: dir,
         nextScreenHash: screenHash,
         nextScreenAnchors: screenAnchors
       };
       pushStep(step);
-      lastActionStepAt = ts;
+      if (dump) {
+        lastDump = dump;
+      }
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
@@ -1158,57 +1207,12 @@ function createDemoRecorder(options) {
         nextScreenHash: "",
         nextScreenAnchors: []
       });
-      lastActionStepAt = ts;
+      if (dump) {
+        lastDump = dump;
+      }
       lastPackage = pkg;
       lastScreenHash = screenHash;
       lastScreenAnchors = screenAnchors;
-      return;
-    }
-
-    if (kind === "WINDOW_CONTENT_CHANGED") {
-      const hashChanged = Boolean(screenHash && lastScreenHash && screenHash !== lastScreenHash);
-      const pkgChanged = Boolean(pkg && lastPackage && pkg !== lastPackage);
-      if (!hashChanged && !pkgChanged) {
-        return;
-      }
-
-      if (lastTouchEvent && lastTouchEvent.candidateSnap && buildSelectorFromSnapshot(lastTouchEvent.candidateSnap)) {
-        pushStep({
-          seq: 0,
-          timestamp: ts,
-          eventType: "tap",
-          packageName: lastTouchEvent.candidatePackage || pkg,
-          screenHash: lastTouchEvent.candidateHash || lastScreenHash,
-          screenAnchors:
-            lastTouchEvent.candidateAnchors && lastTouchEvent.candidateAnchors.length > 0
-              ? lastTouchEvent.candidateAnchors.slice()
-              : lastScreenAnchors.slice(),
-          targetSnapshot: lastTouchEvent.candidateSnap,
-          value: null,
-          direction: null,
-          nextScreenHash: screenHash,
-          nextScreenAnchors: screenAnchors
-        });
-        lastTouchEvent.handled = true;
-        lastActionStepAt = ts;
-      } else {
-        const prevContent = steps.length > 0 ? steps[steps.length - 1] : null;
-        if (
-          prevContent &&
-          prevContent.eventType !== "screen_transition" &&
-          !prevContent.nextScreenHash &&
-          ts - prevContent.timestamp <= transitionLinkWindowMs
-        ) {
-          prevContent.nextScreenHash = screenHash;
-          prevContent.nextScreenAnchors = screenAnchors;
-        }
-      }
-
-      lastPackage = pkg || lastPackage;
-      lastScreenHash = screenHash || lastScreenHash;
-      if (screenAnchors.length > 0) {
-        lastScreenAnchors = screenAnchors;
-      }
       return;
     }
 
@@ -1227,27 +1231,7 @@ function createDemoRecorder(options) {
       ) {
         prev.nextScreenHash = screenHash;
         prev.nextScreenAnchors = screenAnchors;
-      } else if ((hashChanged || pkgChanged) && hasActiveTouchWindow(ts) && lastTouchEvent.candidateSnap && buildSelectorFromSnapshot(lastTouchEvent.candidateSnap)) {
-        pushStep({
-          seq: 0,
-          timestamp: ts,
-          eventType: "tap",
-          packageName: lastTouchEvent.candidatePackage || pkg,
-          screenHash: lastTouchEvent.candidateHash || lastScreenHash,
-          screenAnchors:
-            lastTouchEvent.candidateAnchors && lastTouchEvent.candidateAnchors.length > 0
-              ? lastTouchEvent.candidateAnchors.slice()
-              : lastScreenAnchors.slice(),
-          targetSnapshot: lastTouchEvent.candidateSnap,
-          value: null,
-          direction: null,
-          nextScreenHash: screenHash,
-          nextScreenAnchors: screenAnchors
-        });
-        lastTouchEvent.handled = true;
-        lastActionStepAt = ts;
       } else if ((hashChanged || pkgChanged) && screenAnchors.length > 0) {
-        // Diff fallback when a click event was missed (e.g., WebView or custom canvas)
         pushStep({
           seq: 0,
           timestamp: ts,
@@ -1261,11 +1245,17 @@ function createDemoRecorder(options) {
           nextScreenHash: screenHash,
           nextScreenAnchors: screenAnchors
         });
-        if (lastTouchEvent && ts >= lastTouchEvent.at && ts - lastTouchEvent.at <= touchFallbackWindowMs) {
-          lastTouchEvent.handled = true;
-        }
+        emitDiagnostic({
+          kind: "WINDOW_STATE_CHANGED",
+          reason: "transition_without_click",
+          packageName: pkg,
+          nextAnchor: screenAnchors[0] || ""
+        });
       }
 
+      if (dump) {
+        lastDump = dump;
+      }
       lastPackage = pkg || lastPackage;
       lastScreenHash = screenHash || lastScreenHash;
       if (screenAnchors.length > 0) {
@@ -1285,11 +1275,9 @@ function createDemoRecorder(options) {
     packagesSeen = [];
     packagesMap = {};
     lastScrollState = null;
-    lastTouchEvent = null;
-    lastActionStepAt = 0;
-    lastContentCheckAt = 0;
 
     const initialDump = safeDumpScreen();
+    lastDump = initialDump;
     lastPackage = (initialDump && initialDump.packageName) || "";
     lastScreenHash = (initialDump && initialDump.screenHash) || "";
     lastScreenAnchors = initialDump ? extractScreenAnchors(initialDump, { maskPii: maskPii }) : [];
@@ -1300,20 +1288,12 @@ function createDemoRecorder(options) {
     if (adapter && typeof adapter.startAccessibilityEventListener === "function") {
       subscription = adapter.startAccessibilityEventListener(handleAccessibilityEvent);
     }
-    if (adapter && typeof adapter.startOutsideTouchWatcher === "function") {
-      try {
-        touchWatcher = adapter.startOutsideTouchWatcher(handleOutsideTouch);
-      } catch (touchErr) {
-        touchWatcher = null;
-      }
-    }
 
     return {
       ok: true,
       startedAt: startedAt,
       initialPackage: lastPackage,
-      listenerAttached: Boolean(subscription),
-      touchWatcherAttached: Boolean(touchWatcher)
+      listenerAttached: Boolean(subscription)
     };
   }
 
@@ -1325,16 +1305,7 @@ function createDemoRecorder(options) {
       adapter.stopAccessibilityEventListener(subscription);
     }
     subscription = null;
-
-    if (touchWatcher && adapter && typeof adapter.stopOutsideTouchWatcher === "function") {
-      try {
-        adapter.stopOutsideTouchWatcher(touchWatcher);
-      } catch (stopTouchErr) {
-        // Ignore stop errors
-      }
-    }
-    touchWatcher = null;
-    lastTouchEvent = null;
+    lastDump = null;
 
     const info = meta || {};
     const finishedAt = getNow();
@@ -1378,8 +1349,7 @@ function createDemoRecorder(options) {
     stop: stop,
     isRecording: isRecording,
     getStepCount: getStepCount,
-    handleAccessibilityEvent: handleAccessibilityEvent,
-    handleOutsideTouch: handleOutsideTouch
+    handleAccessibilityEvent: handleAccessibilityEvent
   };
 }
 
@@ -1388,7 +1358,6 @@ module.exports = {
   MASKED_PASSWORD_TOKEN: MASKED_PASSWORD_TOKEN,
   normalizeEventType: normalizeEventType,
   extractScreenAnchors: extractScreenAnchors,
-  findNodeSnapshotAtPoint: findNodeSnapshotAtPoint,
   isStepCompilable: isStepCompilable,
   demoToCompilerTrace: demoToCompilerTrace,
   createDemoRecorder: createDemoRecorder

@@ -146,7 +146,9 @@ function makeMockPanelRuntime() {
       tvAnalysisMeta: makeView("tvAnalysisMeta", 800, 40),
       analysisScroll: makeView("analysisScroll", 800, 360),
       analysisOutput: makeView("analysisOutput", 800, 360),
-      btnScanScreen: makeView("btnScanScreen", 800, 108),
+      analysisBottomBar: makeView("analysisBottomBar", 800, 108),
+      btnScanScreen: makeView("btnScanScreen", 480, 108),
+      btnToggleDumpDetail: makeView("btnToggleDumpDetail", 320, 108),
       exitConfirmOverlay: makeView("exitConfirmOverlay", 960, 900),
       exitConfirmCard: makeView("exitConfirmCard", 780, 400),
       tvExitConfirmTitle: makeView("tvExitConfirmTitle", 600, 60),
@@ -1336,6 +1338,177 @@ test("floating_panel btnEditMacroDuplicate invokes onDuplicateMacro with editing
     assert.deepEqual(duplicatedIds, ["macro_orig"]);
     assert.equal(panel.getState().editingMacroId, "macro_orig_copy_1");
     assert.equal(mock.textMap.tvEditMacroTitle, "원본 매크로 (복사본)");
+
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("formatDumpSummary detailed mode renders all nodes with tree hierarchy, flags, and dimensions", () => {
+  const nodes = [];
+  for (let i = 1; i <= 35; i += 1) {
+    nodes.push({
+      nodeIndex: i,
+      className: i % 2 === 0 ? "TextView" : "View",
+      text: i === 2 ? "열차 조회" : i === 35 ? "하단 항목 35" : "",
+      desc: i === 3 ? "출발역 서울 선택됨" : "",
+      clickable: i % 2 === 1,
+      checkable: i === 4,
+      checked: i === 4,
+      enabled: i !== 5,
+      bounds: [10, i * 40, 210, i * 40 + 30]
+    });
+  }
+  const dump = {
+    packageName: "com.korail.talk",
+    screenHash: "6a6a6c87",
+    hasLoadingIndicator: false,
+    stats: { totalRawNodes: 80, excludedWindows: 0, truncated: false },
+    nodes: nodes,
+    tree: [
+      {
+        group: true,
+        className: "ScrollView",
+        bounds: [0, 0, 1080, 2000],
+        children: [
+          {
+            nodeIndex: 1,
+            className: "View",
+            clickable: true,
+            bounds: [60, 1046, 1020, 1190],
+            children: [
+              {
+                nodeIndex: 2,
+                className: "TextView",
+                text: "열차 조회",
+                bounds: [452, 1089, 629, 1147]
+              }
+            ]
+          },
+          nodes[3],
+          nodes[4],
+          nodes[34]
+        ]
+      }
+    ]
+  };
+
+  // Summary mode caps at 30 items and shows overflow notice
+  const summary = formatDumpSummary(dump);
+  assert.equal(summary.includes("--- 주요 화면 요소 (최대 30개) ---"), true);
+  assert.equal(summary.includes("... 외 5개 요소"), true);
+  assert.equal(summary.includes("하단 항목 35"), false);
+
+  // Detailed mode renders tree hierarchy, all items beyond 30, extra flags, and WxH@(cx,cy)
+  const detailed = formatDumpSummary(dump, { detailed: true });
+  assert.equal(detailed.includes("--- 전체 화면 요소 상세 (35개) ---"), true);
+  assert.equal(detailed.includes("... 외 5개 요소"), false);
+  assert.equal(detailed.includes("▾ ScrollView [0,0,1080,2000]"), true);
+  assert.equal(detailed.includes("  [1] View (click) [60,1046,1020,1190] 960x144@(540,1118)"), true);
+  assert.equal(detailed.includes('    [2] TextView "열차 조회" [452,1089,629,1147] 177x58@(541,1118)'), true);
+  assert.equal(detailed.includes("(check,checked)"), true);
+  assert.equal(detailed.includes("(click,disabled)"), true);
+  assert.equal(detailed.includes("하단 항목 35"), true);
+
+  // Fallback when tree is absent: renders flat list of all nodes in detailed format
+  const flatDetailed = formatDumpSummary(
+    {
+      packageName: "com.korail.talk",
+      screenHash: "flat1234",
+      hasLoadingIndicator: false,
+      nodes: nodes
+    },
+    { detailed: true }
+  );
+  assert.equal(flatDetailed.includes("--- 전체 화면 요소 상세 (35개) ---"), true);
+  assert.equal(flatDetailed.includes("하단 항목 35"), true);
+  assert.equal(flatDetailed.includes("200x30@(110,"), true);
+});
+
+test("floating_panel 자세히 보기 button toggles between summary and detailed dump and copies active view", () => {
+  const mock = makeMockPanelRuntime();
+  const copiedTexts = [];
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 40000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({
+      adapter,
+      onCopyText: (txt) => {
+        copiedTexts.push(txt);
+      }
+    });
+
+    panel.show();
+    panel.setMode("panel");
+    panel.setTab("analysis");
+
+    // In default log sub-view, bottom bar & detail toggle are hidden
+    assert.equal(panel.getState().analysisSubView, "log");
+    assert.equal(mock.visibilityMap.analysisBottomBar, 8);
+    assert.equal(mock.visibilityMap.btnToggleDumpDetail, 8);
+
+    // Switch to analysis sub-view before any dump -> scan visible, detail toggle still hidden
+    mock.clickHandlers.btnTestSubTab();
+    assert.equal(panel.getState().analysisSubView, "analysis");
+    assert.equal(mock.visibilityMap.analysisBottomBar, 0);
+    assert.equal(mock.visibilityMap.btnScanScreen, 0);
+    assert.equal(mock.visibilityMap.btnToggleDumpDetail, 8);
+
+    // Provide a 35-node dump result -> summary shown, detail button appears with "자세히 보기"
+    const nodes = [];
+    for (let i = 1; i <= 35; i += 1) {
+      nodes.push({
+        nodeIndex: i,
+        className: "TextView",
+        text: `항목 ${i}`,
+        bounds: [20, i * 50, 300, i * 50 + 40]
+      });
+    }
+    panel.showDumpResult({
+      packageName: "com.korail.talk",
+      screenHash: "abc12345",
+      hasLoadingIndicator: false,
+      stats: { totalRawNodes: 40, excludedWindows: 0 },
+      nodes: nodes
+    });
+
+    assert.equal(panel.getState().dumpDetailExpanded, false);
+    assert.equal(mock.visibilityMap.btnToggleDumpDetail, 0);
+    assert.equal(mock.textMap.btnToggleDumpDetail, "자세히 보기");
+    assert.equal(mock.textMap.analysisOutput.includes("... 외 5개 요소"), true);
+    assert.equal(mock.textMap.analysisOutput.includes("항목 35"), false);
+
+    // Click "자세히 보기" -> expands to full detailed view and changes label to "요약 보기"
+    mock.clickHandlers.btnToggleDumpDetail();
+    assert.equal(panel.getState().dumpDetailExpanded, true);
+    assert.equal(mock.textMap.btnToggleDumpDetail, "요약 보기");
+    assert.equal(mock.textMap.analysisOutput.includes("--- 전체 화면 요소 상세 (35개) ---"), true);
+    assert.equal(mock.textMap.analysisOutput.includes("항목 35"), true);
+
+    // Copy button copies the currently displayed detailed text
+    mock.clickHandlers.btnCopyOutput();
+    assert.equal(copiedTexts.length, 1);
+    assert.equal(copiedTexts[0].includes("--- 전체 화면 요소 상세 (35개) ---"), true);
+    assert.equal(copiedTexts[0].includes("항목 35"), true);
+
+    // Click "요약 보기" -> collapses back to 30-item summary
+    mock.clickHandlers.btnToggleDumpDetail();
+    assert.equal(panel.getState().dumpDetailExpanded, false);
+    assert.equal(mock.textMap.btnToggleDumpDetail, "자세히 보기");
+    assert.equal(mock.textMap.analysisOutput.includes("... 외 5개 요소"), true);
+
+    // Switching to log sub-view hides bottom bar & detail button; switching back restores them
+    mock.clickHandlers.btnToggleLogs();
+    assert.equal(mock.visibilityMap.analysisBottomBar, 8);
+    assert.equal(mock.visibilityMap.btnToggleDumpDetail, 8);
+
+    mock.clickHandlers.btnTestSubTab();
+    assert.equal(mock.visibilityMap.analysisBottomBar, 0);
+    assert.equal(mock.visibilityMap.btnToggleDumpDetail, 0);
 
     panel.destroy();
   } finally {

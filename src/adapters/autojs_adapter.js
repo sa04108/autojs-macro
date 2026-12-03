@@ -385,12 +385,9 @@ function createAutoJsAdapter(overrides) {
       const eventNames = [
         "VIEW_CLICKED",
         "VIEW_LONG_CLICKED",
-        "VIEW_SELECTED",
-        "VIEW_FOCUSED",
         "VIEW_TEXT_CHANGED",
         "VIEW_SCROLLED",
-        "WINDOW_STATE_CHANGED",
-        "WINDOW_CONTENT_CHANGED"
+        "WINDOW_STATE_CHANGED"
       ];
 
       function makeDispatchHandler(eventName) {

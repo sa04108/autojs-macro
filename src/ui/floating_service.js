@@ -230,6 +230,21 @@ function createFloatingServiceController(adapter, deps) {
         const valInfo = step.value ? ` 값="${step.value}"` : "";
         panel.appendLog(`[녹화 ${recordedCompilableCount}단계] ${step.eventType}${label ? ` "${label}"` : ""}${valInfo}`);
       }
+    },
+    onEventDiagnostic: function (diag) {
+      if (!diag || !panel || typeof panel.appendLog !== "function") {
+        return;
+      }
+      if (diag.reason === "empty_selector") {
+        const srcText = diag.hasSource ? "있음" : "없음";
+        const clsText = diag.className || "-";
+        panel.appendLog(
+          `[녹화 누락] ${diag.kind || "EVENT"} 대상 식별 불가 (source=${srcText}, class=${clsText})`
+        );
+      } else if (diag.reason === "transition_without_click") {
+        const nextText = diag.nextAnchor ? ` (→ ${diag.nextAnchor})` : "";
+        panel.appendLog(`[녹화 참고] 클릭 이벤트 없이 화면 전환됨${nextText}`);
+      }
     }
   });
 
