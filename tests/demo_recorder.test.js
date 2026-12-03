@@ -1071,4 +1071,142 @@ test("floating_service toggleAppendRecording appends newly recorded steps direct
   assert.deepEqual(updated.steps[2].selector.bounds, [10, 220, 300, 300]);
 });
 
+test("demo_recorder transparent plate captures Compose taps/swipes, matches child labels, preserves unmatched raw touches, and dedupes native events", function () {
+  const korailTree = {
+    packageName: "com.korail.talk",
+    bounds: [0, 0, 1080, 2340],
+    children: [
+      {
+        className: "android.widget.ScrollView",
+        scrollable: true,
+        bounds: [0, 266, 1080, 2097],
+        children: [
+          {
+            className: "android.view.View",
+            clickable: true,
+            bounds: [60, 1046, 1020, 1190],
+            children: [
+              {
+                className: "android.widget.TextView",
+                text: "열차 조회",
+                bounds: [452, 1089, 629, 1147]
+              }
+            ]
+          },
+          {
+            className: "android.view.View",
+            clickable: true,
+            bounds: [60, 1250, 1020, 1413]
+          }
+        ]
+      }
+    ]
+  };
+
+  let plateHandler = null;
+  let plateActiveState = true;
+  let plateStopped = false;
+  const env = createMemoryFileAdapter({
+    getCurrentPackage: () => "com.korail.talk",
+    getWindows: () => [korailTree],
+    startTouchCapturePlate: (onGesture) => {
+      plateHandler = onGesture;
+      return { id: "mock_plate" };
+    },
+    setTouchCapturePlateActive: (h, active) => {
+      plateActiveState = Boolean(active);
+      return true;
+    },
+    stopTouchCapturePlate: () => {
+      plateStopped = true;
+      return true;
+    }
+  });
+
+  const recorder = demoRecorderModule.createDemoRecorder({
+    adapter: env.adapter
+  });
+
+  const startRes = recorder.start();
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.plateAttached, true);
+  assert.equal(typeof plateHandler, "function");
+
+  assert.equal(recorder.setPlateActive(false), true);
+  assert.equal(plateActiveState, false);
+  assert.equal(recorder.setPlateActive(true), true);
+  assert.equal(plateActiveState, true);
+
+  // 1. Plate tap on Compose View(click) wrapping TextView "열차 조회" -> matched immediately as UI step
+  plateHandler({ type: "tap", x: 540, y: 1118, durationMs: 65, timestamp: 1000 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // Redundant native VIEW_CLICKED arriving within dedupe window must NOT duplicate step
+  env.emitAccessibility({
+    eventType: 1,
+    packageName: "com.korail.talk",
+    timestamp: 1120,
+    source: { className: "android.view.View", text: "열차 조회", clickable: true, bounds: [60, 1046, 1020, 1190] }
+  });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 2. Plate tap on label-less View(click) [60,1250,1020,1413] -> NOT dropped, saved with needsUiUpgrade: true
+  plateHandler({ type: "tap", x: 500, y: 1320, durationMs: 70, timestamp: 2000 });
+  assert.equal(recorder.getStepCount(), 2);
+
+  // 3. Plate tap on empty/custom canvas area -> NOT dropped, saved as raw touch with synthetic bounds & needsUiUpgrade: true
+  plateHandler({ type: "tap", x: 900, y: 200, durationMs: 55, timestamp: 3000 });
+  assert.equal(recorder.getStepCount(), 3);
+
+  // 4. Plate swipe gesture -> saved with from/to/direction/durationMs and deduped against VIEW_SCROLLED
+  plateHandler({ type: "swipe", from: [540, 1800], to: [540, 700], direction: "up", durationMs: 280, timestamp: 4000 });
+  assert.equal(recorder.getStepCount(), 4);
+  env.emitAccessibility({
+    eventType: 4096,
+    packageName: "com.korail.talk",
+    timestamp: 4150,
+    scrollY: 600
+  });
+  assert.equal(recorder.getStepCount(), 4);
+
+  const rec = recorder.stop();
+  assert.equal(plateStopped, true);
+  assert.equal(rec.ok, true);
+  assert.equal(rec.demonstration.steps.length, 4);
+
+  assert.equal(rec.demonstration.steps[0].targetSnapshot.text, "열차 조회");
+  assert.equal(rec.demonstration.steps[0].needsUiUpgrade, false);
+
+  assert.equal(rec.demonstration.steps[1].needsUiUpgrade, true);
+  assert.deepEqual(rec.demonstration.steps[1].recordedPoint, [500, 1320]);
+
+  assert.equal(rec.demonstration.steps[2].needsUiUpgrade, true);
+  assert.deepEqual(rec.demonstration.steps[2].recordedPoint, [900, 200]);
+
+  assert.equal(rec.demonstration.steps[3].eventType, "swipe");
+  assert.deepEqual(rec.demonstration.steps[3].from, [540, 1800]);
+  assert.deepEqual(rec.demonstration.steps[3].to, [540, 700]);
+
+  const trace = demoRecorderModule.demoToCompilerTrace(rec.demonstration, { autoLaunchApp: false });
+  assert.equal(trace.length, 4);
+  assert.equal(trace[0].action.needsUiUpgrade, undefined);
+  assert.equal(trace[1].action.needsUiUpgrade, true);
+  assert.deepEqual(trace[1].action.recordedPoint, [500, 1320]);
+  assert.equal(trace[2].action.needsUiUpgrade, true);
+  assert.deepEqual(trace[3].action.from, [540, 1800]);
+
+  const compiled = macroCompiler.compileTraceToMacro({
+    trace: trace,
+    name: "코레일톡 Plate 녹화",
+    now: 1700000400000
+  });
+  assert.equal(schemas.validateMacroDefinition(compiled).valid, true);
+  assert.equal(compiled.steps.length, 4);
+  assert.equal(compiled.steps[0].selector.text, "열차 조회");
+  assert.equal(compiled.steps[1].needsUiUpgrade, true);
+  assert.deepEqual(compiled.steps[1].recordedPoint, [500, 1320]);
+  assert.equal(compiled.steps[2].needsUiUpgrade, true);
+  assert.equal(compiled.steps[3].type, "swipe");
+});
+
 

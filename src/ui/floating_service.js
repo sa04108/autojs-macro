@@ -205,6 +205,15 @@ function createFloatingServiceController(adapter, deps) {
   const demoRecorder = demoRecorderModule.createDemoRecorder({
     adapter: adapter,
     maskPii: currentConfig.piiMaskingEnabled,
+    getPlateExcludeRects: function () {
+      if (panel && typeof panel.getWindowBounds === "function") {
+        const rect = panel.getWindowBounds();
+        if (rect) {
+          return [rect];
+        }
+      }
+      return [];
+    },
     onStepRecorded: function (step) {
       if (!step || !demoRecorderModule.isStepCompilable(step)) {
         if (panel && typeof panel.appendLog === "function" && step && step.value === demoRecorderModule.MASKED_PASSWORD_TOKEN) {
@@ -223,6 +232,13 @@ function createFloatingServiceController(adapter, deps) {
               ? ` (→ ${step.nextScreenAnchors[0]})`
               : "";
           panel.appendLog(`[녹화 ${recordedCompilableCount}단계] 화면 전환${nextHint}`);
+          return;
+        }
+        if (step.needsUiUpgrade) {
+          const pt = Array.isArray(step.recordedPoint) ? `(${step.recordedPoint[0]},${step.recordedPoint[1]})` : "";
+          panel.appendLog(
+            `[녹화 ${recordedCompilableCount}단계] ${step.eventType} ${pt} (좌표 · 실행 시 AI 보완)`
+          );
           return;
         }
         const snap = step.targetSnapshot || {};
@@ -768,7 +784,32 @@ function createFloatingServiceController(adapter, deps) {
           if (panel && typeof panel.appendLog === "function") {
             panel.appendLog(`[매크로 완료] ${macro.name || macro.id}`);
           }
-          let appliedPatchCount = 0;
+          let activeMacro = macro;
+          let autoUpgradedCount = 0;
+          if (
+            Array.isArray(playRes.autoUpgradePatches) &&
+            playRes.autoUpgradePatches.length > 0
+          ) {
+            const upgraded = macroPlayerModule.applyHealPatchesToMacro(
+              activeMacro,
+              playRes.autoUpgradePatches,
+              adapter.now()
+            );
+            if (upgraded && upgraded.ok && upgraded.macro) {
+              macroRepo.save(upgraded.macro);
+              activeMacro = upgraded.macro;
+              autoUpgradedCount = upgraded.appliedCount;
+              if (panel && typeof panel.setMacros === "function") {
+                panel.setMacros(macroRepo.list());
+              }
+              if (panel && typeof panel.appendLog === "function") {
+                panel.appendLog(
+                  `[매크로 자동 보완] "${upgraded.macro.name}"의 ${autoUpgradedCount}개 원시 터치 단계를 UI 요소로 자동 보완 저장했습니다.`
+                );
+              }
+            }
+          }
+          let appliedPatchCount = autoUpgradedCount;
           if (
             Array.isArray(playRes.healPatches) &&
             playRes.healPatches.length > 0 &&
@@ -785,20 +826,20 @@ function createFloatingServiceController(adapter, deps) {
             });
             if (approval && approval.approved) {
               const patched = macroPlayerModule.applyHealPatchesToMacro(
-                macro,
+                activeMacro,
                 playRes.healPatches,
                 adapter.now()
               );
               if (patched && patched.ok && patched.macro) {
                 macroRepo.save(patched.macro);
-                appliedPatchCount = patched.appliedCount;
+                appliedPatchCount += patched.appliedCount;
                 if (panel && typeof panel.setMacros === "function") {
                   panel.setMacros(macroRepo.list());
                 }
-                adapter.toast(`복구 동작 ${appliedPatchCount}개를 매크로에 반영했습니다.`);
+                adapter.toast(`복구 동작 ${patched.appliedCount}개를 매크로에 반영했습니다.`);
                 if (panel && typeof panel.appendLog === "function") {
                   panel.appendLog(
-                    `[매크로 보완] "${patched.macro.name}"에 ${appliedPatchCount}개 복구 동작 반영 (총 ${patched.macro.steps.length}단계)`
+                    `[매크로 보완] "${patched.macro.name}"에 ${patched.appliedCount}개 복구 동작 반영 (총 ${patched.macro.steps.length}단계)`
                   );
                 }
               }
@@ -811,7 +852,7 @@ function createFloatingServiceController(adapter, deps) {
             title: appliedPatchCount > 0 ? "매크로 완료 · 보완 저장됨" : "매크로 실행 완료",
             subtitle:
               appliedPatchCount > 0
-                ? `${macro.name || macro.id} (+${appliedPatchCount}개 복구 반영)`
+                ? `${macro.name || macro.id} (+${appliedPatchCount}개 UI 보완 반영)`
                 : playRes.resultMessage || macro.name || "완료"
           };
         } else if (playRes.status === "stopped_before_pay") {
@@ -1163,6 +1204,11 @@ function createFloatingServiceController(adapter, deps) {
       adapter: adapter,
       initialDockEdge: currentConfig.floatingDockEdge,
       initialDockYRatio: currentConfig.floatingDockYRatio,
+      onModeChange: function (nextMode) {
+        if (demoRecorder.isRecording() && typeof demoRecorder.setPlateActive === "function") {
+          demoRecorder.setPlateActive(nextMode === "dock");
+        }
+      },
       onStop: function () {
         if (demoRecorder.isRecording()) {
           stopDemoRecording();

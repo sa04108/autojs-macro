@@ -1265,3 +1265,110 @@ test("playMacro collects durable Decision-1 healPatches (insert_before & replace
   assert.equal(macroPlayerMod.sanitizeHealedActionForMacro({ type: "swipe", direction: "up" }), null);
 });
 
+test("playMacro upgrades needsUiUpgrade raw-touch steps via Decision-1 into autoUpgradePatches and falls back to raw coordinates without AI", () => {
+  const macroPlayerMod = require("../src/core/macro_player");
+  const schemas = require("../src/ai/schemas");
+
+  let viewClicked = 0;
+  let coordTaps = [];
+  const korailAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    clickCoord: (x, y) => {
+      coordTaps.push([x, y]);
+      return true;
+    },
+    getWindows: () => {
+      const parentView = {
+        packageName: "com.korail.talk",
+        className: "android.view.View",
+        clickable: true,
+        bounds: [60, 1046, 1020, 1190],
+        click: () => {
+          viewClicked += 1;
+          return true;
+        },
+        children: []
+      };
+      const childText = {
+        packageName: "com.korail.talk",
+        className: "android.widget.TextView",
+        text: "열차 조회",
+        bounds: [452, 1089, 629, 1147],
+        parent: parentView
+      };
+      parentView.children.push(childText);
+      return [
+        {
+          packageName: "com.korail.talk",
+          children: [parentView]
+        }
+      ];
+    }
+  });
+
+  const rawMacro = {
+    schemaVersion: 1,
+    id: "korail_raw_upgrade",
+    name: "코레일톡 조회",
+    targetPackage: "com.korail.talk",
+    steps: [
+      {
+        type: "tap",
+        selector: { bounds: [516, 1094, 564, 1142] },
+        recordedPoint: [540, 1118],
+        needsUiUpgrade: true,
+        expectedScreenAnchors: ["열차 조회"],
+        onFailure: "ai_heal"
+      }
+    ]
+  };
+
+  let receivedReason = "";
+  const playRes = playMacro({
+    macro: rawMacro,
+    adapter: korailAdapter,
+    config: { decisionConfidenceThreshold: 0.75 },
+    geminiClient: {
+      decide: (req) => {
+        if (req.input.includes("raw_gesture_upgrade")) {
+          receivedReason = "raw_gesture_upgrade";
+        }
+        return {
+          ok: true,
+          attempts: 1,
+          answers: {
+            recovery_action: { choice: "tap_node_1", confidence: 0.93 },
+            replaces_failed_step: { noul: 0.96 },
+            is_irreversible: { noul: 0.01 }
+          }
+        };
+      }
+    }
+  });
+
+  assert.equal(playRes.ok, true);
+  assert.equal(receivedReason, "raw_gesture_upgrade");
+  assert.equal(viewClicked, 1);
+  assert.equal(playRes.autoUpgradePatches.length, 1);
+  assert.equal(playRes.healPatches.length, 0);
+  assert.equal(playRes.autoUpgradePatches[0].step.selector.text, "열차 조회");
+  assert.deepEqual(playRes.autoUpgradePatches[0].step.selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(playRes.autoUpgradePatches[0].step.needsUiUpgrade, undefined);
+  assert.equal(playRes.autoUpgradePatches[0].step.recordedPoint, undefined);
+
+  const applied = macroPlayerMod.applyHealPatchesToMacro(rawMacro, playRes.autoUpgradePatches, 1733000100000);
+  assert.equal(applied.ok, true);
+  assert.equal(schemas.validateMacroDefinition(applied.macro).valid, true);
+  assert.equal(applied.macro.steps[0].selector.text, "열차 조회");
+  assert.equal(applied.macro.steps[0].needsUiUpgrade, undefined);
+
+  // Without geminiClient, raw-touch step falls back to raw coordinate tap and still succeeds
+  const offlineRes = playMacro({
+    macro: rawMacro,
+    adapter: korailAdapter,
+    geminiClient: null
+  });
+  assert.equal(offlineRes.ok, true);
+  assert.equal(offlineRes.autoUpgradePatches.length, 0);
+  assert.equal(coordTaps.length > 0 || viewClicked >= 2, true);
+});

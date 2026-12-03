@@ -565,6 +565,103 @@ function enrichSnapshotFromDump(snapshot, dump) {
   };
 }
 
+function hasStrongSnapshotIdentity(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") {
+    return false;
+  }
+  return Boolean(
+    snapshot.id ||
+      (snapshot.text && snapshot.text !== MASKED_PASSWORD_TOKEN) ||
+      snapshot.desc
+  );
+}
+
+/**
+ * Matches a screen point (x, y) from the transparent capture plate against dump.nodes.
+ * Prefers the smallest clickable/editable container enclosing (x, y), ignores full-screen
+ * root layouts, and pulls child TextView/desc labels via enrichSnapshotFromDump().
+ */
+function findNodeSnapshotAtPoint(dump, x, y, options) {
+  const opts = options || {};
+  const px = Number(x);
+  const py = Number(y);
+  if (
+    !dump ||
+    !Array.isArray(dump.nodes) ||
+    dump.nodes.length === 0 ||
+    isNaN(px) ||
+    isNaN(py)
+  ) {
+    return { snapshot: null, hasStrongIdentity: false };
+  }
+
+  const metrics = opts.screenMetrics || { width: 1080, height: 2400 };
+  const screenW = Number(metrics.width) > 0 ? Number(metrics.width) : 1080;
+  const screenH = Number(metrics.height) > 0 ? Number(metrics.height) : 2400;
+  const screenArea = screenW * screenH;
+  const tol = 4;
+
+  let bestInteractive = null;
+  let bestInteractiveArea = Infinity;
+  let bestLabeled = null;
+  let bestLabeledArea = Infinity;
+
+  for (let i = 0; i < dump.nodes.length; i += 1) {
+    const n = dump.nodes[i];
+    if (!n || typeof n !== "object" || !isValidBoundsRect(n.bounds) || n.enabled === false) {
+      continue;
+    }
+    const l = Number(n.bounds[0]);
+    const t = Number(n.bounds[1]);
+    const r = Number(n.bounds[2]);
+    const b = Number(n.bounds[3]);
+    if (px < l - tol || px > r + tol || py < t - tol || py > b + tol) {
+      continue;
+    }
+    const w = r - l;
+    const h = b - t;
+    const area = w * h;
+    // Skip full-screen / huge scroll containers
+    if (area >= screenArea * 0.6 || (w >= screenW * 0.95 && h >= screenH * 0.6)) {
+      continue;
+    }
+    if (n.clickable || n.editable) {
+      if (area < bestInteractiveArea) {
+        bestInteractiveArea = area;
+        bestInteractive = n;
+      }
+    } else if (n.id || n.text || n.desc) {
+      if (area < bestLabeledArea) {
+        bestLabeledArea = area;
+        bestLabeled = n;
+      }
+    }
+  }
+
+  const picked = bestInteractive || bestLabeled;
+  if (!picked) {
+    return { snapshot: null, hasStrongIdentity: false };
+  }
+
+  const rawSnap = {
+    id: picked.id ? String(picked.id).trim() : "",
+    text: picked.text ? String(picked.text).trim() : "",
+    desc: picked.desc ? String(picked.desc).trim() : "",
+    className: simplifyClassName(picked.className),
+    bounds: picked.bounds.slice(0, 4),
+    clickable: Boolean(picked.clickable),
+    editable: Boolean(picked.editable),
+    scrollable: Boolean(picked.scrollable),
+    password: false
+  };
+
+  const enriched = enrichSnapshotFromDump(rawSnap, dump);
+  return {
+    snapshot: enriched,
+    hasStrongIdentity: hasStrongSnapshotIdentity(enriched)
+  };
+}
+
 function buildTargetKey(snapshot) {
   if (!snapshot || typeof snapshot !== "object") {
     return "";
@@ -762,6 +859,15 @@ function demoToCompilerTrace(demo, options) {
       if (s.eventType === "long_tap") {
         tapAction.longClick = true;
       }
+      if (s.needsUiUpgrade === true) {
+        tapAction.needsUiUpgrade = true;
+      }
+      if (Array.isArray(s.recordedPoint) && s.recordedPoint.length >= 2) {
+        tapAction.recordedPoint = [
+          Math.round(Number(s.recordedPoint[0]) || 0),
+          Math.round(Number(s.recordedPoint[1]) || 0)
+        ];
+      }
       const tapEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
@@ -810,15 +916,23 @@ function demoToCompilerTrace(demo, options) {
       }
       trace.push(inputEntry);
     } else if (s.eventType === "swipe") {
+      const swipeAction = {
+        type: "swipe",
+        direction: s.direction || "up"
+      };
+      if (Array.isArray(s.from) && s.from.length >= 2 && Array.isArray(s.to) && s.to.length >= 2) {
+        swipeAction.from = [Math.round(Number(s.from[0]) || 0), Math.round(Number(s.from[1]) || 0)];
+        swipeAction.to = [Math.round(Number(s.to[0]) || 0), Math.round(Number(s.to[1]) || 0)];
+      }
+      if (typeof s.durationMs === "number" && s.durationMs > 0) {
+        swipeAction.durationMs = Math.round(s.durationMs);
+      }
       const swipeEntry = {
         step: trace.length + 1,
         packageName: s.packageName || "",
         screenHash: s.screenHash || "",
         ok: true,
-        action: {
-          type: "swipe",
-          direction: s.direction || "up"
-        }
+        action: swipeAction
       };
       if (Array.isArray(s.screenAnchors) && s.screenAnchors.length > 0) {
         swipeEntry.expectedScreenAnchors = s.screenAnchors.slice(0, 5);
@@ -858,9 +972,16 @@ function createDemoRecorder(options) {
   const onStepRecorded = typeof opts.onStepRecorded === "function" ? opts.onStepRecorded : null;
   const onEventDiagnostic =
     typeof opts.onEventDiagnostic === "function" ? opts.onEventDiagnostic : null;
+  const getPlateExcludeRects =
+    typeof opts.getPlateExcludeRects === "function" ? opts.getPlateExcludeRects : null;
+  const plateDedupeWindowMs =
+    typeof opts.plateDedupeWindowMs === "number" && opts.plateDedupeWindowMs >= 0
+      ? opts.plateDedupeWindowMs
+      : 650;
 
   let recording = false;
   let subscription = null;
+  let touchPlate = null;
   let startedAt = 0;
   let steps = [];
   let packagesSeen = [];
@@ -870,6 +991,7 @@ function createDemoRecorder(options) {
   let lastScreenAnchors = [];
   let lastPackage = "";
   let lastScrollState = null;
+  let lastPlateGesture = null;
 
   function getNow() {
     return adapter && typeof adapter.now === "function" ? adapter.now() : Date.now();
@@ -1014,6 +1136,25 @@ function createDemoRecorder(options) {
 
     if (kind === "VIEW_CLICKED" || kind === "VIEW_LONG_CLICKED") {
       const snap = enrichWithFallbackDumps(preExtractedSnap, dump, prevDump);
+      if (
+        lastPlateGesture &&
+        (lastPlateGesture.type === "tap" || lastPlateGesture.type === "long_tap") &&
+        ts >= lastPlateGesture.at &&
+        ts - lastPlateGesture.at <= plateDedupeWindowMs
+      ) {
+        const plateStep = steps[lastPlateGesture.stepIndex];
+        if (plateStep && plateStep.needsUiUpgrade && hasStrongSnapshotIdentity(snap)) {
+          plateStep.targetSnapshot = snap;
+          plateStep.needsUiUpgrade = false;
+        }
+        if (dump) {
+          lastDump = dump;
+        }
+        lastPackage = pkg;
+        lastScreenHash = screenHash;
+        lastScreenAnchors = screenAnchors;
+        return;
+      }
       if (!snap || !buildSelectorFromSnapshot(snap)) {
         emitDiagnostic({
           kind: kind,
@@ -1140,6 +1281,20 @@ function createDemoRecorder(options) {
     }
 
     if (kind === "VIEW_SCROLLED") {
+      if (
+        lastPlateGesture &&
+        lastPlateGesture.type === "swipe" &&
+        ts >= lastPlateGesture.at &&
+        ts - lastPlateGesture.at <= plateDedupeWindowMs
+      ) {
+        if (dump) {
+          lastDump = dump;
+        }
+        lastPackage = pkg;
+        lastScreenHash = screenHash;
+        lastScreenAnchors = screenAnchors;
+        return;
+      }
       const dir = inferScrollDirection(rawEvent, lastScrollState);
       const scrollY = readRawOrEventProp(rawEvent, "getScrollY", "scrollY");
       const scrollX = readRawOrEventProp(rawEvent, "getScrollX", "scrollX");
@@ -1264,6 +1419,126 @@ function createDemoRecorder(options) {
     }
   }
 
+  function handlePlateGesture(gesture) {
+    if (!recording || !gesture || typeof gesture !== "object") {
+      return;
+    }
+    const ts = typeof gesture.timestamp === "number" ? gesture.timestamp : getNow();
+    const dump = safeDumpScreen();
+    const pkg = (dump && dump.packageName) || lastPackage || "";
+    if (isExcludedPackage(pkg)) {
+      return;
+    }
+    if (pkg) {
+      recordPackage(pkg);
+    }
+
+    const screenHash = (dump && dump.screenHash) || lastScreenHash || "";
+    const screenAnchors = dump
+      ? extractScreenAnchors(dump, { maskPii: maskPii })
+      : lastScreenAnchors.slice();
+    const screenMetrics =
+      adapter && typeof adapter.getScreenMetrics === "function"
+        ? adapter.getScreenMetrics()
+        : { width: 1080, height: 2400 };
+
+    if (gesture.type === "tap" || gesture.type === "long_tap") {
+      const px = Math.round(Number(gesture.x) || 0);
+      const py = Math.round(Number(gesture.y) || 0);
+      const matched = findNodeSnapshotAtPoint(dump || lastDump, px, py, {
+        screenMetrics: screenMetrics
+      });
+      const halfBox = 24;
+      const snap = matched.snapshot || {
+        id: "",
+        text: "",
+        desc: "",
+        className: "",
+        bounds: [Math.max(0, px - halfBox), Math.max(0, py - halfBox), px + halfBox, py + halfBox],
+        clickable: true,
+        editable: false,
+        scrollable: false,
+        password: false
+      };
+      const needsUpgrade = !matched.hasStrongIdentity;
+      const step = {
+        seq: 0,
+        timestamp: ts,
+        eventType: gesture.type === "long_tap" ? "long_tap" : "tap",
+        packageName: pkg,
+        screenHash: screenHash,
+        screenAnchors: screenAnchors,
+        targetSnapshot: snap,
+        recordedPoint: [px, py],
+        needsUiUpgrade: needsUpgrade,
+        value: null,
+        direction: null,
+        nextScreenHash: "",
+        nextScreenAnchors: []
+      };
+      pushStep(step);
+      lastPlateGesture = {
+        type: gesture.type,
+        at: ts,
+        stepIndex: steps.length - 1
+      };
+      if (dump) {
+        lastDump = dump;
+      }
+      lastPackage = pkg;
+      lastScreenHash = screenHash;
+      lastScreenAnchors = screenAnchors;
+      return;
+    }
+
+    if (gesture.type === "swipe") {
+      const dir =
+        typeof gesture.direction === "string" &&
+        demoSchema.VALID_SWIPE_DIRECTIONS.indexOf(gesture.direction.toLowerCase()) !== -1
+          ? gesture.direction.toLowerCase()
+          : "up";
+      const step = {
+        seq: 0,
+        timestamp: ts,
+        eventType: "swipe",
+        packageName: pkg,
+        screenHash: screenHash,
+        screenAnchors: screenAnchors,
+        targetSnapshot: null,
+        value: null,
+        direction: dir,
+        from: Array.isArray(gesture.from) ? [Math.round(gesture.from[0]), Math.round(gesture.from[1])] : null,
+        to: Array.isArray(gesture.to) ? [Math.round(gesture.to[0]), Math.round(gesture.to[1])] : null,
+        durationMs: typeof gesture.durationMs === "number" && gesture.durationMs > 0 ? Math.round(gesture.durationMs) : 300,
+        nextScreenHash: "",
+        nextScreenAnchors: []
+      };
+      pushStep(step);
+      lastPlateGesture = {
+        type: "swipe",
+        at: ts,
+        stepIndex: steps.length - 1
+      };
+      if (dump) {
+        lastDump = dump;
+      }
+      lastPackage = pkg;
+      lastScreenHash = screenHash;
+      lastScreenAnchors = screenAnchors;
+    }
+  }
+
+  function setPlateActive(active) {
+    if (!touchPlate || !adapter || typeof adapter.setTouchCapturePlateActive !== "function") {
+      return false;
+    }
+    try {
+      return Boolean(adapter.setTouchCapturePlateActive(touchPlate, Boolean(active)));
+    } catch (err) {
+      return false;
+    }
+  }
+
   function start() {
     if (recording) {
       return { ok: false, reason: "already_recording" };
@@ -1275,6 +1550,7 @@ function createDemoRecorder(options) {
     packagesSeen = [];
     packagesMap = {};
     lastScrollState = null;
+    lastPlateGesture = null;
 
     const initialDump = safeDumpScreen();
     lastDump = initialDump;
@@ -1288,12 +1564,22 @@ function createDemoRecorder(options) {
     if (adapter && typeof adapter.startAccessibilityEventListener === "function") {
       subscription = adapter.startAccessibilityEventListener(handleAccessibilityEvent);
     }
+    if (adapter && typeof adapter.startTouchCapturePlate === "function") {
+      try {
+        touchPlate = adapter.startTouchCapturePlate(handlePlateGesture, {
+          getExcludeRects: getPlateExcludeRects
+        });
+      } catch (plateErr) {
+        touchPlate = null;
+      }
+    }
 
     return {
       ok: true,
       startedAt: startedAt,
       initialPackage: lastPackage,
-      listenerAttached: Boolean(subscription)
+      listenerAttached: Boolean(subscription),
+      plateAttached: Boolean(touchPlate)
     };
   }
 
@@ -1305,6 +1591,16 @@ function createDemoRecorder(options) {
       adapter.stopAccessibilityEventListener(subscription);
     }
     subscription = null;
+
+    if (touchPlate && adapter && typeof adapter.stopTouchCapturePlate === "function") {
+      try {
+        adapter.stopTouchCapturePlate(touchPlate);
+      } catch (stopPlateErr) {
+        // Ignore stop errors
+      }
+    }
+    touchPlate = null;
+    lastPlateGesture = null;
     lastDump = null;
 
     const info = meta || {};
@@ -1349,7 +1645,9 @@ function createDemoRecorder(options) {
     stop: stop,
     isRecording: isRecording,
     getStepCount: getStepCount,
-    handleAccessibilityEvent: handleAccessibilityEvent
+    setPlateActive: setPlateActive,
+    handleAccessibilityEvent: handleAccessibilityEvent,
+    handlePlateGesture: handlePlateGesture
   };
 }
 
@@ -1358,6 +1656,7 @@ module.exports = {
   MASKED_PASSWORD_TOKEN: MASKED_PASSWORD_TOKEN,
   normalizeEventType: normalizeEventType,
   extractScreenAnchors: extractScreenAnchors,
+  findNodeSnapshotAtPoint: findNodeSnapshotAtPoint,
   isStepCompilable: isStepCompilable,
   demoToCompilerTrace: demoToCompilerTrace,
   createDemoRecorder: createDemoRecorder

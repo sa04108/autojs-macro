@@ -54,15 +54,73 @@ function flattenInteractiveNodes(tree, out) {
   return out;
 }
 
+function collectDescendantLabels(node) {
+  if (!node || typeof node !== "object" || !Array.isArray(node.children) || node.children.length === 0) {
+    return { text: "", desc: "" };
+  }
+  let firstText = "";
+  let firstDesc = "";
+  let distinctCount = 0;
+  const seen = {};
+
+  function walk(list, depth) {
+    if (!Array.isArray(list) || depth > 4 || distinctCount > 3) {
+      return;
+    }
+    for (let i = 0; i < list.length && distinctCount <= 3; i += 1) {
+      const child = list[i];
+      if (!child || typeof child !== "object") {
+        continue;
+      }
+      const t = child.text ? String(child.text).trim() : "";
+      const d = child.desc ? String(child.desc).trim() : "";
+      if (t) {
+        if (!firstText) {
+          firstText = t;
+        }
+        if (!seen["t:" + t]) {
+          seen["t:" + t] = true;
+          distinctCount += 1;
+        }
+      }
+      if (d) {
+        if (!firstDesc) {
+          firstDesc = d;
+        }
+        if (!seen["d:" + d]) {
+          seen["d:" + d] = true;
+          distinctCount += 1;
+        }
+      }
+      if (Array.isArray(child.children) && child.children.length > 0) {
+        walk(child.children, depth + 1);
+      }
+    }
+  }
+
+  walk(node.children, 1);
+  if (distinctCount > 3) {
+    return { text: "", desc: "" };
+  }
+  return { text: firstText, desc: firstDesc };
+}
+
 function describeNodeOption(node, failedStep) {
   const isInputMatch =
     failedStep && failedStep.type === "input" && Boolean(node.editable);
   const verb = isInputMatch ? "Type recorded value into" : "Tap";
   const parts = [`${verb} [${node.className || "View"}]`];
-  if (node.text) {
-    parts.push(`"${String(node.text).slice(0, 80)}"`);
-  } else if (node.desc) {
-    parts.push(`desc="${String(node.desc).slice(0, 80)}"`);
+  let labelText = node.text ? String(node.text).trim() : "";
+  let labelDesc = node.desc ? String(node.desc).trim() : "";
+  if (!labelText && !labelDesc) {
+    const childLabels = collectDescendantLabels(node);
+    labelText = childLabels.text;
+    labelDesc = childLabels.desc;
+  }
+  if (labelText) {
+    parts.push(`"${labelText.slice(0, 80)}"`);
+  } else if (labelDesc) {
+    parts.push(`desc="${labelDesc.slice(0, 80)}"`);
   }
   if (node.id) {
     const idStr = String(node.id);
@@ -144,6 +202,12 @@ function compactStepSummary(step) {
       parts.push(`bounds=[${sel.bounds.join(",")}]`);
     }
   }
+  if (Array.isArray(step.recordedPoint) && step.recordedPoint.length >= 2) {
+    parts.push(`recordedPoint=(${step.recordedPoint[0]},${step.recordedPoint[1]})`);
+  }
+  if (step.needsUiUpgrade) {
+    parts.push("(raw_touch_needs_ui_upgrade)");
+  }
   if (step.type === "input" && step.value !== undefined && step.value !== null) {
     parts.push(`value="${String(step.value).slice(0, 40)}"`);
   }
@@ -177,8 +241,13 @@ function buildRecoveryStateText(params) {
     tree: Array.isArray(screenDump.tree) ? screenDump.tree : []
   });
 
+  const isRawUpgrade = failureReason === "raw_gesture_upgrade" || Boolean(failedStep.needsUiUpgrade);
+  const taskLine = isRawUpgrade
+    ? "Task: Upgrade a raw user touch step (recorded by coordinates because no UI selector was available during recording) by selecting the corresponding UI element boundary on [Current Screen UI Tree] that matches the recorded point, bounds, and screen transition."
+    : "Task: Recover a failed deterministic Android macro step because the current screen differs from the recorded state.";
+
   const sections = [
-    "Task: Recover a failed deterministic Android macro step because the current screen differs from the recorded state.",
+    taskLine,
     `[Macro Name]\n${macroName}`,
     `[Failed Macro Step]\n${compactStepSummary(failedStep)}`,
     `[Failure Reason]\n${failureReason}`,
@@ -205,7 +274,7 @@ function buildRecoveryQuestions(criteria) {
       instructions:
         "Select the single best recovery action on [Current Screen UI Tree] to resolve [Failed Macro Step]. " +
         "If an unexpected popup, modal, ad, or banner blocks the screen, select its close/dismiss button or 'back'. " +
-        "If the intended button or input field moved or was renamed, select the matching node candidate. " +
+        "If the intended button or input field moved, was renamed, or was recorded as raw coordinates, select the matching node candidate. " +
         "Select 'confirm_user' before any irreversible payment, transfer, purchase, or permanent deletion. " +
         "Select 'abort' if the screen is completely unrelated or cannot be safely recovered.",
       criteria: criteria
@@ -216,7 +285,7 @@ function buildRecoveryQuestions(criteria) {
         "Does executing the selected recovery_action directly fulfill [Failed Macro Step] on an updated UI (true), " +
         "or is it only an intermediate step like closing a popup, navigating back, or scrolling before retrying [Failed Macro Step] (false)?",
       criteria: {
-        true_description: "The selected node directly performs the same intent as the failed macro step (e.g., renamed/moved button or input field).",
+        true_description: "The selected node directly performs the same intent as the failed macro step (e.g., renamed/moved button, input field, or upgraded UI boundary for a raw touch).",
         false_description: "Intermediate recovery only (dismissing a popup/dialog, pressing back, or scrolling) so the original failed step should be retried afterward."
       }
     },
@@ -234,22 +303,39 @@ function buildRecoveryQuestions(criteria) {
 
 function buildNodeSelector(node) {
   const selector = {};
-  if (node.id) {
-    selector.id = String(node.id);
+  const ownId = node.id ? String(node.id).trim() : "";
+  const ownText = node.text ? String(node.text).trim() : "";
+  const ownDesc = node.desc ? String(node.desc).trim() : "";
+
+  if (ownId) {
+    selector.id = ownId;
   }
-  if (node.text) {
-    selector.text = String(node.text);
+
+  let usedChildLabel = false;
+  if (ownText) {
+    selector.text = ownText;
   }
-  if (node.desc) {
-    selector.desc = String(node.desc);
+  if (ownDesc) {
+    selector.desc = ownDesc;
   }
-  if (node.className) {
+  if (!ownId && !ownText && !ownDesc) {
+    const childLabels = collectDescendantLabels(node);
+    if (childLabels.text) {
+      selector.text = childLabels.text;
+      usedChildLabel = true;
+    } else if (childLabels.desc) {
+      selector.desc = childLabels.desc;
+      usedChildLabel = true;
+    }
+  }
+
+  if (!usedChildLabel && node.className) {
     selector.className = String(node.className);
   }
   if (Array.isArray(node.bounds) && node.bounds.length === 4) {
     selector.bounds = node.bounds.slice();
   }
-  if (node.nodeIndex !== undefined) {
+  if (!usedChildLabel && node.nodeIndex !== undefined) {
     selector.nodeIndex = node.nodeIndex;
   }
   return selector;

@@ -681,6 +681,363 @@ function createAutoJsAdapter(overrides) {
       return true;
     },
 
+    // --- Transparent touch capture plate (FRep2 Simple-mode / Clickmate pattern) ---
+    // Captures raw touch/swipe coordinates without ADB/root, notifies onGesture BEFORE replaying
+    // so the pre-tap UI tree is intact, hides the plate briefly, replays via Accessibility gesture,
+    // and restores the plate. Never blocks the UI thread.
+    startTouchCapturePlate: function (onGesture, options) {
+      if (typeof onGesture !== "function") {
+        return null;
+      }
+      if (
+        typeof android === "undefined" ||
+        !android ||
+        typeof context === "undefined" ||
+        !context ||
+        typeof java === "undefined"
+      ) {
+        return null;
+      }
+      const opts = options || {};
+      const getExcludeRects =
+        typeof opts.getExcludeRects === "function" ? opts.getExcludeRects : null;
+      const hideDelayMs =
+        typeof opts.hideDelayMs === "number" && opts.hideDelayMs >= 0 ? opts.hideDelayMs : 45;
+      const restoreDelayMs =
+        typeof opts.restoreDelayMs === "number" && opts.restoreDelayMs >= 0
+          ? opts.restoreDelayMs
+          : 60;
+      const swipeThresholdPx =
+        typeof opts.swipeThresholdPx === "number" && opts.swipeThresholdPx > 0
+          ? opts.swipeThresholdPx
+          : 24;
+      const longPressMs =
+        typeof opts.longPressMs === "number" && opts.longPressMs > 0 ? opts.longPressMs : 500;
+
+      const handle = {
+        view: null,
+        wm: null,
+        mainHandler: null,
+        removed: false,
+        active: true,
+        replaying: false
+      };
+
+      function isPointInExcludeRects(px, py) {
+        if (!getExcludeRects) {
+          return false;
+        }
+        try {
+          const rects = getExcludeRects();
+          if (!Array.isArray(rects)) {
+            return false;
+          }
+          for (let i = 0; i < rects.length; i += 1) {
+            const r = rects[i];
+            if (
+              Array.isArray(r) &&
+              r.length >= 4 &&
+              px >= Number(r[0]) &&
+              py >= Number(r[1]) &&
+              px <= Number(r[2]) &&
+              py <= Number(r[3])
+            ) {
+              return true;
+            }
+          }
+        } catch (err) {
+          return false;
+        }
+        return false;
+      }
+
+      try {
+        const WindowManager = android.view.WindowManager;
+        const LayoutParams = WindowManager.LayoutParams;
+        const MotionEvent = android.view.MotionEvent;
+        const View = android.view.View;
+        const sdkInt = adapter.getAndroidSdkInt();
+        const windowType =
+          sdkInt >= 26 ? LayoutParams.TYPE_APPLICATION_OVERLAY : LayoutParams.TYPE_PHONE;
+        const flags =
+          LayoutParams.FLAG_NOT_FOCUSABLE |
+          LayoutParams.FLAG_NOT_TOUCH_MODAL |
+          LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+          LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+
+        const mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        handle.mainHandler = mainHandler;
+
+        let stroke = null;
+
+        mainHandler.post(
+          new java.lang.Runnable({
+            run: function () {
+              if (handle.removed) {
+                return;
+              }
+              try {
+                const wm = context.getSystemService(android.content.Context.WINDOW_SERVICE);
+                const view = new View(context);
+
+                // Subtle red border so user clearly sees recording plate is active
+                try {
+                  if (android.graphics && android.graphics.drawable && android.graphics.drawable.GradientDrawable) {
+                    const bg = new android.graphics.drawable.GradientDrawable();
+                    bg.setColor(android.graphics.Color.TRANSPARENT);
+                    const density =
+                      context.getResources && context.getResources().getDisplayMetrics
+                        ? Number(context.getResources().getDisplayMetrics().density) || 3
+                        : 3;
+                    bg.setStroke(Math.max(4, Math.round(2.5 * density)), android.graphics.Color.parseColor("#66EF4444"));
+                    view.setBackground(bg);
+                  }
+                } catch (bgErr) {
+                  // Ignore border styling failure
+                }
+
+                view.setOnTouchListener(
+                  new View.OnTouchListener({
+                    onTouch: function (v, ev) {
+                      if (handle.removed || !handle.active || handle.replaying) {
+                        return false;
+                      }
+                      try {
+                        const action = ev.getActionMasked();
+                        const rx = Math.round(Number(ev.getRawX()) || 0);
+                        const ry = Math.round(Number(ev.getRawY()) || 0);
+                        const nowMs = Date.now();
+
+                        if (action === MotionEvent.ACTION_DOWN) {
+                          stroke = {
+                            startX: rx,
+                            startY: ry,
+                            endX: rx,
+                            endY: ry,
+                            startAt: nowMs
+                          };
+                          return true;
+                        }
+                        if (action === MotionEvent.ACTION_MOVE) {
+                          if (stroke) {
+                            stroke.endX = rx;
+                            stroke.endY = ry;
+                          }
+                          return true;
+                        }
+                        if (action === MotionEvent.ACTION_UP || action === MotionEvent.ACTION_CANCEL) {
+                          const s = stroke;
+                          stroke = null;
+                          if (!s || action === MotionEvent.ACTION_CANCEL) {
+                            return true;
+                          }
+                          s.endX = rx;
+                          s.endY = ry;
+
+                          const dur = Math.max(20, nowMs - s.startAt);
+                          const dx = s.endX - s.startX;
+                          const dy = s.endY - s.startY;
+                          const dist = Math.sqrt(dx * dx + dy * dy);
+                          const excluded = isPointInExcludeRects(s.startX, s.startY);
+
+                          let gesture;
+                          if (dist >= swipeThresholdPx) {
+                            const dir =
+                              Math.abs(dy) >= Math.abs(dx)
+                                ? dy < 0
+                                  ? "up"
+                                  : "down"
+                                : dx < 0
+                                  ? "left"
+                                  : "right";
+                            gesture = {
+                              type: "swipe",
+                              from: [s.startX, s.startY],
+                              to: [s.endX, s.endY],
+                              direction: dir,
+                              durationMs: Math.min(2000, Math.max(120, dur)),
+                              timestamp: s.startAt
+                            };
+                          } else if (dur >= longPressMs) {
+                            gesture = {
+                              type: "long_tap",
+                              x: s.endX,
+                              y: s.endY,
+                              durationMs: Math.min(2000, dur),
+                              timestamp: s.startAt
+                            };
+                          } else {
+                            gesture = {
+                              type: "tap",
+                              x: s.endX,
+                              y: s.endY,
+                              durationMs: dur,
+                              timestamp: s.startAt
+                            };
+                          }
+
+                          handle.replaying = true;
+                          try {
+                            view.setVisibility(View.GONE);
+                          } catch (hideErr) {
+                            // Ignore hide error
+                          }
+
+                          const runReplay = function () {
+                            try {
+                              if (!excluded) {
+                                try {
+                                  onGesture(gesture);
+                                } catch (cbErr) {
+                                  // Isolate recorder errors so user touch still replays
+                                }
+                              }
+                              if (hideDelayMs > 0) {
+                                adapter.sleep(hideDelayMs);
+                              }
+                              if (gesture.type === "swipe") {
+                                adapter.swipe(
+                                  gesture.from[0],
+                                  gesture.from[1],
+                                  gesture.to[0],
+                                  gesture.to[1],
+                                  gesture.durationMs
+                                );
+                              } else if (gesture.type === "long_tap") {
+                                adapter.longClickCoord(gesture.x, gesture.y, gesture.durationMs);
+                              } else {
+                                adapter.clickCoord(gesture.x, gesture.y);
+                              }
+                              if (restoreDelayMs > 0) {
+                                adapter.sleep(restoreDelayMs);
+                              }
+                            } catch (replayErr) {
+                              // Ignore replay errors
+                            } finally {
+                              mainHandler.post(
+                                new java.lang.Runnable({
+                                  run: function () {
+                                    handle.replaying = false;
+                                    if (!handle.removed && handle.view) {
+                                      try {
+                                        handle.view.setVisibility(
+                                          handle.active ? View.VISIBLE : View.GONE
+                                        );
+                                      } catch (showErr) {
+                                        // Ignore restore error
+                                      }
+                                    }
+                                  }
+                                })
+                              );
+                            }
+                          };
+
+                          const worker = adapter.startThread(runReplay);
+                          if (!worker) {
+                            // Fallback if threads unavailable (unit test environment)
+                            runReplay();
+                          }
+                          return true;
+                        }
+                      } catch (touchErr) {
+                        stroke = null;
+                        handle.replaying = false;
+                      }
+                      return true;
+                    }
+                  })
+                );
+
+                const lp = new LayoutParams(
+                  LayoutParams.MATCH_PARENT,
+                  LayoutParams.MATCH_PARENT,
+                  windowType,
+                  flags,
+                  android.graphics.PixelFormat.TRANSLUCENT
+                );
+                lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+                wm.addView(view, lp);
+                handle.view = view;
+                handle.wm = wm;
+                if (!handle.active) {
+                  view.setVisibility(View.GONE);
+                }
+              } catch (addErr) {
+                handle.removed = true;
+              }
+            }
+          })
+        );
+
+        return handle;
+      } catch (err) {
+        return null;
+      }
+    },
+
+    setTouchCapturePlateActive: function (handle, active) {
+      if (!handle || handle.removed) {
+        return false;
+      }
+      handle.active = Boolean(active);
+      const applyVis = function () {
+        if (handle.removed || !handle.view) {
+          return;
+        }
+        try {
+          const View =
+            typeof android !== "undefined" && android.view && android.view.View
+              ? android.view.View
+              : null;
+          const visibleVal = View ? View.VISIBLE : 0;
+          const goneVal = View ? View.GONE : 8;
+          handle.view.setVisibility(handle.active && !handle.replaying ? visibleVal : goneVal);
+        } catch (err) {
+          // Ignore visibility update errors
+        }
+      };
+      try {
+        if (handle.mainHandler && typeof java !== "undefined") {
+          handle.mainHandler.post(new java.lang.Runnable({ run: applyVis }));
+          return true;
+        }
+      } catch (postErr) {
+        // Fall through
+      }
+      applyVis();
+      return true;
+    },
+
+    stopTouchCapturePlate: function (handle) {
+      if (!handle || handle.removed) {
+        return false;
+      }
+      handle.removed = true;
+      handle.active = false;
+      const removeNow = function () {
+        try {
+          if (handle.wm && handle.view) {
+            handle.wm.removeView(handle.view);
+          }
+        } catch (err) {
+          // Ignore remove errors
+        }
+        handle.view = null;
+        handle.wm = null;
+      };
+      try {
+        if (handle.mainHandler && typeof java !== "undefined") {
+          handle.mainHandler.post(new java.lang.Runnable({ run: removeNow }));
+          return true;
+        }
+      } catch (postErr) {
+        // Fall through
+      }
+      removeNow();
+      return true;
+    },
+
     getClip: function () {
       if (typeof getClip === "function") {
         return String(getClip() || "");

@@ -368,6 +368,7 @@ function playMacro(params) {
   const vars = bound.vars;
   const stepResults = [];
   const healPatches = [];
+  const autoUpgradePatches = [];
   let healedCount = 0;
 
   for (let i = 0; i < macro.steps.length; i += 1) {
@@ -390,6 +391,7 @@ function playMacro(params) {
         packageName: currentDump.packageName,
         failedStepIndex: i,
         healedCount: healedCount,
+        autoUpgradePatches: autoUpgradePatches,
         vars: vars,
         stepResults: stepResults
       };
@@ -408,25 +410,86 @@ function playMacro(params) {
     // before execution in runSingleStepWithChecks, so mismatched screens still go to Decision-1)
     const allowBoundsFallback = true;
 
-    let execRes = runSingleStepWithChecks(step, {
-      adapter: adapter,
-      vars: vars,
-      config: config,
-      confirmDialog: confirmDialog,
-      token: token,
-      currentDump: currentDump,
-      allowBoundsFallback: allowBoundsFallback,
-      settleOptions: settleOptions,
-      logger: logger
-    });
+    let execRes = null;
+    let stepHealAttempts = 0;
+
+    // Raw user touch step recorded without a UI selector -> let Decision-1 identify the
+    // matching UI element boundary on the live screen and queue an automatic macro upgrade.
+    if (step.needsUiUpgrade === true && step.type === "tap" && geminiClient) {
+      stepHealAttempts = 1;
+      emitProgress({
+        source: "macro",
+        phase: "ai_heal",
+        step: i + 1,
+        totalSteps: macro.steps.length,
+        attempt: 1,
+        maxAttempts: 1,
+        macroName: macro.name || macro.id,
+        action: step
+      });
+      const upgradeRes = agentRunner.healStep({
+        goal: macro.name || macro.id,
+        failedStep: step,
+        failureReason: "raw_gesture_upgrade",
+        adapter: adapter,
+        geminiClient: geminiClient,
+        visionCapture: opts.visionCapture || null,
+        confirmDialog: confirmDialog,
+        config: config,
+        vars: vars,
+        remainingSteps: macro.steps.slice(i + 1, i + 4),
+        healAttempt: 1,
+        maxHealAttempts: 1,
+        token: token,
+        settleOptions: settleOptions
+      });
+
+      if (upgradeRes.blocked || (upgradeRes.execResult && upgradeRes.execResult.stopExecution)) {
+        const stopObj = upgradeRes.execResult || upgradeRes;
+        stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
+        return buildSafetyStopResponse(stopObj, i, healedCount, vars, stepResults);
+      }
+
+      if (upgradeRes.ok && upgradeRes.action && upgradeRes.action.type === "tap") {
+        healedCount += 1;
+        const upgradedStep = sanitizeHealedActionForMacro(upgradeRes.action, step);
+        if (upgradedStep) {
+          autoUpgradePatches.push({
+            stepIndex: i,
+            mode: "replace",
+            step: upgradedStep,
+            routedChoice: upgradeRes.routedChoice || "",
+            confidence: typeof upgradeRes.confidence === "number" ? upgradeRes.confidence : 0,
+            autoUpgrade: true
+          });
+        }
+        execRes = {
+          ok: true,
+          reason: "ai_upgraded_raw_touch",
+          detail: upgradeRes.execResult
+        };
+      }
+    }
+
+    if (!execRes) {
+      execRes = runSingleStepWithChecks(step, {
+        adapter: adapter,
+        vars: vars,
+        config: config,
+        confirmDialog: confirmDialog,
+        token: token,
+        currentDump: currentDump,
+        allowBoundsFallback: allowBoundsFallback,
+        settleOptions: settleOptions,
+        logger: logger
+      });
+    }
 
     // SAFETY FIRST: never retry or ai_heal past a safety stop (stop_before_pay / blocked / rejected)
     if (execRes.stopExecution) {
       stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
       return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
     }
-
-    let stepHealAttempts = 0;
 
     // Handle normal execution failure according to step.onFailure policy
     if (!execRes.ok) {
@@ -662,6 +725,7 @@ function playMacro(params) {
         resultMessage: execRes.resultMessage,
         healedCount: healedCount,
         healPatches: healPatches,
+        autoUpgradePatches: autoUpgradePatches,
         vars: vars,
         stepResults: stepResults
       };
@@ -675,6 +739,7 @@ function playMacro(params) {
         failedStepIndex: i,
         healedCount: healedCount,
         healPatches: healPatches,
+        autoUpgradePatches: autoUpgradePatches,
         vars: vars,
         stepResults: stepResults
       };
@@ -687,6 +752,7 @@ function playMacro(params) {
     resultMessage: `"${macro.name || macro.id}" 매크로 실행 완료`,
     healedCount: healedCount,
     healPatches: healPatches,
+    autoUpgradePatches: autoUpgradePatches,
     vars: vars,
     stepResults: stepResults
   };
@@ -748,7 +814,14 @@ function sanitizeHealedActionForMacro(action, templateStep) {
     onFailure: "ai_heal"
   };
 
-  if (type === "tap" && action.longClick) {
+  if (Array.isArray(tpl.expectedScreenAnchors) && tpl.expectedScreenAnchors.length > 0) {
+    out.expectedScreenAnchors = tpl.expectedScreenAnchors.slice(0, 5);
+  }
+  if (Array.isArray(tpl.expectedNextScreenAnchors) && tpl.expectedNextScreenAnchors.length > 0) {
+    out.expectedNextScreenAnchors = tpl.expectedNextScreenAnchors.slice(0, 5);
+  }
+
+  if (type === "tap" && (action.longClick || tpl.longClick)) {
     out.longClick = true;
   }
   if (type === "input") {

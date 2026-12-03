@@ -240,6 +240,8 @@ function createFloatingPanel(deps) {
   const onCopyText = typeof options.onCopyText === "function" ? options.onCopyText : function () {};
   const onToggleRecord =
     typeof options.onToggleRecord === "function" ? options.onToggleRecord : function () {};
+  const onModeChange =
+    typeof options.onModeChange === "function" ? options.onModeChange : function () {};
   const decisionAutoLogThresholdMs =
     typeof options.decisionAutoLogThresholdMs === "number" &&
     isFinite(options.decisionAutoLogThresholdMs) &&
@@ -3531,6 +3533,14 @@ function createFloatingPanel(deps) {
       exitConfirmVisible = false;
     }
 
+    if (prevMode !== nextMode) {
+      try {
+        onModeChange(nextMode, prevMode);
+      } catch (modeCbErr) {
+        // Ignore mode listener error
+      }
+    }
+
     if (!floatWin) {
       if (nextMode === "dock") {
         scheduleIdleDim();
@@ -3911,6 +3921,31 @@ function createFloatingPanel(deps) {
     showDumpResult: showDumpResult,
     setDumpDetailExpanded: setDumpDetailExpanded,
     setDockPosition: setDockPosition,
+    getWindowBounds: function () {
+      if (!floatWin || !isVisible) {
+        return null;
+      }
+      try {
+        if (floatWin.rootBox && typeof floatWin.rootBox.getLocationOnScreen === "function") {
+          const loc = [0, 0];
+          floatWin.rootBox.getLocationOnScreen(loc);
+          const w =
+            typeof floatWin.rootBox.getWidth === "function" ? Number(floatWin.rootBox.getWidth()) : 0;
+          const h =
+            typeof floatWin.rootBox.getHeight === "function" ? Number(floatWin.rootBox.getHeight()) : 0;
+          if (w > 0 && h > 0) {
+            return [loc[0], loc[1], loc[0] + w, loc[1] + h];
+          }
+        }
+        const x = typeof floatWin.getX === "function" ? Number(floatWin.getX()) || 0 : 0;
+        const y = typeof floatWin.getY === "function" ? Number(floatWin.getY()) || 0 : 0;
+        const w2 = dpToPx(currentMode === "dock" ? 80 : panelBaseWidthDp);
+        const h2 = dpToPx(currentMode === "dock" ? 48 : panelWindowHeightDp);
+        return [x, y, x + w2, y + h2];
+      } catch (err) {
+        return null;
+      }
+    },
     destroy: destroy,
     getState: function () {
       return {

@@ -276,3 +276,50 @@ test("settings store persists decisionModel, decisionConfidenceThreshold, and ma
   assert.equal(clamped.decisionConfidenceThreshold, 0.99);
   assert.equal(clamped.maxHealAttempts, 10);
 });
+
+test("decision_router enriches label-less clickable containers with child labels and builds raw_gesture_upgrade prompt", () => {
+  const screenDump = {
+    packageName: "com.korail.talk",
+    hasLoadingIndicator: false,
+    tree: [
+      {
+        nodeIndex: 1,
+        className: "View",
+        clickable: true,
+        bounds: [60, 1046, 1020, 1190],
+        children: [
+          {
+            nodeIndex: 2,
+            className: "TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          }
+        ]
+      }
+    ]
+  };
+  const rawStep = {
+    type: "tap",
+    selector: { bounds: [516, 1094, 564, 1142] },
+    recordedPoint: [540, 1118],
+    needsUiUpgrade: true,
+    expectedScreenAnchors: ["어디로 떠나볼까요?"]
+  };
+
+  const candidates = decisionRouter.buildRecoveryCandidates(screenDump, rawStep);
+  assert.equal(candidates.criteria.tap_node_1.includes('"열차 조회"'), true);
+
+  const sel = decisionRouter.buildNodeSelector(candidates.nodeMap.tap_node_1);
+  assert.equal(sel.text, "열차 조회");
+  assert.deepEqual(sel.bounds, [60, 1046, 1020, 1190]);
+
+  const stateText = decisionRouter.buildRecoveryStateText({
+    goal: "코레일톡 예매",
+    failedStep: rawStep,
+    failureReason: "raw_gesture_upgrade",
+    screenDump: screenDump
+  });
+  assert.equal(stateText.includes("Upgrade a raw user touch step"), true);
+  assert.equal(stateText.includes("recordedPoint=(540,1118)"), true);
+  assert.equal(stateText.includes("(raw_touch_needs_ui_upgrade)"), true);
+});

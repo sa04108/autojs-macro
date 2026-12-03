@@ -239,6 +239,31 @@ function sanitizeCompiledStep(step) {
       delete step.expectedNextScreenAnchors;
     }
   }
+  if (step.needsUiUpgrade !== undefined) {
+    if (step.type === "tap" && step.needsUiUpgrade === true) {
+      step.needsUiUpgrade = true;
+    } else {
+      delete step.needsUiUpgrade;
+    }
+  }
+  if (step.recordedPoint !== undefined) {
+    if (
+      step.type === "tap" &&
+      Array.isArray(step.recordedPoint) &&
+      step.recordedPoint.length >= 2 &&
+      typeof Number(step.recordedPoint[0]) === "number" &&
+      isFinite(Number(step.recordedPoint[0])) &&
+      typeof Number(step.recordedPoint[1]) === "number" &&
+      isFinite(Number(step.recordedPoint[1]))
+    ) {
+      step.recordedPoint = [
+        Math.round(Number(step.recordedPoint[0])),
+        Math.round(Number(step.recordedPoint[1]))
+      ];
+    } else {
+      delete step.recordedPoint;
+    }
+  }
 }
 
 function extractTemplateParamNames(obj) {
