@@ -694,6 +694,16 @@ function createOtaUpdater(options) {
       try {
         const parsed = JSON.parse(io.readText(buildInfoPath));
         if (parsed && typeof parsed === "object") {
+          if (parsed.versionName) {
+            info.versionName = String(parsed.versionName);
+          }
+          if (
+            parsed.versionCode !== undefined &&
+            parsed.versionCode !== null &&
+            Number(parsed.versionCode) > 0
+          ) {
+            info.versionCode = Number(parsed.versionCode);
+          }
           info.channel = parsed.channel ? normalizeChannel(parsed.channel) : "";
           info.tag = String(parsed.tag || "");
           info.version = String(parsed.version || info.versionName);

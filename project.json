@@ -2,8 +2,6 @@
   "name": "autojs-macro",
   "main": "main.js",
   "packageName": "io.github.sa04108.autojsmacro",
-  "versionName": "1.0.1",
-  "versionCode": 3,
   "launchConfig": {
     "displaySplash": false,
     "hideLogs": false,

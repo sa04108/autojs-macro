@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "SemVer bump for project.json (choose 'none' if already bumped)"
+        description: "SemVer bump based on latest Git release tag (vX.Y.Z)"
         required: true
         default: "patch"
         type: choice
@@ -12,7 +12,6 @@ on:
           - patch
           - minor
           - major
-          - none
       custom_version:
         description: "Optional explicit X.Y.Z version (overrides bump)"
         required: false
@@ -58,7 +57,7 @@ jobs:
       - name: Run unit test suite
         run: node --test tests/*.test.js
 
-      - name: Compute and apply version bump
+      - name: Compute next release version from Git tags
         id: ver
         run: |
           node scripts/bump_version.js \
@@ -78,15 +77,6 @@ jobs:
             exit 1
           fi
 
-      - name: Commit version bump locally (no push yet)
-        if: steps.ver.outputs.changed == 'true'
-        run: |
-          node scripts/check_rhino_compat.js
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add project.json
-          git commit -m "chore(release): ${{ steps.ver.outputs.tag }}"
-
       - name: Package production runtime bundle
         id: pkg
         run: |
@@ -94,6 +84,8 @@ jobs:
           echo "release_commit=${RELEASE_COMMIT}" >> "$GITHUB_OUTPUT"
           node scripts/package_release.js \
             --channel production \
+            --version "${{ steps.ver.outputs.version_name }}" \
+            --version-code "${{ steps.ver.outputs.version_code }}" \
             --tag "${{ steps.ver.outputs.tag }}" \
             --commit "$RELEASE_COMMIT" \
             --run-number "$GITHUB_RUN_NUMBER" \
@@ -104,10 +96,6 @@ jobs:
         run: |
           unzip -t "dist/${{ steps.pkg.outputs.zip_file }}"
           (cd dist && sha256sum -c SHA256SUMS.txt)
-
-      - name: Push version bump commit to main
-        if: steps.ver.outputs.changed == 'true'
-        run: git push origin HEAD:main
 
       - name: Publish official GitHub Release and create tag atomically
         id: publish_release

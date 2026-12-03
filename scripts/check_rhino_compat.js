@@ -526,13 +526,17 @@ function validateProjectManifest(manifestObj) {
   if (typeof manifestObj.name !== "string" || !manifestObj.name.trim()) {
     errors.push('project.json "name" must be a non-empty string');
   }
-  if (typeof manifestObj.versionName !== "string" || !/^\d+\.\d+\.\d+$/.test(manifestObj.versionName)) {
+  if (
+    manifestObj.versionName !== undefined &&
+    (typeof manifestObj.versionName !== "string" || !/^\d+\.\d+\.\d+$/.test(manifestObj.versionName))
+  ) {
     errors.push('project.json "versionName" must match SemVer X.Y.Z');
   }
   if (
-    typeof manifestObj.versionCode !== "number" ||
-    !Number.isInteger(manifestObj.versionCode) ||
-    manifestObj.versionCode < 1
+    manifestObj.versionCode !== undefined &&
+    (typeof manifestObj.versionCode !== "number" ||
+      !Number.isInteger(manifestObj.versionCode) ||
+      manifestObj.versionCode < 1)
   ) {
     errors.push('project.json "versionCode" must be a positive integer');
   }

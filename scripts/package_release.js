@@ -11,6 +11,13 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
+const {
+  parseSemver,
+  formatSemver,
+  computeVersionCode,
+  findLatestSemverTag,
+  listGitTags
+} = require("./bump_version");
 
 const RUNTIME_ROOT_FILES = ["project.json", "main.js", "floating_service.js", "updater.js"];
 
@@ -185,6 +192,29 @@ function collectRuntimeFiles(repoRoot) {
   return entries;
 }
 
+function resolveBaseVersion(projectJson, repoRoot, opts) {
+  if (opts.version && String(opts.version).trim()) {
+    return formatSemver(parseSemver(opts.version));
+  }
+  if (projectJson && typeof projectJson.versionName === "string" && projectJson.versionName.trim()) {
+    return formatSemver(parseSemver(projectJson.versionName));
+  }
+  const latestFromTags = findLatestSemverTag(listGitTags(repoRoot));
+  return latestFromTags !== "0.0.0" ? latestFromTags : "0.1.0";
+}
+
+function resolveVersionCode(projectJson, baseVersion, opts) {
+  const explicitCode = Number(opts.versionCode);
+  if (Number.isInteger(explicitCode) && explicitCode >= 1) {
+    return explicitCode;
+  }
+  const projectCode = projectJson ? Number(projectJson.versionCode) : NaN;
+  if (Number.isInteger(projectCode) && projectCode >= 1) {
+    return projectCode;
+  }
+  return computeVersionCode(baseVersion);
+}
+
 function buildReleaseArtifacts(options) {
   const opts = options || {};
   const repoRoot = path.resolve(opts.repoRoot || process.cwd());
@@ -196,8 +226,8 @@ function buildReleaseArtifacts(options) {
   }
 
   const projectJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "project.json"), "utf8"));
-  const baseVersion = String(projectJson.versionName || "0.1.0").trim();
-  const versionCode = Number(projectJson.versionCode || 1);
+  const baseVersion = resolveBaseVersion(projectJson, repoRoot, opts);
+  const versionCode = resolveVersionCode(projectJson, baseVersion, opts);
 
   const commit = String(opts.commit || "0000000000000000000000000000000000000000").trim();
   const shortCommit = commit.slice(0, 7) || "unknown";
@@ -230,7 +260,18 @@ function buildReleaseArtifacts(options) {
     publishedAt
   };
 
-  const runtimeEntries = collectRuntimeFiles(repoRoot);
+  // Inject release version metadata into the packaged project.json without modifying Git working tree
+  const packagedProjectJson = Object.assign({}, projectJson, {
+    versionName: baseVersion,
+    versionCode
+  });
+  const packagedProjectBuf = Buffer.from(JSON.stringify(packagedProjectJson, null, 2) + "\n", "utf8");
+
+  const runtimeEntries = collectRuntimeFiles(repoRoot).map((entry) =>
+    entry.name === "project.json"
+      ? { name: "project.json", data: packagedProjectBuf }
+      : entry
+  );
   const allEntries = runtimeEntries.concat([
     {
       name: "build_info.json",
@@ -285,6 +326,8 @@ function parseCliArgs(argv) {
     repoRoot: process.cwd(),
     outDir: path.join(process.cwd(), "dist"),
     channel: "development",
+    version: "",
+    versionCode: "",
     tag: "",
     commit: process.env.GITHUB_SHA || "",
     runNumber: process.env.GITHUB_RUN_NUMBER || "0",
@@ -302,6 +345,12 @@ function parseCliArgs(argv) {
       i += 1;
     } else if (arg === "--channel" && argv[i + 1] !== undefined) {
       parsed.channel = argv[i + 1];
+      i += 1;
+    } else if (arg === "--version" && argv[i + 1] !== undefined) {
+      parsed.version = argv[i + 1];
+      i += 1;
+    } else if (arg === "--version-code" && argv[i + 1] !== undefined) {
+      parsed.versionCode = argv[i + 1];
       i += 1;
     } else if (arg === "--tag" && argv[i + 1] !== undefined) {
       parsed.tag = argv[i + 1];

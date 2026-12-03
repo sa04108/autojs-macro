@@ -17,8 +17,9 @@ const {
 const {
   parseSemver,
   bumpSemver,
-  computeNextVersion,
-  applyVersionBump
+  computeVersionCode,
+  findLatestSemverTag,
+  computeNextVersionFromTags
 } = require("../scripts/bump_version");
 const {
   crc32,
@@ -126,7 +127,11 @@ test("check_rhino_compat detects Rhino syntax hazards, forbidden APIs, and ignor
   assert.ok(strippedTpl.includes("?."));
 });
 
-test("validateProjectManifest validates project.json constraints", () => {
+test("validateProjectManifest validates project.json constraints with optional version fields", () => {
+  assert.deepEqual(
+    validateProjectManifest({ name: "autojs-macro", main: "main.js" }),
+    []
+  );
   assert.deepEqual(
     validateProjectManifest({ name: "autojs-macro", main: "main.js", versionName: "0.1.0", versionCode: 1 }),
     []
@@ -135,51 +140,57 @@ test("validateProjectManifest validates project.json constraints", () => {
   assert.equal(errs.length, 4);
 });
 
-test("bump_version handles patch, minor, major, none, customVersion, and file persistence", () => {
+test("bump_version computes next SemVer and deterministic versionCode from Git tags", () => {
   assert.deepEqual(parseSemver("v1.2.3"), { major: 1, minor: 2, patch: 3 });
   assert.equal(bumpSemver("0.1.0", "patch"), "0.1.1");
   assert.equal(bumpSemver("0.1.5", "minor"), "0.2.0");
   assert.equal(bumpSemver("0.2.5", "major"), "1.0.0");
   assert.equal(bumpSemver("0.2.5", "none"), "0.2.5");
 
-  const base = { name: "autojs-macro", main: "main.js", versionName: "0.1.0", versionCode: 1 };
-  const patchRes = computeNextVersion(base, { bump: "patch" });
-  assert.equal(patchRes.versionName, "0.1.1");
-  assert.equal(patchRes.versionCode, 2);
-  assert.equal(patchRes.tag, "v0.1.1");
+  assert.equal(computeVersionCode("1.0.1"), 10001);
+  assert.equal(computeVersionCode("1.0.2"), 10002);
+  assert.equal(computeVersionCode("1.2.0"), 10200);
+  assert.equal(computeVersionCode("2.0.0"), 20000);
+
+  assert.equal(findLatestSemverTag(["development", "v1.0.0", "v1.0.1", "v0.9.9"]), "1.0.1");
+  assert.equal(findLatestSemverTag(["development"]), "0.0.0");
+
+  const patchRes = computeNextVersionFromTags(["development", "v1.0.0", "v1.0.1"], { bump: "patch" });
+  assert.equal(patchRes.previousVersionName, "1.0.1");
+  assert.equal(patchRes.versionName, "1.0.2");
+  assert.equal(patchRes.versionCode, 10002);
+  assert.equal(patchRes.tag, "v1.0.2");
   assert.equal(patchRes.changed, true);
 
-  const noneRes = computeNextVersion(base, { bump: "none" });
-  assert.equal(noneRes.changed, false);
-  assert.equal(noneRes.versionName, "0.1.0");
-  assert.equal(noneRes.versionCode, 1);
+  const minorRes = computeNextVersionFromTags(["v1.0.1"], { bump: "minor" });
+  assert.equal(minorRes.versionName, "1.1.0");
+  assert.equal(minorRes.versionCode, 10100);
+  assert.equal(minorRes.tag, "v1.1.0");
 
-  const customRes = computeNextVersion(base, { bump: "patch", customVersion: "2.0.0" });
+  const customRes = computeNextVersionFromTags(["v1.0.1"], { bump: "patch", customVersion: "2.0.0" });
   assert.equal(customRes.versionName, "2.0.0");
-  assert.equal(customRes.versionCode, 2);
+  assert.equal(customRes.versionCode, 20000);
   assert.equal(customRes.tag, "v2.0.0");
+
+  const initialRes = computeNextVersionFromTags([], { bump: "minor" });
+  assert.equal(initialRes.previousVersionName, "0.0.0");
+  assert.equal(initialRes.versionName, "0.1.0");
+  assert.equal(initialRes.versionCode, 100);
 
   assert.throws(() => bumpSemver("0.1.0", "invalid"), /Invalid bump type/);
   assert.throws(() => parseSemver("1.2"), /Invalid SemVer/);
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "autojs-bump-"));
-  try {
-    const pjPath = path.join(tmpDir, "project.json");
-    fs.writeFileSync(pjPath, JSON.stringify(base, null, 2), "utf8");
-    applyVersionBump(pjPath, { bump: "minor" });
-    const saved = JSON.parse(fs.readFileSync(pjPath, "utf8"));
-    assert.equal(saved.versionName, "0.2.0");
-    assert.equal(saved.versionCode, 2);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
-test("package_release creates valid ZIP, manifest.json, build_info.json, and SHA256SUMS excluding tests/docs", () => {
+test("package_release creates valid ZIP with injected project.json version, manifest.json, build_info.json, and SHA256SUMS", () => {
   const repoRoot = path.resolve(__dirname, "..");
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "autojs-pkg-"));
 
   try {
+    // Repo project.json should not carry hardcoded version fields
+    const repoProjectJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "project.json"), "utf8"));
+    assert.equal(repoProjectJson.versionName, undefined);
+    assert.equal(repoProjectJson.versionCode, undefined);
+
     const devResult = buildReleaseArtifacts({
       repoRoot,
       outDir: path.join(tmpOut, "dev"),
@@ -193,6 +204,7 @@ test("package_release creates valid ZIP, manifest.json, build_info.json, and SHA
     assert.equal(devResult.manifest.tag, "development");
     assert.equal(devResult.manifest.channel, "development");
     assert.equal(devResult.manifest.shortCommit, "abcdef1");
+    assert.ok(devResult.manifest.versionCode >= 1);
 
     const devZipBuf = fs.readFileSync(devResult.zipPath);
     const actualSha = crypto.createHash("sha256").update(devZipBuf).digest("hex");
@@ -221,17 +233,31 @@ test("package_release creates valid ZIP, manifest.json, build_info.json, and SHA
     assert.equal(buildInfo.commit, "abcdef1234567890abcdef1234567890abcdef12");
     assert.equal(buildInfo.runNumber, 42);
 
-    // Production packaging
+    const packagedDevProject = JSON.parse(entries["project.json"].toString("utf8"));
+    assert.equal(packagedDevProject.versionName, buildInfo.versionName);
+    assert.equal(packagedDevProject.versionCode, buildInfo.versionCode);
+
+    // Production packaging with explicit version injection
     const prodResult = buildReleaseArtifacts({
       repoRoot,
       outDir: path.join(tmpOut, "prod"),
       channel: "production",
+      version: "1.2.3",
+      versionCode: 10203,
+      tag: "v1.2.3",
       commit: "1111111222222233333334444444555555566666",
       runNumber: 7
     });
     assert.equal(prodResult.manifest.channel, "production");
-    assert.ok(prodResult.zipFile.startsWith("autojs-macro-v"));
-    assert.ok(prodResult.manifest.tag.startsWith("v"));
+    assert.equal(prodResult.zipFile, "autojs-macro-v1.2.3.zip");
+    assert.equal(prodResult.manifest.tag, "v1.2.3");
+    assert.equal(prodResult.manifest.version, "1.2.3");
+    assert.equal(prodResult.manifest.versionCode, 10203);
+
+    const prodEntries = readZipEntries(fs.readFileSync(prodResult.zipPath));
+    const packagedProdProject = JSON.parse(prodEntries["project.json"].toString("utf8"));
+    assert.equal(packagedProdProject.versionName, "1.2.3");
+    assert.equal(packagedProdProject.versionCode, 10203);
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
