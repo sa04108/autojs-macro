@@ -690,7 +690,9 @@ function formatProgressTicker(evt) {
   };
 }
 
-function computeBoundsOverlayRect(bounds, screenW, screenH) {
+const DEFAULT_HIGHLIGHT_MIN_SIZE_PX = 48;
+
+function computeBoundsOverlayRect(bounds, screenW, screenH, options) {
   if (!Array.isArray(bounds) || bounds.length < 4) {
     return null;
   }
@@ -713,25 +715,115 @@ function computeBoundsOverlayRect(bounds, screenW, screenH) {
     return null;
   }
 
+  const opts = options && typeof options === "object" ? options : {};
   const sw = Math.max(1, Number(screenW) || 1080);
   const sh = Math.max(1, Number(screenH) || 2400);
-  const left = Math.max(0, Math.min(sw - 1, Math.round(rawL)));
-  const top = Math.max(0, Math.min(sh - 1, Math.round(rawT)));
-  const right = Math.max(left + 1, Math.min(sw, Math.round(rawR)));
-  const bottom = Math.max(top + 1, Math.min(sh, Math.round(rawB)));
-  const width = Math.max(12, right - left);
-  const height = Math.max(12, bottom - top);
+  const minSizeRaw =
+    typeof opts.minSizePx === "number" && isFinite(opts.minSizePx) && opts.minSizePx > 0
+      ? Math.round(opts.minSizePx)
+      : DEFAULT_HIGHLIGHT_MIN_SIZE_PX;
+  const minW = Math.min(sw, Math.max(12, minSizeRaw));
+  const minH = Math.min(sh, Math.max(12, minSizeRaw));
+
+  let left = Math.max(0, Math.min(sw - 1, Math.round(rawL)));
+  let top = Math.max(0, Math.min(sh - 1, Math.round(rawT)));
+  let right = Math.max(left + 1, Math.min(sw, Math.round(rawR)));
+  let bottom = Math.max(top + 1, Math.min(sh, Math.round(rawB)));
+  const centerX = Math.round((rawL + rawR) / 2);
+  const centerY = Math.round((rawT + rawB) / 2);
+
+  if (right - left < minW) {
+    const halfW = Math.floor(minW / 2);
+    left = Math.max(0, Math.min(sw - minW, centerX - halfW));
+    right = Math.min(sw, left + minW);
+  }
+  if (bottom - top < minH) {
+    const halfH = Math.floor(minH / 2);
+    top = Math.max(0, Math.min(sh - minH, centerY - halfH));
+    bottom = Math.min(sh, top + minH);
+  }
 
   return {
     left: left,
     top: top,
     right: right,
     bottom: bottom,
-    width: width,
-    height: height,
-    centerX: Math.round((rawL + rawR) / 2),
-    centerY: Math.round((rawT + rawB) / 2)
+    width: Math.max(12, right - left),
+    height: Math.max(12, bottom - top),
+    centerX: centerX,
+    centerY: centerY
   };
+}
+
+/**
+ * Determines which highlight badge elements fit inside a touch area.
+ * Clips strictly in order: text first -> icon second -> border-only box.
+ */
+function resolveHighlightMarkerDisplay(rectWidth, rectHeight, label, density) {
+  const dens = typeof density === "number" && isFinite(density) && density > 0 ? density : 3;
+  const wDp = Math.max(0, Number(rectWidth) || 0) / dens;
+  const hDp = Math.max(0, Number(rectHeight) || 0) / dens;
+  const cleanLabel = label === undefined || label === null ? "" : String(label).trim();
+
+  if (cleanLabel) {
+    let labelUnits = 0;
+    for (let i = 0; i < cleanLabel.length; i += 1) {
+      labelUnits += cleanLabel.charCodeAt(i) <= 0x7f ? 0.62 : 1.05;
+    }
+    const minIconTextWidthDp = Math.ceil(16 + labelUnits * 11 + 12);
+    const minIconTextHeightDp = 26;
+    if (wDp >= minIconTextWidthDp && hDp >= minIconTextHeightDp) {
+      return {
+        mode: "icon_text",
+        showIcon: true,
+        showText: true,
+        text: `● ${cleanLabel}`
+      };
+    }
+  }
+
+  const minIconOnlyWidthDp = 24;
+  const minIconOnlyHeightDp = 24;
+  if (wDp >= minIconOnlyWidthDp && hDp >= minIconOnlyHeightDp) {
+    return {
+      mode: "icon_only",
+      showIcon: true,
+      showText: false,
+      text: "●"
+    };
+  }
+
+  return {
+    mode: "none",
+    showIcon: false,
+    showText: false,
+    text: ""
+  };
+}
+
+/**
+ * Computes expand -> shrink pulse scale in [0.78, 1.0] for normalized progress t in [0, 1].
+ * Stays <= 1.0 so Android WindowManager never clips the highlight border.
+ */
+function computeHighlightPulseScale(progress) {
+  const raw = Number(progress);
+  const p = isNaN(raw) || !isFinite(raw) ? 0 : Math.max(0, Math.min(1, raw));
+  const minScale = 0.78;
+  const peakScale = 1.0;
+  const endScale = 0.8;
+  const peakT = 0.45;
+
+  let scale;
+  if (p <= peakT) {
+    const u = p / peakT;
+    const eased = 1 - Math.pow(1 - u, 3);
+    scale = minScale + (peakScale - minScale) * eased;
+  } else {
+    const u2 = (p - peakT) / (1 - peakT);
+    const eased2 = u2 < 0.5 ? 2 * u2 * u2 : 1 - Math.pow(-2 * u2 + 2, 2) / 2;
+    scale = peakScale - (peakScale - endScale) * eased2;
+  }
+  return Math.round(scale * 10000) / 10000;
 }
 
 function normalizeOrigin(origin) {
@@ -764,6 +856,7 @@ module.exports = {
   DEFAULT_TOUCH_SLOP_PX: DEFAULT_TOUCH_SLOP_PX,
   DEFAULT_MAX_TAP_DURATION_MS: DEFAULT_MAX_TAP_DURATION_MS,
   DEFAULT_SAFE_INSETS: DEFAULT_SAFE_INSETS,
+  DEFAULT_HIGHLIGHT_MIN_SIZE_PX: DEFAULT_HIGHLIGHT_MIN_SIZE_PX,
   isTapGesture: isTapGesture,
   normalizeInsets: normalizeInsets,
   normalizeOrigin: normalizeOrigin,
@@ -776,6 +869,8 @@ module.exports = {
   computeRunningHudPosition: computeRunningHudPosition,
   computeResponsiveOverlayLayout: computeResponsiveOverlayLayout,
   computeBoundsOverlayRect: computeBoundsOverlayRect,
+  resolveHighlightMarkerDisplay: resolveHighlightMarkerDisplay,
+  computeHighlightPulseScale: computeHighlightPulseScale,
   interpolate: interpolate,
   formatClockTime: formatClockTime,
   formatMacroStepLabel: formatMacroStepLabel,

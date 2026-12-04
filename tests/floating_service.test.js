@@ -634,3 +634,88 @@ test("floating_service pauses running macro on outside user touch and resumes on
   assert.deepEqual(stepOrder, ["step1", "resumed", "step2"]);
   assert.equal(watcherStopped, true);
 });
+
+test("floating_service automatically persists raw-touch UI upgrades to macroRepo even when a later step stops before pay", () => {
+  let now = 1733000500000;
+  const filesMap = {};
+  const adapter = createAutoJsAdapter({
+    now: () => now,
+    sleep: (ms) => {
+      now += typeof ms === "number" && ms > 0 ? ms : 250;
+    },
+    hasAccessibility: () => true,
+    ensureDir: () => true,
+    exists: (p) => Object.prototype.hasOwnProperty.call(filesMap, p),
+    readFile: (p) => (Object.prototype.hasOwnProperty.call(filesMap, p) ? filesMap[p] : null),
+    writeFile: (p, c) => {
+      filesMap[p] = String(c);
+      return true;
+    },
+    listFiles: (dir) =>
+      Object.keys(filesMap)
+        .filter((k) => k.indexOf(dir) === 0)
+        .map((k) => k.slice(k.lastIndexOf("/") + 1)),
+    clickCoord: () => true,
+    getWindows: () => [
+      {
+        packageName: "com.korail.talk",
+        children: [
+          {
+            packageName: "com.korail.talk",
+            className: "android.view.View",
+            clickable: true,
+            bounds: [60, 1046, 1020, 1190]
+          },
+          {
+            packageName: "com.korail.talk",
+            className: "android.widget.TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          },
+          {
+            packageName: "com.korail.talk",
+            className: "android.widget.Button",
+            id: "btn_pay_final",
+            text: "결제하기",
+            clickable: true,
+            bounds: [60, 1900, 1020, 2040]
+          }
+        ]
+      }
+    ]
+  });
+
+  const macroRepo = require("../src/store/macro_repo").createMacroRepo(adapter);
+  macroRepo.save({
+    schemaVersion: 1,
+    id: "korail_auto_save_on_stop",
+    name: "코레일톡 보완 저장 테스트",
+    targetPackage: "com.korail.talk",
+    params: [],
+    steps: [
+      {
+        type: "tap",
+        selector: { bounds: [516, 1094, 564, 1142] },
+        recordedPoint: [540, 1118],
+        needsUiUpgrade: true,
+        onFailure: "ai_heal"
+      },
+      {
+        type: "tap",
+        selector: { id: "btn_pay_final", text: "결제하기" },
+        onFailure: "abort"
+      }
+    ]
+  });
+
+  const controller = createFloatingServiceController(adapter);
+  controller.runSavedMacro("korail_auto_save_on_stop");
+
+  // Even though step 2 triggered stopped_before_pay, step 1's upgraded UI selector MUST be saved!
+  const reloaded = macroRepo.get("korail_auto_save_on_stop");
+  assert.ok(reloaded);
+  assert.equal(reloaded.steps[0].selector.text, "열차 조회");
+  assert.deepEqual(reloaded.steps[0].selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(reloaded.steps[0].needsUiUpgrade, undefined);
+  assert.equal(reloaded.steps[0].recordedPoint, undefined);
+});

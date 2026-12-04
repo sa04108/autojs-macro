@@ -1209,4 +1209,163 @@ test("demo_recorder transparent plate captures Compose taps/swipes, matches chil
   assert.equal(compiled.steps[3].type, "swipe");
 });
 
+test("adapter.hitTestWindowAtPoint and demo_recorder exclude self-app touches across floating dock, windowed panel, fullscreen app, System UI, and IME", function () {
+  const selfPkg = "org.autojs.autojs6";
+  let currentPkg = "com.korail.talk";
+  let accWindows = [];
+  let screenWindows = [];
+  let excludeRects = [];
+  let plateHandler = null;
 
+  const korailTree = {
+    packageName: "com.korail.talk",
+    children: [
+      {
+        className: "android.view.View",
+        clickable: true,
+        bounds: [60, 1046, 1020, 1190],
+        children: [
+          {
+            className: "android.widget.TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          }
+        ]
+      }
+    ]
+  };
+  screenWindows = [korailTree];
+
+  const env = createMemoryFileAdapter({
+    getSelfPackageName: () => selfPkg,
+    getCurrentPackage: () => currentPkg,
+    getWindows: () => screenWindows,
+    getAccessibilityWindows: () => accWindows,
+    startTouchCapturePlate: (onGesture) => {
+      plateHandler = onGesture;
+      return { id: "plate_exclusion_test" };
+    },
+    stopTouchCapturePlate: () => true
+  });
+
+  // 1. Verify hitTestWindowAtPoint skips plate marker and ranks highest Z-order layer first
+  accWindows = [
+    {
+      layer: 1,
+      type: 1,
+      bounds: [0, 0, 1080, 2400],
+      root: { packageName: "com.korail.talk", contentDescription: "" }
+    },
+    {
+      layer: 30,
+      type: 3,
+      bounds: [0, 500, 240, 632],
+      root: { packageName: selfPkg, contentDescription: "" }
+    },
+    {
+      layer: 99,
+      type: 3,
+      bounds: [0, 0, 1080, 2400],
+      root: { packageName: selfPkg, contentDescription: "__autojs_macro_touch_plate__" }
+    }
+  ];
+
+  const dockHit = env.adapter.hitTestWindowAtPoint(120, 560);
+  assert.equal(dockHit.packageName, selfPkg);
+  assert.equal(dockHit.layer, 30);
+
+  const korailHit = env.adapter.hitTestWindowAtPoint(540, 1118);
+  assert.equal(korailHit.packageName, "com.korail.talk");
+  assert.equal(korailHit.layer, 1);
+
+  const recorder = demoRecorderModule.createDemoRecorder({
+    adapter: env.adapter,
+    getPlateExcludeRects: () => excludeRects
+  });
+  assert.equal(recorder.start().ok, true);
+
+  // 2. Real KorailTalk tap -> recorded (step 1)
+  plateHandler({ type: "tap", x: 540, y: 1118, timestamp: 1000 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 3. Tap on floating dock button to stop recording -> excluded by Z-order hit test AND exclude rects
+  plateHandler({ type: "tap", x: 120, y: 560, timestamp: 2000 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  excludeRects = [[0, 480, 260, 652]];
+  plateHandler({ type: "tap", x: 250, y: 640, timestamp: 2100 });
+  assert.equal(recorder.getStepCount(), 1);
+  excludeRects = [];
+
+  // 4. Tap inside windowed macro panel over KorailTalk -> excluded
+  accWindows = [
+    {
+      layer: 1,
+      type: 1,
+      bounds: [0, 0, 1080, 2400],
+      root: { packageName: "com.korail.talk" }
+    },
+    {
+      layer: 25,
+      type: 3,
+      bounds: [80, 200, 1000, 1300],
+      root: { packageName: selfPkg }
+    }
+  ];
+  plateHandler({ type: "tap", x: 540, y: 1118, timestamp: 3000 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 5. Tap in fullscreen macro app (via Z-order window) -> excluded
+  accWindows = [
+    {
+      layer: 10,
+      type: 1,
+      bounds: [0, 0, 1080, 2400],
+      root: { packageName: selfPkg }
+    }
+  ];
+  currentPkg = selfPkg;
+  screenWindows = []; // ui_dumper excludes selfPkg so dump is empty
+  plateHandler({ type: "tap", x: 540, y: 1118, timestamp: 4000 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 6. Fullscreen macro app when getAccessibilityWindows() is empty -> foreground package guard prevents fallback to lastPackage!
+  accWindows = [];
+  currentPkg = selfPkg;
+  plateHandler({ type: "tap", x: 540, y: 1118, timestamp: 4500 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 7. System UI status bar and IME software keyboard -> excluded
+  currentPkg = "com.korail.talk";
+  screenWindows = [korailTree];
+  accWindows = [
+    {
+      layer: 1,
+      type: 1,
+      bounds: [0, 0, 1080, 2400],
+      root: { packageName: "com.korail.talk" }
+    },
+    {
+      layer: 40,
+      type: 3,
+      bounds: [0, 0, 1080, 108],
+      root: { packageName: "com.android.systemui" }
+    },
+    {
+      layer: 35,
+      type: 2,
+      bounds: [0, 1500, 1080, 2400],
+      root: { packageName: "com.google.android.inputmethod.latin" }
+    }
+  ];
+  plateHandler({ type: "tap", x: 500, y: 40, timestamp: 5000 });
+  plateHandler({ type: "tap", x: 500, y: 1800, timestamp: 5500 });
+  assert.equal(recorder.getStepCount(), 1);
+
+  // 8. Tap on KorailTalk again -> still records cleanly (step 2)
+  plateHandler({ type: "tap", x: 540, y: 1118, timestamp: 6000 });
+  assert.equal(recorder.getStepCount(), 2);
+
+  const rec = recorder.stop();
+  assert.equal(rec.stepCount, 2);
+});

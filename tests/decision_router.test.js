@@ -323,3 +323,102 @@ test("decision_router enriches label-less clickable containers with child labels
   assert.equal(stateText.includes("recordedPoint=(540,1118)"), true);
   assert.equal(stateText.includes("(raw_touch_needs_ui_upgrade)"), true);
 });
+
+test("decision_router enriches Jetpack Compose sibling labels, tags contains recordedPoint, and exposes non-clickable labeled fallback", () => {
+  const siblingDump = {
+    packageName: "com.korail.talk",
+    hasLoadingIndicator: false,
+    tree: [
+      {
+        nodeIndex: 1,
+        className: "ScrollView",
+        scrollable: true,
+        bounds: [0, 266, 1080, 2097],
+        children: [
+          {
+            nodeIndex: 7,
+            className: "View",
+            clickable: true,
+            bounds: [108, 506, 468, 650]
+          },
+          {
+            nodeIndex: 8,
+            className: "View",
+            desc: "출발역 서울 선택됨",
+            bounds: [108, 506, 468, 650]
+          },
+          {
+            nodeIndex: 19,
+            className: "View",
+            clickable: true,
+            bounds: [60, 1046, 1020, 1190]
+          },
+          {
+            nodeIndex: 20,
+            className: "TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          }
+        ]
+      }
+    ]
+  };
+
+  const rawStep = {
+    type: "tap",
+    selector: { bounds: [516, 1094, 564, 1142] },
+    recordedPoint: [540, 1118],
+    needsUiUpgrade: true
+  };
+
+  const candidates = decisionRouter.buildRecoveryCandidates(siblingDump, rawStep, {
+    failureReason: "raw_gesture_upgrade"
+  });
+  assert.equal(candidates.criteria.tap_node_7.includes('desc="출발역 서울 선택됨"'), true);
+  assert.equal(candidates.criteria.tap_node_19.includes('"열차 조회"'), true);
+  assert.equal(candidates.criteria.tap_node_19.includes("(contains recordedPoint)"), true);
+  assert.equal(candidates.criteria.tap_node_7.includes("(contains recordedPoint)"), false);
+
+  const routed = decisionRouter.routeRecoveryDecision(
+    {
+      ok: true,
+      answers: {
+        recovery_action: { choice: "tap_node_19", confidence: 0.94 },
+        replaces_failed_step: { noul: 0.95 },
+        is_irreversible: { noul: 0.02 }
+      }
+    },
+    candidates,
+    { failedStep: rawStep, confidenceThreshold: 0.75 }
+  );
+  assert.equal(routed.ok, true);
+  assert.equal(routed.action.selector.text, "열차 조회");
+  assert.deepEqual(routed.action.selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(routed.action.selector.nodeIndex, undefined);
+
+  // Non-clickable labeled node fallback when no interactive node encloses recordedPoint
+  const nonClickableDump = {
+    packageName: "com.korail.talk",
+    tree: [
+      {
+        nodeIndex: 5,
+        className: "TextView",
+        text: "정기권",
+        clickable: false,
+        bounds: [175, 1627, 298, 1685]
+      }
+    ]
+  };
+  const nonClickStep = {
+    type: "tap",
+    selector: { bounds: [210, 1632, 258, 1680] },
+    recordedPoint: [234, 1656],
+    needsUiUpgrade: true
+  };
+  const ncCandidates = decisionRouter.buildRecoveryCandidates(nonClickableDump, nonClickStep, {
+    failureReason: "raw_gesture_upgrade"
+  });
+  assert.equal(Boolean(ncCandidates.criteria.tap_node_5), true);
+  assert.equal(ncCandidates.criteria.tap_node_5.includes('"정기권"'), true);
+  assert.equal(ncCandidates.criteria.tap_node_5.includes("(contains recordedPoint)"), true);
+});

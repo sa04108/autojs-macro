@@ -1516,4 +1516,168 @@ test("floating_panel 자세히 보기 button toggles between summary and detaile
   }
 });
 
+test("floating_panel getWindowBounds accurately reports dock, windowed panel with padding, and fullscreen bounds", () => {
+  const mock = makeMockPanelRuntime();
+  const prevRawWindow = globalThis.floaty.rawWindow;
+  let mainWinRef = null;
 
+  globalThis.floaty.rawWindow = (xml) => {
+    const win = prevRawWindow(xml);
+    mainWinRef = win;
+    win.viewDock.getWidth = () => 186;
+    win.viewDock.getHeight = () => 132;
+    win.viewDock.getLocationOnScreen = (out) => {
+      out[0] = 0;
+      out[1] = 560;
+    };
+    win.rootBox.getWidth = () => 960;
+    win.rootBox.getHeight = () => 1020;
+    win.rootBox.getLocationOnScreen = (out) => {
+      out[0] = 60;
+      out[1] = 220;
+    };
+    return win;
+  };
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 40000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({ adapter });
+    panel.show();
+    panel.setMode("dock");
+
+    // Dock mode exact bounds & padded bounds (padDp=8 -> 24px at density=3)
+    assert.deepEqual(panel.getWindowBounds(), [0, 560, 186, 692]);
+    assert.deepEqual(panel.getWindowBounds({ padDp: 8 }), [0, 536, 210, 716]);
+
+    // Windowed panel mode bounds
+    panel.setMode("panel");
+    panel.setFullscreen(false);
+    assert.deepEqual(panel.getWindowBounds(), [60, 220, 1020, 1240]);
+    assert.deepEqual(panel.getWindowBounds({ padDp: 8 }), [36, 196, 1044, 1264]);
+
+    // Fullscreen panel mode covers full screen
+    panel.setFullscreen(true);
+    assert.deepEqual(panel.getWindowBounds(), [0, 0, 1080, 2400]);
+
+    assert.ok(mainWinRef);
+    panel.destroy();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("floating_panel showBoundsHighlight enforces min size, drops text -> icon in order, and drives expand->shrink ValueAnimator", async () => {
+  const mock = makeMockPanelRuntime();
+  const prevRawWindow = globalThis.floaty.rawWindow;
+  const prevAndroid = globalThis.android;
+
+  const events = {
+    xmls: [],
+    sizes: [],
+    markerVis: [],
+    scales: [],
+    animStarted: 0,
+    animCancelled: 0,
+    updateListener: null
+  };
+
+  globalThis.android = Object.assign({}, prevAndroid || {}, {
+    animation: {
+      ValueAnimator: {
+        INFINITE: -1,
+        RESTART: 1,
+        ofFloat: () => ({
+          setDuration: () => {},
+          setRepeatCount: () => {},
+          setRepeatMode: () => {},
+          setInterpolator: () => {},
+          addUpdateListener: (listener) => {
+            events.updateListener = listener;
+          },
+          start: () => {
+            events.animStarted += 1;
+          },
+          cancel: () => {
+            events.animCancelled += 1;
+          }
+        })
+      }
+    }
+  });
+
+  globalThis.floaty.rawWindow = (xml) => {
+    if (String(xml || "").includes('id="highlightBox"')) {
+      events.xmls.push(String(xml));
+      return {
+        highlightBox: {
+          setBackground: () => {},
+          setPivotX: () => {},
+          setPivotY: () => {},
+          setScaleX: (v) => {
+            events.scales.push(v);
+          },
+          setScaleY: () => {}
+        },
+        highlightMarker: {
+          setBackground: () => {},
+          setText: () => {},
+          setVisibility: (v) => {
+            events.markerVis.push(v);
+          }
+        },
+        setTouchable: () => {},
+        disableFocus: () => {},
+        setSize: (w, h) => {
+          events.sizes.push([w, h]);
+        },
+        setPosition: () => {},
+        close: () => {}
+      };
+    }
+    return prevRawWindow(xml);
+  };
+
+  try {
+    const adapter = createAutoJsAdapter({
+      now: () => 50000,
+      getScreenMetrics: () => ({ width: 1080, height: 2400 })
+    });
+    const panel = createFloatingPanel({ adapter });
+    panel.show();
+    panel.setMode("panel");
+
+    // 1. Medium 72x72 icon button -> drops text first, keeps "●" (icon_only)
+    assert.equal(panel.showBoundsHighlight([504, 542, 576, 614], "1단계", 500), true);
+    assert.equal(panel.getState().highlightDisplayMode, "icon_only");
+    assert.equal(events.xmls[0].includes('text="●"'), true);
+    assert.deepEqual(events.sizes[0], [72, 72]);
+    assert.equal(events.animStarted, 1);
+
+    // Simulate animator progress frames: 0.45 (expand peak = 1.0) -> 1.0 (shrink = 0.8)
+    assert.equal(typeof events.updateListener.onAnimationUpdate, "function");
+    events.updateListener.onAnimationUpdate({ getAnimatedValue: () => 0.45 });
+    events.updateListener.onAnimationUpdate({ getAnimatedValue: () => 1.0 });
+    assert.equal(events.scales[0], 0.78);
+    assert.equal(events.scales[1], 1);
+    assert.equal(events.scales[2], 0.8);
+
+    // 2. Tiny 16x16 touch target -> expanded to min size 60x60 (20dp @ 3x) & drops icon too (none, GONE)
+    assert.equal(panel.showBoundsHighlight([200, 300, 216, 316], "2단계", 500), true);
+    assert.equal(events.animCancelled, 1); // previous animator cancelled cleanly
+    assert.equal(panel.getState().highlightDisplayMode, "none");
+    assert.deepEqual(events.sizes[1], [60, 60]);
+    assert.equal(events.markerVis[events.markerVis.length - 1], 8); // View.GONE
+
+    panel.hideBoundsHighlight({ restorePanel: true });
+    assert.equal(events.animCancelled, 2);
+    assert.equal(panel.getState().highlightDisplayMode, null);
+
+    panel.destroy();
+  } finally {
+    globalThis.android = prevAndroid;
+    mock.restore();
+  }
+});

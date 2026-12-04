@@ -33,6 +33,120 @@ function clampConfidenceThreshold(value) {
   return Math.round(clamped * 100) / 100;
 }
 
+function isValidBounds(bounds) {
+  return (
+    Array.isArray(bounds) &&
+    bounds.length >= 4 &&
+    Number(bounds[2]) > Number(bounds[0]) &&
+    Number(bounds[3]) > Number(bounds[1])
+  );
+}
+
+function isBoundsContainedIn(inner, outer, tolerancePx) {
+  if (!isValidBounds(inner) || !isValidBounds(outer)) {
+    return false;
+  }
+  const tol = typeof tolerancePx === "number" && tolerancePx >= 0 ? tolerancePx : 8;
+  return (
+    Number(inner[0]) >= Number(outer[0]) - tol &&
+    Number(inner[1]) >= Number(outer[1]) - tol &&
+    Number(inner[2]) <= Number(outer[2]) + tol &&
+    Number(inner[3]) <= Number(outer[3]) + tol
+  );
+}
+
+function pointInBounds(point, bounds, tolerancePx) {
+  if (!Array.isArray(point) || point.length < 2 || !isValidBounds(bounds)) {
+    return false;
+  }
+  const px = Number(point[0]);
+  const py = Number(point[1]);
+  if (isNaN(px) || isNaN(py)) {
+    return false;
+  }
+  const tol = typeof tolerancePx === "number" && tolerancePx >= 0 ? tolerancePx : 6;
+  return (
+    px >= Number(bounds[0]) - tol &&
+    px <= Number(bounds[2]) + tol &&
+    py >= Number(bounds[1]) - tol &&
+    py <= Number(bounds[3]) + tol
+  );
+}
+
+function getStepTargetPoint(failedStep) {
+  if (!failedStep || typeof failedStep !== "object") {
+    return null;
+  }
+  if (Array.isArray(failedStep.recordedPoint) && failedStep.recordedPoint.length >= 2) {
+    const rx = Number(failedStep.recordedPoint[0]);
+    const ry = Number(failedStep.recordedPoint[1]);
+    if (!isNaN(rx) && !isNaN(ry) && isFinite(rx) && isFinite(ry)) {
+      return [rx, ry];
+    }
+  }
+  if (
+    failedStep.needsUiUpgrade &&
+    failedStep.selector &&
+    isValidBounds(failedStep.selector.bounds)
+  ) {
+    const b = failedStep.selector.bounds;
+    return [
+      Math.round((Number(b[0]) + Number(b[2])) / 2),
+      Math.round((Number(b[1]) + Number(b[3])) / 2)
+    ];
+  }
+  return null;
+}
+
+function collectAllDumpNodes(screenDump) {
+  const out = [];
+  const seenIdx = {};
+
+  function walk(list) {
+    if (!Array.isArray(list)) {
+      return;
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      const node = list[i];
+      if (!node || typeof node !== "object") {
+        continue;
+      }
+      if (node.nodeIndex !== undefined) {
+        if (!seenIdx[node.nodeIndex]) {
+          seenIdx[node.nodeIndex] = true;
+          out.push(node);
+        }
+      } else {
+        out.push(node);
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        walk(node.children);
+      }
+    }
+  }
+
+  if (screenDump && Array.isArray(screenDump.tree)) {
+    walk(screenDump.tree);
+  }
+  if (screenDump && Array.isArray(screenDump.nodes)) {
+    for (let j = 0; j < screenDump.nodes.length; j += 1) {
+      const n = screenDump.nodes[j];
+      if (!n || typeof n !== "object") {
+        continue;
+      }
+      if (n.nodeIndex !== undefined) {
+        if (!seenIdx[n.nodeIndex]) {
+          seenIdx[n.nodeIndex] = true;
+          out.push(n);
+        }
+      } else {
+        out.push(n);
+      }
+    }
+  }
+  return out;
+}
+
 function flattenInteractiveNodes(tree, out) {
   const list = Array.isArray(tree) ? tree : [];
   for (let i = 0; i < list.length; i += 1) {
@@ -105,7 +219,71 @@ function collectDescendantLabels(node) {
   return { text: firstText, desc: firstDesc };
 }
 
-function describeNodeOption(node, failedStep) {
+/**
+ * Collects representative text/desc labels from either direct descendants OR
+ * sibling nodes whose bounds are visually contained inside `node.bounds`
+ * (common in Jetpack Compose apps where clickable View and TextView/desc are siblings).
+ */
+function collectContainedOrDescendantLabels(node, allNodes) {
+  const direct = collectDescendantLabels(node);
+  if (direct.text || direct.desc) {
+    return direct;
+  }
+  if (!node || typeof node !== "object" || !isValidBounds(node.bounds) || !Array.isArray(allNodes) || allNodes.length === 0) {
+    return { text: "", desc: "" };
+  }
+
+  let firstText = "";
+  let firstDesc = "";
+  let distinctCount = 0;
+  const seen = {};
+
+  for (let i = 0; i < allNodes.length && distinctCount <= 3; i += 1) {
+    const cand = allNodes[i];
+    if (!cand || typeof cand !== "object" || cand === node) {
+      continue;
+    }
+    if (node.nodeIndex !== undefined && cand.nodeIndex === node.nodeIndex) {
+      continue;
+    }
+    if (!isValidBounds(cand.bounds)) {
+      continue;
+    }
+    const t = cand.text ? String(cand.text).trim() : "";
+    const d = cand.desc ? String(cand.desc).trim() : "";
+    if (!t && !d) {
+      continue;
+    }
+    if (!isBoundsContainedIn(cand.bounds, node.bounds, 8)) {
+      continue;
+    }
+    if (t) {
+      if (!firstText) {
+        firstText = t;
+      }
+      if (!seen["t:" + t]) {
+        seen["t:" + t] = true;
+        distinctCount += 1;
+      }
+    }
+    if (d) {
+      if (!firstDesc) {
+        firstDesc = d;
+      }
+      if (!seen["d:" + d]) {
+        seen["d:" + d] = true;
+        distinctCount += 1;
+      }
+    }
+  }
+
+  if (distinctCount > 3) {
+    return { text: "", desc: "" };
+  }
+  return { text: firstText, desc: firstDesc };
+}
+
+function describeNodeOption(node, failedStep, allNodes) {
   const isInputMatch =
     failedStep && failedStep.type === "input" && Boolean(node.editable);
   const verb = isInputMatch ? "Type recorded value into" : "Tap";
@@ -113,7 +291,7 @@ function describeNodeOption(node, failedStep) {
   let labelText = node.text ? String(node.text).trim() : "";
   let labelDesc = node.desc ? String(node.desc).trim() : "";
   if (!labelText && !labelDesc) {
-    const childLabels = collectDescendantLabels(node);
+    const childLabels = collectContainedOrDescendantLabels(node, allNodes);
     labelText = childLabels.text;
     labelDesc = childLabels.desc;
   }
@@ -131,8 +309,12 @@ function describeNodeOption(node, failedStep) {
   if (node.editable) {
     parts.push("(editable)");
   }
-  if (Array.isArray(node.bounds) && node.bounds.length === 4) {
+  if (isValidBounds(node.bounds)) {
     parts.push(`bounds=[${node.bounds.join(",")}]`);
+    const targetPt = getStepTargetPoint(failedStep);
+    if (targetPt && pointInBounds(targetPt, node.bounds, 6)) {
+      parts.push("(contains recordedPoint)");
+    }
   }
   return parts.join(" ");
 }
@@ -144,7 +326,75 @@ function buildRecoveryCandidates(screenDump, failedStep, options) {
       ? Math.min(MAX_NODE_CANDIDATES, Math.floor(opts.maxNodeCandidates))
       : MAX_NODE_CANDIDATES;
 
+  const allNodes = collectAllDumpNodes(screenDump);
   const interactive = flattenInteractiveNodes(screenDump && screenDump.tree, []);
+  if (interactive.length === 0 && allNodes.length > 0) {
+    for (let k = 0; k < allNodes.length; k += 1) {
+      const n = allNodes[k];
+      if (n && n.nodeIndex !== undefined && n.enabled !== false && (n.clickable || n.editable)) {
+        interactive.push(n);
+      }
+    }
+  }
+
+  // During raw touch upgrade, if no clickable/editable node contains recordedPoint,
+  // also expose labeled non-fullscreen nodes containing recordedPoint as candidates.
+  const isRawUpgrade =
+    opts.failureReason === "raw_gesture_upgrade" || Boolean(failedStep && failedStep.needsUiUpgrade);
+  if (isRawUpgrade && allNodes.length > 0) {
+    const targetPt = getStepTargetPoint(failedStep);
+    if (targetPt) {
+      let hasInteractiveHit = false;
+      const existingIdx = {};
+      for (let m = 0; m < interactive.length; m += 1) {
+        const it = interactive[m];
+        if (it && it.nodeIndex !== undefined) {
+          existingIdx[it.nodeIndex] = true;
+        }
+        if (it && isValidBounds(it.bounds) && pointInBounds(targetPt, it.bounds, 6)) {
+          const iw = Number(it.bounds[2]) - Number(it.bounds[0]);
+          const ih = Number(it.bounds[3]) - Number(it.bounds[1]);
+          if (iw * ih < 1080 * 2400 * 0.6) {
+            hasInteractiveHit = true;
+          }
+        }
+      }
+      if (!hasInteractiveHit) {
+        const extraLabeled = [];
+        for (let a = 0; a < allNodes.length; a += 1) {
+          const cand = allNodes[a];
+          if (
+            !cand ||
+            cand.nodeIndex === undefined ||
+            existingIdx[cand.nodeIndex] ||
+            cand.enabled === false ||
+            !isValidBounds(cand.bounds)
+          ) {
+            continue;
+          }
+          if (!(cand.id || cand.text || cand.desc)) {
+            continue;
+          }
+          if (!pointInBounds(targetPt, cand.bounds, 6)) {
+            continue;
+          }
+          const cw = Number(cand.bounds[2]) - Number(cand.bounds[0]);
+          const ch = Number(cand.bounds[3]) - Number(cand.bounds[1]);
+          if (cw * ch >= 1080 * 2400 * 0.6) {
+            continue;
+          }
+          extraLabeled.push({ node: cand, area: cw * ch });
+        }
+        extraLabeled.sort(function (x, y) {
+          return x.area - y.area;
+        });
+        for (let e = 0; e < extraLabeled.length; e += 1) {
+          interactive.push(extraLabeled[e].node);
+        }
+      }
+    }
+  }
+
   const criteria = {};
   const nodeMap = {};
   const inputKeyMap = {};
@@ -157,7 +407,7 @@ function buildRecoveryCandidates(screenDump, failedStep, options) {
     const key = isInputMatch
       ? `input_node_${node.nodeIndex}`
       : `tap_node_${node.nodeIndex}`;
-    criteria[key] = describeNodeOption(node, failedStep);
+    criteria[key] = describeNodeOption(node, failedStep, allNodes);
     nodeMap[key] = node;
     if (isInputMatch) {
       inputKeyMap[key] = true;
@@ -174,6 +424,7 @@ function buildRecoveryCandidates(screenDump, failedStep, options) {
     criteria: criteria,
     nodeMap: nodeMap,
     inputKeyMap: inputKeyMap,
+    allNodes: allNodes,
     interactiveCount: count,
     optionCount: Object.keys(criteria).length
   };
@@ -274,7 +525,7 @@ function buildRecoveryQuestions(criteria) {
       instructions:
         "Select the single best recovery action on [Current Screen UI Tree] to resolve [Failed Macro Step]. " +
         "If an unexpected popup, modal, ad, or banner blocks the screen, select its close/dismiss button or 'back'. " +
-        "If the intended button or input field moved, was renamed, or was recorded as raw coordinates, select the matching node candidate. " +
+        "If the intended button or input field moved, was renamed, or was recorded as raw coordinates, select the matching node candidate (strongly prefer candidates marked '(contains recordedPoint)' when upgrading a raw touch). " +
         "Select 'confirm_user' before any irreversible payment, transfer, purchase, or permanent deletion. " +
         "Select 'abort' if the screen is completely unrelated or cannot be safely recovered.",
       criteria: criteria
@@ -301,7 +552,7 @@ function buildRecoveryQuestions(criteria) {
   };
 }
 
-function buildNodeSelector(node) {
+function buildNodeSelector(node, allNodes) {
   const selector = {};
   const ownId = node.id ? String(node.id).trim() : "";
   const ownText = node.text ? String(node.text).trim() : "";
@@ -319,7 +570,7 @@ function buildNodeSelector(node) {
     selector.desc = ownDesc;
   }
   if (!ownId && !ownText && !ownDesc) {
-    const childLabels = collectDescendantLabels(node);
+    const childLabels = collectContainedOrDescendantLabels(node, allNodes);
     if (childLabels.text) {
       selector.text = childLabels.text;
       usedChildLabel = true;
@@ -458,13 +709,14 @@ function routeRecoveryDecision(decisionRes, candidates, options) {
   // 5. UI node candidate selection
   const nodeMap = (candidates && candidates.nodeMap) || {};
   const inputKeyMap = (candidates && candidates.inputKeyMap) || {};
+  const allNodes = (candidates && candidates.allNodes) || [];
   const targetNode = nodeMap[rawChoice];
 
   if (targetNode) {
     if (inputKeyMap[rawChoice] && failedStep.type === "input") {
       const inputAction = {
         type: "input",
-        selector: buildNodeSelector(targetNode),
+        selector: buildNodeSelector(targetNode, allNodes),
         value: failedStep.value !== undefined && failedStep.value !== null ? failedStep.value : ""
       };
       if (failedStep.inputMethod) {
@@ -504,7 +756,7 @@ function routeRecoveryDecision(decisionRes, candidates, options) {
         thought: formatDecisionThought(rawChoice, confidence, noul),
         action: {
           type: "tap",
-          selector: buildNodeSelector(targetNode)
+          selector: buildNodeSelector(targetNode, allNodes)
         }
       },
       baseMeta
@@ -523,7 +775,8 @@ function decideRecoveryStep(params) {
 
   const screenDump = opts.screenDump || {};
   const candidates = buildRecoveryCandidates(screenDump, opts.failedStep, {
-    maxNodeCandidates: opts.maxNodeCandidates
+    maxNodeCandidates: opts.maxNodeCandidates,
+    failureReason: opts.failureReason
   });
 
   if (candidates.optionCount < 2) {

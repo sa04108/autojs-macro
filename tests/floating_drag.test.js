@@ -269,3 +269,75 @@ test("toWindowPosition and toScreenPosition convert cleanly between physical scr
   assert.deepEqual(toScreenPosition(winPos.x, winPos.y, origin), { x: 100, y: 500 });
 });
 
+test("computeBoundsOverlayRect enforces minimum touch highlight size centered and clamped to screen", () => {
+  const { computeBoundsOverlayRect } = require("../src/ui/floating_drag");
+
+  // Tiny center box expands symmetrically around center to minSizePx=60
+  const expanded = computeBoundsOverlayRect([530, 1110, 550, 1130], 1080, 2400, { minSizePx: 60 });
+  assert.equal(expanded.width, 60);
+  assert.equal(expanded.height, 60);
+  assert.equal(expanded.left, 510);
+  assert.equal(expanded.top, 1090);
+  assert.equal(expanded.right, 570);
+  assert.equal(expanded.bottom, 1150);
+
+  // Tiny corner box expands to minSizePx=60 while staying clamped within screen edges
+  const topLeft = computeBoundsOverlayRect([2, 4, 14, 16], 1080, 2400, { minSizePx: 60 });
+  assert.equal(topLeft.left, 0);
+  assert.equal(topLeft.top, 0);
+  assert.equal(topLeft.width, 60);
+  assert.equal(topLeft.height, 60);
+
+  const bottomRight = computeBoundsOverlayRect([1066, 2386, 1078, 2398], 1080, 2400, { minSizePx: 60 });
+  assert.equal(bottomRight.right, 1080);
+  assert.equal(bottomRight.bottom, 2400);
+  assert.equal(bottomRight.width, 60);
+  assert.equal(bottomRight.height, 60);
+});
+
+test("resolveHighlightMarkerDisplay clips strictly in text -> icon order based on touch area size", () => {
+  const { resolveHighlightMarkerDisplay } = require("../src/ui/floating_drag");
+
+  // Large area (360x144px = 120x48dp @ 3x): fits both icon and text
+  const large = resolveHighlightMarkerDisplay(360, 144, "1단계", 3);
+  assert.equal(large.mode, "icon_text");
+  assert.equal(large.showIcon, true);
+  assert.equal(large.showText, true);
+  assert.equal(large.text, "● 1단계");
+
+  // Medium/icon button (72x72px = 24x24dp @ 3x): too narrow for text -> clips text first, keeps icon
+  const medium = resolveHighlightMarkerDisplay(72, 72, "1단계", 3);
+  assert.equal(medium.mode, "icon_only");
+  assert.equal(medium.showIcon, true);
+  assert.equal(medium.showText, false);
+  assert.equal(medium.text, "●");
+
+  // Wide but short strip (300x72px = 100x24dp @ 3x): too short for full text badge -> clips text first, keeps icon
+  const shortStrip = resolveHighlightMarkerDisplay(300, 72, "1단계", 3);
+  assert.equal(shortStrip.mode, "icon_only");
+  assert.equal(shortStrip.text, "●");
+
+  // Very small / minimum 20dp box (60x60px = 20x20dp @ 3x): clips icon second -> border-only box
+  const tiny = resolveHighlightMarkerDisplay(60, 60, "1단계", 3);
+  assert.equal(tiny.mode, "none");
+  assert.equal(tiny.showIcon, false);
+  assert.equal(tiny.showText, false);
+  assert.equal(tiny.text, "");
+});
+
+test("computeHighlightPulseScale smoothly expands then shrinks without exceeding 1.0", () => {
+  const { computeHighlightPulseScale } = require("../src/ui/floating_drag");
+
+  const s0 = computeHighlightPulseScale(0);
+  const sMidExpand = computeHighlightPulseScale(0.2);
+  const sPeak = computeHighlightPulseScale(0.45);
+  const sMidShrink = computeHighlightPulseScale(0.72);
+  const sEnd = computeHighlightPulseScale(1.0);
+
+  assert.equal(s0 < sMidExpand, true);
+  assert.equal(sMidExpand < sPeak, true);
+  assert.equal(sPeak, 1);
+  assert.equal(sMidShrink < sPeak, true);
+  assert.equal(sEnd < sMidShrink, true);
+  assert.equal(sEnd >= 0.78 && sEnd <= 0.85, true);
+});

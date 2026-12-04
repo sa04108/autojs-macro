@@ -207,7 +207,7 @@ function createFloatingServiceController(adapter, deps) {
     maskPii: currentConfig.piiMaskingEnabled,
     getPlateExcludeRects: function () {
       if (panel && typeof panel.getWindowBounds === "function") {
-        const rect = panel.getWindowBounds();
+        const rect = panel.getWindowBounds({ padDp: 8 });
         if (rect) {
           return [rect];
         }
@@ -740,59 +740,40 @@ function createFloatingServiceController(adapter, deps) {
           adapter: adapter
         });
 
-        const playRes = macroPlayerModule.playMacro({
-          macro: macro,
-          paramValues: paramValues || {},
-          adapter: execAdapter,
-          geminiClient: geminiClient,
-          visionCapture: visionCapture,
-          confirmDialog: confirmDialog,
-          config: currentConfig,
-          settleOptions: {
-            intervalMs: 250,
-            minSettleMs: 350,
-            timeoutMs: 3500,
-            requiredStableCount: 2
-          },
-          logger: logger,
-          token: token,
-          onProgress: function (evt) {
-            if (!panel || token.isCancelled() || activeToken !== token) {
-              return;
-            }
-            if (typeof panel.updateProgress === "function") {
-              panel.updateProgress(evt);
-            }
-            if (typeof panel.appendLog === "function") {
-              const logLine = floatingDragModule.formatRunningLogEntry(evt, adapter.now());
-              if (logLine) {
-                panel.appendLog(loggerModule.maskSensitiveText(logLine));
-              }
-            }
-          }
-        });
+        let activeMacro = macro;
+        let autoUpgradedCount = 0;
+        let autoUpgradesPersisted = false;
+        const collectedAutoUpgradePatches = [];
+        const seenAutoUpgradeStep = {};
 
-        if (playRes.ok) {
-          if (activeInputMonitor && typeof activeInputMonitor.disarm === "function") {
-            try {
-              activeInputMonitor.disarm();
-            } catch (disarmErr) {
-              // Ignore disarm errors
+        function collectAutoUpgradePatch(patch) {
+          if (!patch || typeof patch !== "object" || typeof patch.stepIndex !== "number") {
+            return;
+          }
+          if (seenAutoUpgradeStep[patch.stepIndex]) {
+            return;
+          }
+          seenAutoUpgradeStep[patch.stepIndex] = true;
+          collectedAutoUpgradePatches.push(patch);
+        }
+
+        function persistAutoUpgradePatches(extraPatches) {
+          if (autoUpgradesPersisted) {
+            return autoUpgradedCount;
+          }
+          if (Array.isArray(extraPatches)) {
+            for (let k = 0; k < extraPatches.length; k += 1) {
+              collectAutoUpgradePatch(extraPatches[k]);
             }
           }
-          adapter.toast(playRes.resultMessage || "매크로 실행 완료");
-          if (panel && typeof panel.appendLog === "function") {
-            panel.appendLog(`[매크로 완료] ${macro.name || macro.id}`);
+          autoUpgradesPersisted = true;
+          if (collectedAutoUpgradePatches.length === 0) {
+            return 0;
           }
-          let activeMacro = macro;
-          let autoUpgradedCount = 0;
-          if (
-            Array.isArray(playRes.autoUpgradePatches) &&
-            playRes.autoUpgradePatches.length > 0
-          ) {
+          try {
             const upgraded = macroPlayerModule.applyHealPatchesToMacro(
               activeMacro,
-              playRes.autoUpgradePatches,
+              collectedAutoUpgradePatches,
               adapter.now()
             );
             if (upgraded && upgraded.ok && upgraded.macro) {
@@ -807,7 +788,78 @@ function createFloatingServiceController(adapter, deps) {
                   `[매크로 자동 보완] "${upgraded.macro.name}"의 ${autoUpgradedCount}개 원시 터치 단계를 UI 요소로 자동 보완 저장했습니다.`
                 );
               }
+              logger.info("macro_auto_upgraded", {
+                macroId: upgraded.macro.id,
+                upgradedCount: autoUpgradedCount
+              });
             }
+          } catch (upgradeSaveErr) {
+            logger.warn("macro_auto_upgrade_save_failed", {
+              macroId: activeMacro && activeMacro.id,
+              reason: (upgradeSaveErr && upgradeSaveErr.message) || String(upgradeSaveErr)
+            });
+          }
+          return autoUpgradedCount;
+        }
+
+        let playRes = null;
+        try {
+          playRes = macroPlayerModule.playMacro({
+            macro: macro,
+            paramValues: paramValues || {},
+            adapter: execAdapter,
+            geminiClient: geminiClient,
+            visionCapture: visionCapture,
+            confirmDialog: confirmDialog,
+            config: currentConfig,
+            settleOptions: {
+              intervalMs: 250,
+              minSettleMs: 350,
+              timeoutMs: 3500,
+              requiredStableCount: 2
+            },
+            logger: logger,
+            token: token,
+            onAutoUpgradePatch: function (patch) {
+              collectAutoUpgradePatch(patch);
+              if (panel && typeof panel.appendLog === "function" && patch && patch.step) {
+                const stepNo = (typeof patch.stepIndex === "number" ? patch.stepIndex : 0) + 1;
+                const descLabel = floatingDragModule.formatActionShort(patch.step);
+                panel.appendLog(
+                  `[매크로 자동 보완] ${stepNo}단계 UI 인식 완료 → ${descLabel}`
+                );
+              }
+            },
+            onProgress: function (evt) {
+              if (!panel || token.isCancelled() || activeToken !== token) {
+                return;
+              }
+              if (typeof panel.updateProgress === "function") {
+                panel.updateProgress(evt);
+              }
+              if (typeof panel.appendLog === "function") {
+                const logLine = floatingDragModule.formatRunningLogEntry(evt, adapter.now());
+                if (logLine) {
+                  panel.appendLog(loggerModule.maskSensitiveText(logLine));
+                }
+              }
+            }
+          });
+        } finally {
+          persistAutoUpgradePatches(playRes && playRes.autoUpgradePatches);
+        }
+
+        if (playRes.ok) {
+          if (activeInputMonitor && typeof activeInputMonitor.disarm === "function") {
+            try {
+              activeInputMonitor.disarm();
+            } catch (disarmErr) {
+              // Ignore disarm errors
+            }
+          }
+          adapter.toast(playRes.resultMessage || "매크로 실행 완료");
+          if (panel && typeof panel.appendLog === "function") {
+            panel.appendLog(`[매크로 완료] ${macro.name || macro.id}`);
           }
           let appliedPatchCount = autoUpgradedCount;
           if (
@@ -865,7 +917,10 @@ function createFloatingServiceController(adapter, deps) {
               panel.showResult({
                 type: "stopped_before_pay",
                 title: "결제 직전 안전 정지",
-                subtitle: "화면 내용을 직접 확인 후 진행해 주세요",
+                subtitle:
+                  autoUpgradedCount > 0
+                    ? `화면 내용을 직접 확인해 주세요 (+${autoUpgradedCount}개 UI 보완 저장됨)`
+                    : "화면 내용을 직접 확인 후 진행해 주세요",
                 autoDismissMs: 0
               });
             } else {
@@ -884,7 +939,10 @@ function createFloatingServiceController(adapter, deps) {
               panel.showResult({
                 type: "error",
                 title: "매크로 실행 종료",
-                subtitle: failReason,
+                subtitle:
+                  autoUpgradedCount > 0
+                    ? `${failReason} (+${autoUpgradedCount}개 UI 보완 저장됨)`
+                    : failReason,
                 autoDismissMs: 0
               });
             } else {

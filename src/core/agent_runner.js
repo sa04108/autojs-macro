@@ -650,6 +650,7 @@ function healStep(params) {
     confirmDialog: opts.confirmDialog || null,
     token: token,
     currentDump: execDump,
+    allowBoundsFallback: true,
     settleOptions: opts.settleOptions || null
   });
 

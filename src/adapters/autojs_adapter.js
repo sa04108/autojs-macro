@@ -577,6 +577,185 @@ function createAutoJsAdapter(overrides) {
       return roots;
     },
 
+    // --- Z-order window hit-testing (floating overlay, windowed panel, fullscreen app, IME, system UI) ---
+    hitTestWindowAtPoint: function (x, y) {
+      const px = Number(x);
+      const py = Number(y);
+      if (isNaN(px) || isNaN(py)) {
+        return null;
+      }
+      const wins = adapter.getAccessibilityWindows();
+      if (!Array.isArray(wins) || wins.length === 0) {
+        return null;
+      }
+
+      const PLATE_MARKER = "__autojs_macro_touch_plate__";
+
+      function readWinBounds(w, root) {
+        try {
+          if (typeof w.getBoundsInScreen === "function" && typeof android !== "undefined" && android.graphics && android.graphics.Rect) {
+            const rect = new android.graphics.Rect();
+            w.getBoundsInScreen(rect);
+            const arr = [Number(rect.left) || 0, Number(rect.top) || 0, Number(rect.right) || 0, Number(rect.bottom) || 0];
+            if (arr[2] > arr[0] && arr[3] > arr[1]) {
+              return arr;
+            }
+          }
+        } catch (err) {
+          // Fall through
+        }
+        const rawB = w.bounds || (root && (typeof root.bounds === "function" ? root.bounds() : root.bounds));
+        if (Array.isArray(rawB) && rawB.length >= 4) {
+          const arr2 = [Number(rawB[0]) || 0, Number(rawB[1]) || 0, Number(rawB[2]) || 0, Number(rawB[3]) || 0];
+          if (arr2[2] > arr2[0] && arr2[3] > arr2[1]) {
+            return arr2;
+          }
+        } else if (rawB && typeof rawB === "object") {
+          const arr3 = [Number(rawB.left) || 0, Number(rawB.top) || 0, Number(rawB.right) || 0, Number(rawB.bottom) || 0];
+          if (arr3[2] > arr3[0] && arr3[3] > arr3[1]) {
+            return arr3;
+          }
+        }
+        try {
+          if (root && typeof root.getBoundsInScreen === "function" && typeof android !== "undefined" && android.graphics && android.graphics.Rect) {
+            const rect2 = new android.graphics.Rect();
+            root.getBoundsInScreen(rect2);
+            const arr4 = [Number(rect2.left) || 0, Number(rect2.top) || 0, Number(rect2.right) || 0, Number(rect2.bottom) || 0];
+            if (arr4[2] > arr4[0] && arr4[3] > arr4[1]) {
+              return arr4;
+            }
+          }
+        } catch (err2) {
+          // Ignore
+        }
+        return null;
+      }
+
+      function readRootDesc(root) {
+        if (!root || typeof root !== "object") {
+          return "";
+        }
+        try {
+          if (typeof root.getContentDescription === "function") {
+            const d = root.getContentDescription();
+            if (d !== null && d !== undefined) {
+              return String(d);
+            }
+          }
+          if (typeof root.desc === "function") {
+            const d2 = root.desc();
+            if (d2 !== null && d2 !== undefined) {
+              return String(d2);
+            }
+          }
+          if (typeof root.contentDescription === "string") {
+            return root.contentDescription;
+          }
+          if (typeof root.desc === "string") {
+            return root.desc;
+          }
+        } catch (err) {
+          return "";
+        }
+        return "";
+      }
+
+      function readWinPkg(w, root) {
+        try {
+          if (typeof w.packageName === "string" && w.packageName.trim()) {
+            return w.packageName.trim();
+          }
+          if (root) {
+            if (typeof root.getPackageName === "function") {
+              const p = root.getPackageName();
+              if (p) {
+                return String(p).trim();
+              }
+            }
+            if (typeof root.packageName === "function") {
+              const p2 = root.packageName();
+              if (p2) {
+                return String(p2).trim();
+              }
+            }
+            if (typeof root.packageName === "string" && root.packageName.trim()) {
+              return root.packageName.trim();
+            }
+          }
+        } catch (err) {
+          return "";
+        }
+        return "";
+      }
+
+      const hits = [];
+      for (let i = 0; i < wins.length; i += 1) {
+        const w = wins[i];
+        if (!w) {
+          continue;
+        }
+        try {
+          const root = typeof w.getRoot === "function" ? w.getRoot() : w.root || null;
+          if (readRootDesc(root) === PLATE_MARKER) {
+            continue;
+          }
+          const bounds = readWinBounds(w, root);
+          if (!bounds) {
+            continue;
+          }
+          if (px < bounds[0] || px > bounds[2] || py < bounds[1] || py > bounds[3]) {
+            continue;
+          }
+          const layer =
+            typeof w.getLayer === "function"
+              ? Number(w.getLayer()) || 0
+              : Number(w.layer) || 0;
+          const type =
+            typeof w.getType === "function"
+              ? Number(w.getType()) || 1
+              : Number(w.type) || 1;
+          const titleRaw =
+            typeof w.getTitle === "function" ? w.getTitle() : w.title;
+          const pkg = readWinPkg(w, root);
+          const area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]);
+          hits.push({
+            packageName: pkg,
+            type: type,
+            layer: layer,
+            bounds: bounds,
+            title: titleRaw ? String(titleRaw) : "",
+            area: area
+          });
+        } catch (winErr) {
+          // Skip transient windows
+        }
+      }
+
+      if (hits.length === 0) {
+        return null;
+      }
+
+      hits.sort(function (a, b) {
+        if (b.layer !== a.layer) {
+          return b.layer - a.layer;
+        }
+        // Prefer overlays/IME/system over base app when layers tie, then smaller enclosing window
+        if ((b.type !== 1) !== (a.type !== 1)) {
+          return b.type !== 1 ? 1 : -1;
+        }
+        return a.area - b.area;
+      });
+
+      const top = hits[0];
+      return {
+        packageName: top.packageName,
+        type: top.type,
+        layer: top.layer,
+        bounds: top.bounds,
+        title: top.title
+      };
+    },
+
     // --- Outside touch watcher (user input detection without blocking touches) ---
     startOutsideTouchWatcher: function (onTouch) {
       if (typeof onTouch !== "function") {
@@ -779,6 +958,11 @@ function createAutoJsAdapter(overrides) {
               try {
                 const wm = context.getSystemService(android.content.Context.WINDOW_SERVICE);
                 const view = new View(context);
+                try {
+                  view.setContentDescription("__autojs_macro_touch_plate__");
+                } catch (descErr) {
+                  // Ignore contentDescription error
+                }
 
                 // Subtle red border so user clearly sees recording plate is active
                 try {
@@ -838,7 +1022,9 @@ function createAutoJsAdapter(overrides) {
                           const dx = s.endX - s.startX;
                           const dy = s.endY - s.startY;
                           const dist = Math.sqrt(dx * dx + dy * dy);
-                          const excluded = isPointInExcludeRects(s.startX, s.startY);
+                          const excluded =
+                            isPointInExcludeRects(s.startX, s.startY) ||
+                            isPointInExcludeRects(s.endX, s.endY);
 
                           let gesture;
                           if (dist >= swipeThresholdPx) {
@@ -885,15 +1071,39 @@ function createAutoJsAdapter(overrides) {
 
                           const runReplay = function () {
                             try {
-                              if (!excluded) {
+                              // Wait until WindowManager hides the capture plate so Z-order window
+                              // hit-testing sees the real underlying app / floating dock / panel.
+                              if (hideDelayMs > 0) {
+                                adapter.sleep(hideDelayMs);
+                              }
+                              const stillExcluded =
+                                excluded ||
+                                isPointInExcludeRects(s.startX, s.startY) ||
+                                isPointInExcludeRects(s.endX, s.endY);
+                              if (!stillExcluded) {
+                                try {
+                                  if (typeof adapter.hitTestWindowAtPoint === "function") {
+                                    const primaryX = gesture.type === "swipe" ? s.startX : gesture.x;
+                                    const primaryY = gesture.type === "swipe" ? s.startY : gesture.y;
+                                    gesture.hitWindow = adapter.hitTestWindowAtPoint(primaryX, primaryY);
+                                    const secondaryX = gesture.type === "swipe" ? s.endX : s.startX;
+                                    const secondaryY = gesture.type === "swipe" ? s.endY : s.startY;
+                                    if (secondaryX !== primaryX || secondaryY !== primaryY) {
+                                      gesture.secondaryHitWindow = adapter.hitTestWindowAtPoint(
+                                        secondaryX,
+                                        secondaryY
+                                      );
+                                    }
+                                  }
+                                } catch (hitErr) {
+                                  gesture.hitWindow = null;
+                                  gesture.secondaryHitWindow = null;
+                                }
                                 try {
                                   onGesture(gesture);
                                 } catch (cbErr) {
                                   // Isolate recorder errors so user touch still replays
                                 }
-                              }
-                              if (hideDelayMs > 0) {
-                                adapter.sleep(hideDelayMs);
                               }
                               if (gesture.type === "swipe") {
                                 adapter.swipe(

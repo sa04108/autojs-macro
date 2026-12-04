@@ -13,6 +13,7 @@ const waiter = require("../primitives/waiter");
 const guardrails = require("../safety/guardrails");
 const schemas = require("../ai/schemas");
 const agentRunner = require("./agent_runner");
+const demoRecorder = require("../recorder/demo_recorder");
 
 function checkToken(token) {
   if (token && typeof token.throwIfCancelled === "function") {
@@ -286,7 +287,122 @@ function runSingleStepWithChecks(step, ctx) {
   return execRes;
 }
 
-function buildSafetyStopResponse(execRes, stepIndex, healedCount, vars, stepResults) {
+function isRawBoundsOnlySelector(selector) {
+  if (!selector || typeof selector !== "object") {
+    return false;
+  }
+  return Boolean(
+    Array.isArray(selector.bounds) &&
+      selector.bounds.length >= 4 &&
+      !hasStrongSelector(selector) &&
+      !(typeof selector.className === "string" && selector.className.trim())
+  );
+}
+
+function shouldAttemptRawUiUpgrade(step) {
+  if (!step || typeof step !== "object" || step.type !== "tap") {
+    return false;
+  }
+  return step.needsUiUpgrade === true || isRawBoundsOnlySelector(step.selector);
+}
+
+function getRawStepPoint(step) {
+  if (!step || typeof step !== "object") {
+    return null;
+  }
+  if (Array.isArray(step.recordedPoint) && step.recordedPoint.length >= 2) {
+    const rx = Number(step.recordedPoint[0]);
+    const ry = Number(step.recordedPoint[1]);
+    if (!isNaN(rx) && !isNaN(ry) && isFinite(rx) && isFinite(ry)) {
+      return [Math.round(rx), Math.round(ry)];
+    }
+  }
+  if (step.selector && Array.isArray(step.selector.bounds) && step.selector.bounds.length >= 4) {
+    const b = step.selector.bounds;
+    const l = Number(b[0]);
+    const t = Number(b[1]);
+    const r = Number(b[2]);
+    const bt = Number(b[3]);
+    if (!isNaN(l) && !isNaN(t) && !isNaN(r) && !isNaN(bt) && r > l && bt > t) {
+      return [Math.round((l + r) / 2), Math.round((t + bt) / 2)];
+    }
+  }
+  return null;
+}
+
+function boundsEqual(a, b) {
+  if (!Array.isArray(a) || a.length < 4 || !Array.isArray(b) || b.length < 4) {
+    return false;
+  }
+  return (
+    Math.round(Number(a[0])) === Math.round(Number(b[0])) &&
+    Math.round(Number(a[1])) === Math.round(Number(b[1])) &&
+    Math.round(Number(a[2])) === Math.round(Number(b[2])) &&
+    Math.round(Number(a[3])) === Math.round(Number(b[3]))
+  );
+}
+
+function tryLocalUpgradeRawTapStep(step, currentDump, adapter) {
+  if (!step || !currentDump || !Array.isArray(currentDump.nodes) || currentDump.nodes.length === 0) {
+    return null;
+  }
+  const pt = getRawStepPoint(step);
+  if (!pt) {
+    return null;
+  }
+  const screenMetrics =
+    adapter && typeof adapter.getScreenMetrics === "function"
+      ? adapter.getScreenMetrics()
+      : { width: 1080, height: 2400 };
+  const matched = demoRecorder.findNodeSnapshotAtPoint(currentDump, pt[0], pt[1], {
+    screenMetrics: screenMetrics
+  });
+  if (!matched || !matched.snapshot) {
+    return null;
+  }
+  const candidateSelector = demoRecorder.buildSelectorFromSnapshot(matched.snapshot);
+  if (!candidateSelector) {
+    return null;
+  }
+
+  const isStrong = Boolean(matched.hasStrongIdentity);
+  const existingSel = step.selector && typeof step.selector === "object" ? step.selector : {};
+  const replacesRawBox =
+    isRawBoundsOnlySelector(existingSel) &&
+    Array.isArray(candidateSelector.bounds) &&
+    !boundsEqual(candidateSelector.bounds, existingSel.bounds);
+  const improvesWeakSelector =
+    !hasStrongSelector(existingSel) &&
+    Boolean(candidateSelector.className) &&
+    Array.isArray(candidateSelector.bounds) &&
+    (!existingSel.className || !boundsEqual(candidateSelector.bounds, existingSel.bounds));
+
+  if (!isStrong && !replacesRawBox && !improvesWeakSelector) {
+    return null;
+  }
+
+  const action = {
+    type: "tap",
+    selector: candidateSelector
+  };
+  if (step.longClick) {
+    action.longClick = true;
+  }
+  return {
+    action: action,
+    source: isStrong ? "local_ui_match" : "local_boundary_match"
+  };
+}
+
+function buildSafetyStopResponse(
+  execRes,
+  stepIndex,
+  healedCount,
+  vars,
+  stepResults,
+  autoUpgradePatches,
+  healPatches
+) {
   return {
     ok: false,
     status: execRes.stoppedBeforePay
@@ -297,6 +413,8 @@ function buildSafetyStopResponse(execRes, stepIndex, healedCount, vars, stepResu
     reason: execRes.reason || "stopped",
     failedStepIndex: stepIndex,
     healedCount: healedCount,
+    healPatches: Array.isArray(healPatches) ? healPatches : [],
+    autoUpgradePatches: Array.isArray(autoUpgradePatches) ? autoUpgradePatches : [],
     vars: vars,
     stepResults: stepResults
   };
@@ -313,6 +431,8 @@ function playMacro(params) {
   const token = opts.token || opts.cancellationToken || null;
   const settleOptions = opts.settleOptions || null;
   const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+  const onAutoUpgradePatch =
+    typeof opts.onAutoUpgradePatch === "function" ? opts.onAutoUpgradePatch : null;
 
   function emitProgress(evt) {
     if (!onProgress) {
@@ -371,6 +491,17 @@ function playMacro(params) {
   const autoUpgradePatches = [];
   let healedCount = 0;
 
+  function recordAutoUpgradePatch(patch) {
+    autoUpgradePatches.push(patch);
+    if (onAutoUpgradePatch) {
+      try {
+        onAutoUpgradePatch(patch);
+      } catch (cbErr) {
+        // Isolate callback errors from macro playback
+      }
+    }
+  }
+
   for (let i = 0; i < macro.steps.length; i += 1) {
     guardrails.waitIfTokenPaused(token, adapter);
     const step = macro.steps[i];
@@ -391,6 +522,7 @@ function playMacro(params) {
         packageName: currentDump.packageName,
         failedStepIndex: i,
         healedCount: healedCount,
+        healPatches: healPatches,
         autoUpgradePatches: autoUpgradePatches,
         vars: vars,
         stepResults: stepResults
@@ -413,61 +545,152 @@ function playMacro(params) {
     let execRes = null;
     let stepHealAttempts = 0;
 
-    // Raw user touch step recorded without a UI selector -> let Decision-1 identify the
-    // matching UI element boundary on the live screen and queue an automatic macro upgrade.
-    if (step.needsUiUpgrade === true && step.type === "tap" && geminiClient) {
-      stepHealAttempts = 1;
-      emitProgress({
-        source: "macro",
-        phase: "ai_heal",
-        step: i + 1,
-        totalSteps: macro.steps.length,
-        attempt: 1,
-        maxAttempts: 1,
-        macroName: macro.name || macro.id,
-        action: step
-      });
-      const upgradeRes = agentRunner.healStep({
-        goal: macro.name || macro.id,
-        failedStep: step,
-        failureReason: "raw_gesture_upgrade",
-        adapter: adapter,
-        geminiClient: geminiClient,
-        visionCapture: opts.visionCapture || null,
-        confirmDialog: confirmDialog,
-        config: config,
-        vars: vars,
-        remainingSteps: macro.steps.slice(i + 1, i + 4),
-        healAttempt: 1,
-        maxHealAttempts: 1,
-        token: token,
-        settleOptions: settleOptions
-      });
-
-      if (upgradeRes.blocked || (upgradeRes.execResult && upgradeRes.execResult.stopExecution)) {
-        const stopObj = upgradeRes.execResult || upgradeRes;
-        stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
-        return buildSafetyStopResponse(stopObj, i, healedCount, vars, stepResults);
+    // Raw user touch step recorded without a strong UI selector:
+    // Stage 1: Decision-1 identifies the corresponding UI boundary (if API available)
+    // Stage 2: Local deterministic point-to-UI match on the live screen tree
+    // Stage 3: Raw bounds tap fallback if neither finds a UI element
+    if (shouldAttemptRawUiUpgrade(step)) {
+      if (
+        settleOptions &&
+        (currentDump.nodes.length === 0 || currentDump.hasLoadingIndicator)
+      ) {
+        waiter.waitForScreenSettle(
+          adapter,
+          Object.assign({}, settleOptions, { token: token, dumpOptions: { maskPii: false } })
+        );
+        currentDump = uiDumper.dumpCurrentScreen(adapter, { maskPii: false });
       }
 
-      if (upgradeRes.ok && upgradeRes.action && upgradeRes.action.type === "tap") {
-        healedCount += 1;
-        const upgradedStep = sanitizeHealedActionForMacro(upgradeRes.action, step);
-        if (upgradedStep) {
-          autoUpgradePatches.push({
-            stepIndex: i,
-            mode: "replace",
-            step: upgradedStep,
-            routedChoice: upgradeRes.routedChoice || "",
-            confidence: typeof upgradeRes.confidence === "number" ? upgradeRes.confidence : 0,
-            autoUpgrade: true
+      if (geminiClient && typeof geminiClient.decide === "function") {
+        stepHealAttempts = 1;
+        emitProgress({
+          source: "macro",
+          phase: "ai_heal",
+          step: i + 1,
+          totalSteps: macro.steps.length,
+          attempt: 1,
+          maxAttempts: 1,
+          macroName: macro.name || macro.id,
+          action: step
+        });
+        let upgradeRes = null;
+        try {
+          upgradeRes = agentRunner.healStep({
+            goal: macro.name || macro.id,
+            failedStep: step,
+            failureReason: "raw_gesture_upgrade",
+            adapter: adapter,
+            geminiClient: geminiClient,
+            visionCapture: opts.visionCapture || null,
+            confirmDialog: confirmDialog,
+            config: config,
+            vars: vars,
+            remainingSteps: macro.steps.slice(i + 1, i + 4),
+            healAttempt: 1,
+            maxHealAttempts: 1,
+            token: token,
+            settleOptions: settleOptions
           });
+        } catch (aiUpgradeErr) {
+          if (
+            (aiUpgradeErr && aiUpgradeErr.isCancelledError) ||
+            (token && typeof token.isCancelled === "function" && token.isCancelled())
+          ) {
+            throw aiUpgradeErr;
+          }
+          upgradeRes = {
+            ok: false,
+            reason: (aiUpgradeErr && aiUpgradeErr.message) || "decision_upgrade_error"
+          };
         }
-        execRes = {
-          ok: true,
-          reason: "ai_upgraded_raw_touch",
-          detail: upgradeRes.execResult
-        };
+
+        if (
+          upgradeRes &&
+          (upgradeRes.blocked || (upgradeRes.execResult && upgradeRes.execResult.stopExecution))
+        ) {
+          const stopObj = upgradeRes.execResult || upgradeRes;
+          stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
+          return buildSafetyStopResponse(
+            stopObj,
+            i,
+            healedCount,
+            vars,
+            stepResults,
+            autoUpgradePatches,
+            healPatches
+          );
+        }
+
+        if (upgradeRes && upgradeRes.ok && upgradeRes.action && upgradeRes.action.type === "tap") {
+          healedCount += 1;
+          const upgradedStep = sanitizeHealedActionForMacro(upgradeRes.action, step);
+          if (upgradedStep) {
+            recordAutoUpgradePatch({
+              stepIndex: i,
+              mode: "replace",
+              step: upgradedStep,
+              routedChoice: upgradeRes.routedChoice || "",
+              confidence: typeof upgradeRes.confidence === "number" ? upgradeRes.confidence : 0,
+              autoUpgrade: true,
+              upgradeSource: "decision_1"
+            });
+          }
+          execRes = {
+            ok: true,
+            reason: "ai_upgraded_raw_touch",
+            detail: upgradeRes.execResult
+          };
+        }
+      }
+
+      // Stage 2: Local deterministic point-to-UI upgrade when Decision-1 is absent or did not match
+      if (!execRes) {
+        const localUpgrade = tryLocalUpgradeRawTapStep(step, currentDump, adapter);
+        if (localUpgrade && localUpgrade.action) {
+          const localExec = agentRunner.executeDslAction(localUpgrade.action, {
+            adapter: adapter,
+            vars: vars,
+            config: config,
+            confirmDialog: confirmDialog,
+            token: token,
+            currentDump: currentDump,
+            allowBoundsFallback: true,
+            settleOptions: settleOptions,
+            logger: logger
+          });
+          if (localExec.stopExecution) {
+            stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: localExec.reason });
+            return buildSafetyStopResponse(
+              localExec,
+              i,
+              healedCount,
+              vars,
+              stepResults,
+              autoUpgradePatches,
+              healPatches
+            );
+          }
+          if (localExec.ok) {
+            healedCount += 1;
+            const upgradedLocalStep = sanitizeHealedActionForMacro(localUpgrade.action, step);
+            if (upgradedLocalStep) {
+              recordAutoUpgradePatch({
+                stepIndex: i,
+                mode: "replace",
+                step: upgradedLocalStep,
+                routedChoice: localUpgrade.source || "local_ui_match",
+                confidence: 1,
+                autoUpgrade: true,
+                upgradeSource: localUpgrade.source || "local_ui_match"
+              });
+            }
+            execRes = {
+              ok: true,
+              reason: "local_upgraded_raw_touch",
+              detail: localExec
+            };
+          }
+        }
       }
     }
 
@@ -488,7 +711,15 @@ function playMacro(params) {
     // SAFETY FIRST: never retry or ai_heal past a safety stop (stop_before_pay / blocked / rejected)
     if (execRes.stopExecution) {
       stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
-      return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+      return buildSafetyStopResponse(
+        execRes,
+        i,
+        healedCount,
+        vars,
+        stepResults,
+        autoUpgradePatches,
+        healPatches
+      );
     }
 
     // Handle normal execution failure according to step.onFailure policy
@@ -531,7 +762,15 @@ function playMacro(params) {
           });
           if (execRes.stopExecution) {
             stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
-            return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+            return buildSafetyStopResponse(
+              execRes,
+              i,
+              healedCount,
+              vars,
+              stepResults,
+              autoUpgradePatches,
+              healPatches
+            );
           }
         }
       } else if (policy === "ai_heal" && geminiClient) {
@@ -574,7 +813,15 @@ function playMacro(params) {
           });
           if (execRes.stopExecution) {
             stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
-            return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+            return buildSafetyStopResponse(
+              execRes,
+              i,
+              healedCount,
+              vars,
+              stepResults,
+              autoUpgradePatches,
+              healPatches
+            );
           }
         }
 
@@ -618,7 +865,15 @@ function playMacro(params) {
           if (healRes.blocked || (healRes.execResult && healRes.execResult.stopExecution)) {
             const stopObj = healRes.execResult || healRes;
             stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: stopObj.reason });
-            return buildSafetyStopResponse(stopObj, i, healedCount, vars, stepResults);
+            return buildSafetyStopResponse(
+              stopObj,
+              i,
+              healedCount,
+              vars,
+              stepResults,
+              autoUpgradePatches,
+              healPatches
+            );
           }
 
           if (!healRes.ok) {
@@ -672,7 +927,15 @@ function playMacro(params) {
           });
           if (execRes.stopExecution) {
             stepResults.push({ stepIndex: i, type: step.type, ok: false, reason: execRes.reason });
-            return buildSafetyStopResponse(execRes, i, healedCount, vars, stepResults);
+            return buildSafetyStopResponse(
+              execRes,
+              i,
+              healedCount,
+              vars,
+              stepResults,
+              autoUpgradePatches,
+              healPatches
+            );
           }
         }
 
@@ -787,6 +1050,14 @@ function sanitizeHealedActionForMacro(action, templateStep) {
   }
   if (typeof rawSel.className === "string" && rawSel.className.trim()) {
     sel.className = rawSel.className.trim();
+  }
+  if (!sel.id && !sel.text && !sel.desc) {
+    if (rawSel.clickable === true) {
+      sel.clickable = true;
+    }
+    if (rawSel.editable === true) {
+      sel.editable = true;
+    }
   }
   if (Array.isArray(rawSel.bounds) && rawSel.bounds.length >= 4) {
     const l = Number(rawSel.bounds[0]);

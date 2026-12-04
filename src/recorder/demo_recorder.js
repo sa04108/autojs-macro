@@ -1016,6 +1016,65 @@ function createDemoRecorder(options) {
     return uiDumper.isSystemUiPackage(lower);
   }
 
+  function getCurrentPackageSafe() {
+    if (adapter && typeof adapter.getCurrentPackage === "function") {
+      try {
+        return String(adapter.getCurrentPackage() || "").trim();
+      } catch (err) {
+        return "";
+      }
+    }
+    return "";
+  }
+
+  function isExcludedHitWindow(hitWin) {
+    if (!hitWin || typeof hitWin !== "object") {
+      return false;
+    }
+    const winPkg = hitWin.packageName ? String(hitWin.packageName).trim() : "";
+    if (winPkg && isExcludedPackage(winPkg)) {
+      return true;
+    }
+    const winType = Number(hitWin.type) || 0;
+    // TYPE_INPUT_METHOD (2) and TYPE_ACCESSIBILITY_OVERLAY (4) are never recorded as raw taps
+    if (winType === 2 || winType === 4) {
+      return true;
+    }
+    // TYPE_SYSTEM (3) without an explicit non-excluded app package (status bar, nav bar, overlays)
+    if (winType === 3 && !winPkg) {
+      return true;
+    }
+    return false;
+  }
+
+  function isPointInPlateExcludeRects(px, py) {
+    if (!getPlateExcludeRects) {
+      return false;
+    }
+    try {
+      const rects = getPlateExcludeRects();
+      if (!Array.isArray(rects)) {
+        return false;
+      }
+      for (let i = 0; i < rects.length; i += 1) {
+        const r = rects[i];
+        if (
+          Array.isArray(r) &&
+          r.length >= 4 &&
+          px >= Number(r[0]) &&
+          py >= Number(r[1]) &&
+          px <= Number(r[2]) &&
+          py <= Number(r[3])
+        ) {
+          return true;
+        }
+      }
+    } catch (err) {
+      return false;
+    }
+    return false;
+  }
+
   function recordPackage(pkg) {
     const clean = String(pkg || "").trim();
     if (!clean || isExcludedPackage(clean)) {
@@ -1102,6 +1161,11 @@ function createDemoRecorder(options) {
     // AutoJs6's AccessibilityEventWrapper.source is lazily resolved and can turn null/stale
     // if the screen transitions while a full UI tree dump is running.
     const source = readRawOrEventProp(rawEvent, "getSource", "source");
+    const rawSourcePkg = readEventProp(source, "getPackageName", "packageName");
+    const sourcePkg = rawSourcePkg ? String(rawSourcePkg).trim() : "";
+    if (sourcePkg && isExcludedPackage(sourcePkg)) {
+      return;
+    }
     let preExtractedSnap = null;
     let preExtractedPwd = false;
     let preExtractedTextVal = "";
@@ -1123,7 +1187,11 @@ function createDemoRecorder(options) {
 
     const prevDump = lastDump;
     const dump = safeDumpScreen();
-    const pkg = eventPkg || (dump && dump.packageName) || lastPackage || "";
+    const dumpPkg = dump && dump.packageName ? String(dump.packageName).trim() : "";
+    if (!eventPkg && !sourcePkg && !dumpPkg && isExcludedPackage(getCurrentPackageSafe())) {
+      return;
+    }
+    const pkg = eventPkg || sourcePkg || dumpPkg || lastPackage || "";
     if (isExcludedPackage(pkg)) {
       return;
     }
@@ -1424,8 +1492,77 @@ function createDemoRecorder(options) {
       return;
     }
     const ts = typeof gesture.timestamp === "number" ? gesture.timestamp : getNow();
+    const isSwipe = gesture.type === "swipe";
+    const primaryX = isSwipe
+      ? Math.round(Number(Array.isArray(gesture.from) ? gesture.from[0] : 0) || 0)
+      : Math.round(Number(gesture.x) || 0);
+    const primaryY = isSwipe
+      ? Math.round(Number(Array.isArray(gesture.from) ? gesture.from[1] : 0) || 0)
+      : Math.round(Number(gesture.y) || 0);
+
+    // Layer 1: explicit overlay exclude rects (floating dock, windowed panel, fullscreen panel)
+    if (isPointInPlateExcludeRects(primaryX, primaryY)) {
+      return;
+    }
+    if (
+      isSwipe &&
+      Array.isArray(gesture.to) &&
+      gesture.to.length >= 2 &&
+      isPointInPlateExcludeRects(
+        Math.round(Number(gesture.to[0]) || 0),
+        Math.round(Number(gesture.to[1]) || 0)
+      )
+    ) {
+      return;
+    }
+
+    // Layer 2: Z-order AccessibilityWindow hit-test (covers floating dock, windowed panel,
+    // fullscreen macro app, settings/dialogs, System UI, and software keyboard IME)
+    let hitWin = null;
+    if (gesture.hitWindow !== undefined) {
+      hitWin = gesture.hitWindow;
+    } else if (adapter && typeof adapter.hitTestWindowAtPoint === "function") {
+      try {
+        hitWin = adapter.hitTestWindowAtPoint(primaryX, primaryY);
+      } catch (hitErr) {
+        hitWin = null;
+      }
+    }
+    let secondaryHitWin = gesture.secondaryHitWindow || null;
+    if (
+      !secondaryHitWin &&
+      isSwipe &&
+      Array.isArray(gesture.to) &&
+      gesture.to.length >= 2 &&
+      adapter &&
+      typeof adapter.hitTestWindowAtPoint === "function"
+    ) {
+      try {
+        secondaryHitWin = adapter.hitTestWindowAtPoint(
+          Math.round(Number(gesture.to[0]) || 0),
+          Math.round(Number(gesture.to[1]) || 0)
+        );
+      } catch (hitErr2) {
+        secondaryHitWin = null;
+      }
+    }
+    if (isExcludedHitWindow(hitWin) || isExcludedHitWindow(secondaryHitWin)) {
+      return;
+    }
+
+    // Layer 3: foreground package guard when Z-order window metadata is unavailable
+    if (!hitWin && isExcludedPackage(getCurrentPackageSafe())) {
+      return;
+    }
+
     const dump = safeDumpScreen();
-    const pkg = (dump && dump.packageName) || lastPackage || "";
+    const hitPkg = hitWin && hitWin.packageName ? String(hitWin.packageName).trim() : "";
+    const dumpPkg = dump && dump.packageName ? String(dump.packageName).trim() : "";
+    if (!hitPkg && !dumpPkg && isExcludedPackage(getCurrentPackageSafe())) {
+      return;
+    }
+    const pkg =
+      (hitPkg && !isExcludedPackage(hitPkg) ? hitPkg : "") || dumpPkg || lastPackage || "";
     if (isExcludedPackage(pkg)) {
       return;
     }
@@ -1657,6 +1794,8 @@ module.exports = {
   normalizeEventType: normalizeEventType,
   extractScreenAnchors: extractScreenAnchors,
   findNodeSnapshotAtPoint: findNodeSnapshotAtPoint,
+  buildSelectorFromSnapshot: buildSelectorFromSnapshot,
+  hasStrongSnapshotIdentity: hasStrongSnapshotIdentity,
   isStepCompilable: isStepCompilable,
   demoToCompilerTrace: demoToCompilerTrace,
   createDemoRecorder: createDemoRecorder

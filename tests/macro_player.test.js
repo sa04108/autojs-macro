@@ -1362,13 +1362,133 @@ test("playMacro upgrades needsUiUpgrade raw-touch steps via Decision-1 into auto
   assert.equal(applied.macro.steps[0].selector.text, "열차 조회");
   assert.equal(applied.macro.steps[0].needsUiUpgrade, undefined);
 
-  // Without geminiClient, raw-touch step falls back to raw coordinate tap and still succeeds
+  // Without geminiClient, Stage 2 local deterministic point-to-UI match still upgrades the raw touch!
   const offlineRes = playMacro({
     macro: rawMacro,
     adapter: korailAdapter,
     geminiClient: null
   });
   assert.equal(offlineRes.ok, true);
-  assert.equal(offlineRes.autoUpgradePatches.length, 0);
-  assert.equal(coordTaps.length > 0 || viewClicked >= 2, true);
+  assert.equal(offlineRes.autoUpgradePatches.length, 1);
+  assert.equal(offlineRes.autoUpgradePatches[0].upgradeSource, "local_ui_match");
+  assert.equal(offlineRes.autoUpgradePatches[0].step.selector.text, "열차 조회");
+  assert.deepEqual(offlineRes.autoUpgradePatches[0].step.selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(offlineRes.autoUpgradePatches[0].step.needsUiUpgrade, undefined);
+
+  // On a pure custom canvas with no matching UI node and no AI, Stage 3 falls back to raw coordinate tap
+  coordTaps = [];
+  const canvasAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    clickCoord: (x, y) => {
+      coordTaps.push([x, y]);
+      return true;
+    },
+    getWindows: () => [{ packageName: "com.example.canvas", children: [] }]
+  });
+  const canvasRes = playMacro({
+    macro: {
+      schemaVersion: 1,
+      id: "canvas_raw",
+      name: "캔버스 탭",
+      targetPackage: "com.example.canvas",
+      steps: [
+        {
+          type: "tap",
+          selector: { bounds: [516, 1094, 564, 1142] },
+          recordedPoint: [540, 1118],
+          needsUiUpgrade: true,
+          onFailure: "ai_heal"
+        }
+      ]
+    },
+    adapter: canvasAdapter,
+    geminiClient: null
+  });
+  assert.equal(canvasRes.ok, true);
+  assert.equal(canvasRes.autoUpgradePatches.length, 0);
+  assert.deepEqual(coordTaps, [[540, 1118]]);
+});
+
+test("playMacro falls back to local UI upgrade when Decision-1 fails/throws and preserves autoUpgradePatches on later stopped_before_pay", () => {
+  const coordClicks = [];
+  const livePatches = [];
+
+  const siblingAdapter = createAutoJsAdapter({
+    sleep: () => {},
+    clickCoord: (x, y) => {
+      coordClicks.push([x, y]);
+      return true;
+    },
+    getWindows: () => [
+      {
+        packageName: "com.korail.talk",
+        children: [
+          {
+            packageName: "com.korail.talk",
+            className: "android.view.View",
+            clickable: true,
+            bounds: [60, 1046, 1020, 1190]
+          },
+          {
+            packageName: "com.korail.talk",
+            className: "android.widget.TextView",
+            text: "열차 조회",
+            bounds: [452, 1089, 629, 1147]
+          },
+          {
+            packageName: "com.korail.talk",
+            className: "android.widget.Button",
+            id: "btn_pay_now",
+            text: "결제하기",
+            clickable: true,
+            bounds: [60, 1900, 1020, 2040]
+          }
+        ]
+      }
+    ]
+  });
+
+  const macro = {
+    schemaVersion: 1,
+    id: "korail_sibling_upgrade_stop_pay",
+    name: "코레일톡 결제 직전 정지",
+    targetPackage: "com.korail.talk",
+    steps: [
+      {
+        type: "tap",
+        selector: { bounds: [516, 1094, 564, 1142] },
+        recordedPoint: [540, 1118],
+        needsUiUpgrade: true,
+        onFailure: "ai_heal"
+      },
+      {
+        type: "tap",
+        selector: { id: "btn_pay_now", text: "결제하기" },
+        onFailure: "abort"
+      }
+    ]
+  };
+
+  // Decision-1 throws transient API error -> Stage 2 local upgrade catches sibling "열차 조회" -> step 2 stops before pay
+  const res = playMacro({
+    macro: macro,
+    adapter: siblingAdapter,
+    config: { stopBeforePay: true },
+    geminiClient: {
+      decide: () => {
+        throw new Error("HTTP 503 temporary outage");
+      }
+    },
+    onAutoUpgradePatch: (patch) => {
+      livePatches.push(patch);
+    }
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.status, "stopped_before_pay");
+  assert.equal(livePatches.length, 1);
+  assert.equal(res.autoUpgradePatches.length, 1);
+  assert.equal(res.autoUpgradePatches[0].step.selector.text, "열차 조회");
+  assert.deepEqual(res.autoUpgradePatches[0].step.selector.bounds, [60, 1046, 1020, 1190]);
+  assert.equal(coordClicks.length, 1);
 });

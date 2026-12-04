@@ -320,6 +320,8 @@ function createFloatingPanel(deps) {
   let snapAnimator = null;
   let highlightWin = null;
   let highlightTimer = null;
+  let highlightAnimator = null;
+  let highlightDisplayMode = null;
   let highlightingBounds = null;
   let panelHiddenForHighlight = false;
   let configCallbacks = null;
@@ -2047,12 +2049,39 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function stopHighlightAnimator() {
+    const targetAnim = highlightAnimator;
+    highlightAnimator = null;
+    if (!targetAnim) {
+      return;
+    }
+    runUi(function () {
+      try {
+        if (typeof targetAnim.cancel === "function") {
+          targetAnim.cancel();
+        }
+      } catch (err) {
+        // Ignore animator cancel error
+      }
+    });
+  }
+
+  function escapeXmlAttr(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function hideBoundsHighlight(options) {
     const opts = options || {};
     clearHighlightTimer();
+    stopHighlightAnimator();
     const targetWin = highlightWin;
     highlightWin = null;
     highlightingBounds = null;
+    highlightDisplayMode = null;
     const shouldRestore = panelHiddenForHighlight && opts.restorePanel !== false;
     panelHiddenForHighlight = false;
 
@@ -2072,12 +2101,149 @@ function createFloatingPanel(deps) {
     }
   }
 
+  function startHighlightPulseAnimation(targetWin, rect, displayMs) {
+    if (!targetWin || !targetWin.highlightBox) {
+      return;
+    }
+    const box = targetWin.highlightBox;
+    const pivotX = rect.width / 2;
+    const pivotY = rect.height / 2;
+    const initialScale = floatingDrag.computeHighlightPulseScale(0);
+    try {
+      if (typeof box.setPivotX === "function") {
+        box.setPivotX(pivotX);
+      }
+      if (typeof box.setPivotY === "function") {
+        box.setPivotY(pivotY);
+      }
+      if (typeof box.setScaleX === "function") {
+        box.setScaleX(initialScale);
+      }
+      if (typeof box.setScaleY === "function") {
+        box.setScaleY(initialScale);
+      }
+    } catch (initScaleErr) {
+      // Ignore scale init error
+    }
+
+    if (
+      typeof android === "undefined" ||
+      !android ||
+      !android.animation ||
+      !android.animation.ValueAnimator ||
+      typeof android.animation.ValueAnimator.ofFloat !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      const ValueAnimator = android.animation.ValueAnimator;
+      let anim = null;
+      if (
+        typeof java !== "undefined" &&
+        java &&
+        java.lang &&
+        java.lang.reflect &&
+        java.lang.reflect.Array &&
+        java.lang.Float
+      ) {
+        const values = java.lang.reflect.Array.newInstance(java.lang.Float.TYPE, 2);
+        values[0] = 0.0;
+        values[1] = 1.0;
+        anim = ValueAnimator.ofFloat(values);
+      } else {
+        anim = ValueAnimator.ofFloat(0, 1);
+      }
+      if (!anim) {
+        return;
+      }
+
+      const cycleMs = Math.min(900, Math.max(450, Math.floor(displayMs / 2)));
+      if (typeof anim.setDuration === "function") {
+        anim.setDuration(cycleMs);
+      }
+      if (typeof anim.setRepeatCount === "function") {
+        anim.setRepeatCount(
+          typeof ValueAnimator.INFINITE === "number" ? ValueAnimator.INFINITE : -1
+        );
+      }
+      if (typeof anim.setRepeatMode === "function") {
+        anim.setRepeatMode(typeof ValueAnimator.RESTART === "number" ? ValueAnimator.RESTART : 1);
+      }
+      if (
+        typeof anim.setInterpolator === "function" &&
+        android.view &&
+        android.view.animation &&
+        android.view.animation.LinearInterpolator
+      ) {
+        try {
+          anim.setInterpolator(new android.view.animation.LinearInterpolator());
+        } catch (interpErr) {
+          // Ignore interpolator error
+        }
+      }
+
+      const onUpdate = function (va) {
+        try {
+          if (!highlightWin || highlightWin !== targetWin || !targetWin.highlightBox) {
+            return;
+          }
+          const rawP = va && typeof va.getAnimatedValue === "function" ? va.getAnimatedValue() : 0;
+          const sc = floatingDrag.computeHighlightPulseScale(Number(rawP));
+          if (typeof targetWin.highlightBox.setPivotX === "function") {
+            targetWin.highlightBox.setPivotX(pivotX);
+          }
+          if (typeof targetWin.highlightBox.setPivotY === "function") {
+            targetWin.highlightBox.setPivotY(pivotY);
+          }
+          if (typeof targetWin.highlightBox.setScaleX === "function") {
+            targetWin.highlightBox.setScaleX(sc);
+          }
+          if (typeof targetWin.highlightBox.setScaleY === "function") {
+            targetWin.highlightBox.setScaleY(sc);
+          }
+        } catch (frameErr) {
+          // Ignore single frame update error
+        }
+      };
+
+      if (typeof anim.addUpdateListener === "function") {
+        if (typeof ValueAnimator.AnimatorUpdateListener === "function") {
+          anim.addUpdateListener(
+            new ValueAnimator.AnimatorUpdateListener({
+              onAnimationUpdate: onUpdate
+            })
+          );
+        } else {
+          anim.addUpdateListener({ onAnimationUpdate: onUpdate });
+        }
+      }
+
+      highlightAnimator = anim;
+      if (typeof anim.start === "function") {
+        anim.start();
+      }
+    } catch (animErr) {
+      highlightAnimator = null;
+    }
+  }
+
   function showBoundsHighlight(bounds, label, durationMs) {
     const metrics = getScreenMetrics();
-    const rect = floatingDrag.computeBoundsOverlayRect(bounds, metrics.width, metrics.height);
+    const minSizePx = dpToPx(20);
+    const rect = floatingDrag.computeBoundsOverlayRect(bounds, metrics.width, metrics.height, {
+      minSizePx: minSizePx
+    });
     if (!rect) {
       return false;
     }
+
+    const markerDisplay = floatingDrag.resolveHighlightMarkerDisplay(
+      rect.width,
+      rect.height,
+      label,
+      getDensity()
+    );
 
     // Measure origin while floatWin is still visible (before setVisible(false))
     const origin = getWindowOriginOffset();
@@ -2085,19 +2251,28 @@ function createFloatingPanel(deps) {
 
     hideBoundsHighlight({ restorePanel: false });
     highlightingBounds = [rect.left, rect.top, rect.right, rect.bottom];
+    highlightDisplayMode = markerDisplay.mode;
 
     if (floatWin && isVisible) {
       panelHiddenForHighlight = true;
       setVisible(false);
     }
 
+    const displayMs =
+      typeof durationMs === "number" && isFinite(durationMs) && durationMs > 0
+        ? Math.floor(durationMs)
+        : 2000;
+
     if (typeof floaty !== "undefined" && floaty && typeof floaty.rawWindow === "function") {
       runUi(function () {
         try {
-          const markerText = label ? `● ${String(label)}` : "●";
+          const safeMarkerText = escapeXmlAttr(markerDisplay.text);
+          const padH = markerDisplay.mode === "icon_only" ? "2" : "4";
+          const padV = markerDisplay.mode === "icon_only" ? "0" : "2";
+          const visAttr = markerDisplay.mode === "none" ? ' visibility="gone"' : "";
           const created = floaty.rawWindow(
             '<frame id="highlightBox" w="*" h="*" gravity="center">' +
-              `  <text id="highlightMarker" text="${markerText}" textColor="#FFFFFF" textSize="11sp" textStyle="bold" gravity="center" paddingLeft="4" paddingRight="4" paddingTop="2" paddingBottom="2" singleLine="true"/>` +
+              `  <text id="highlightMarker" text="${safeMarkerText}" textColor="#FFFFFF" textSize="11sp" textStyle="bold" gravity="center" paddingLeft="${padH}" paddingRight="${padH}" paddingTop="${padV}" paddingBottom="${padV}" singleLine="true"${visAttr}/>` +
               "</frame>"
           );
           if (created) {
@@ -2109,24 +2284,39 @@ function createFloatingPanel(deps) {
               created.disableFocus();
             }
             applyBackgroundDrawable(created.highlightBox, "#33EF4444", 6, 3, "#EF4444");
-            applyBackgroundDrawable(created.highlightMarker, "#CCEF4444", 6);
+            if (created.highlightMarker) {
+              const VIS_VISIBLE =
+                typeof android !== "undefined" && android.view && android.view.View
+                  ? android.view.View.VISIBLE
+                  : 0;
+              const VIS_GONE =
+                typeof android !== "undefined" && android.view && android.view.View
+                  ? android.view.View.GONE
+                  : 8;
+              if (markerDisplay.mode === "none") {
+                if (typeof created.highlightMarker.setVisibility === "function") {
+                  created.highlightMarker.setVisibility(VIS_GONE);
+                }
+              } else {
+                applyBackgroundDrawable(created.highlightMarker, "#CCEF4444", 6);
+                if (typeof created.highlightMarker.setVisibility === "function") {
+                  created.highlightMarker.setVisibility(VIS_VISIBLE);
+                }
+              }
+            }
             if (typeof created.setSize === "function") {
               created.setSize(rect.width, rect.height);
             }
             if (typeof created.setPosition === "function") {
               created.setPosition(highlightPos.x, highlightPos.y);
             }
+            startHighlightPulseAnimation(created, rect, displayMs);
           }
         } catch (err) {
           highlightWin = null;
         }
       });
     }
-
-    const displayMs =
-      typeof durationMs === "number" && isFinite(durationMs) && durationMs > 0
-        ? Math.floor(durationMs)
-        : 2000;
 
     if (typeof setTimeout === "function") {
       highlightTimer = setTimeout(function () {
@@ -3921,27 +4111,85 @@ function createFloatingPanel(deps) {
     showDumpResult: showDumpResult,
     setDumpDetailExpanded: setDumpDetailExpanded,
     setDockPosition: setDockPosition,
-    getWindowBounds: function () {
+    getWindowBounds: function (boundsOpts) {
       if (!floatWin || !isVisible) {
         return null;
       }
       try {
-        if (floatWin.rootBox && typeof floatWin.rootBox.getLocationOnScreen === "function") {
-          const loc = [0, 0];
-          floatWin.rootBox.getLocationOnScreen(loc);
+        const metrics = getScreenMetrics();
+        const bOpts = boundsOpts && typeof boundsOpts === "object" ? boundsOpts : {};
+        let padPx = 0;
+        if (typeof bOpts.padPx === "number" && isFinite(bOpts.padPx) && bOpts.padPx > 0) {
+          padPx = Math.round(bOpts.padPx);
+        } else if (typeof bOpts.padDp === "number" && isFinite(bOpts.padDp) && bOpts.padDp > 0) {
+          padPx = dpToPx(bOpts.padDp);
+        }
+
+        if (currentMode === "panel" && isFullscreen) {
+          return [0, 0, metrics.width, metrics.height];
+        }
+
+        let left = null;
+        let top = null;
+        let right = null;
+        let bottom = null;
+
+        const targetView =
+          currentMode === "dock"
+            ? floatWin.viewDock || floatWin.rootBox
+            : floatWin.rootBox || floatWin.viewPanel;
+
+        if (targetView && typeof targetView.getLocationOnScreen === "function") {
+          let loc;
+          if (
+            typeof java !== "undefined" &&
+            java &&
+            java.lang &&
+            java.lang.reflect &&
+            java.lang.reflect.Array &&
+            java.lang.Integer
+          ) {
+            loc = java.lang.reflect.Array.newInstance(java.lang.Integer.TYPE, 2);
+          } else {
+            loc = [0, 0];
+          }
+          targetView.getLocationOnScreen(loc);
           const w =
-            typeof floatWin.rootBox.getWidth === "function" ? Number(floatWin.rootBox.getWidth()) : 0;
+            typeof targetView.getWidth === "function" ? Number(targetView.getWidth()) : 0;
           const h =
-            typeof floatWin.rootBox.getHeight === "function" ? Number(floatWin.rootBox.getHeight()) : 0;
-          if (w > 0 && h > 0) {
-            return [loc[0], loc[1], loc[0] + w, loc[1] + h];
+            typeof targetView.getHeight === "function" ? Number(targetView.getHeight()) : 0;
+          const sx = Number(loc[0]);
+          const sy = Number(loc[1]);
+          if (w > 0 && h > 0 && isFinite(sx) && isFinite(sy)) {
+            left = Math.round(sx);
+            top = Math.round(sy);
+            right = Math.round(sx + w);
+            bottom = Math.round(sy + h);
           }
         }
-        const x = typeof floatWin.getX === "function" ? Number(floatWin.getX()) || 0 : 0;
-        const y = typeof floatWin.getY === "function" ? Number(floatWin.getY()) || 0 : 0;
-        const w2 = dpToPx(currentMode === "dock" ? 80 : panelBaseWidthDp);
-        const h2 = dpToPx(currentMode === "dock" ? 48 : panelWindowHeightDp);
-        return [x, y, x + w2, y + h2];
+
+        if (left === null) {
+          const rawX = typeof floatWin.getX === "function" ? Number(floatWin.getX()) || 0 : 0;
+          const rawY = typeof floatWin.getY === "function" ? Number(floatWin.getY()) || 0 : 0;
+          const origin = getWindowOriginOffset();
+          const screenPos = floatingDrag.toScreenPosition(rawX, rawY, origin);
+          const w2 = dpToPx(
+            currentMode === "dock" ? 80 : currentMode === "running" ? hudBaseWidthDp : panelBaseWidthDp
+          );
+          const h2 = dpToPx(
+            currentMode === "dock" ? 44 : currentMode === "running" ? 56 : panelWindowHeightDp
+          );
+          left = screenPos.x;
+          top = screenPos.y;
+          right = screenPos.x + w2;
+          bottom = screenPos.y + h2;
+        }
+
+        const clampedL = Math.max(0, left - padPx);
+        const clampedT = Math.max(0, top - padPx);
+        const clampedR = Math.min(metrics.width, right + padPx);
+        const clampedB = Math.min(metrics.height, bottom + padPx);
+        return [clampedL, clampedT, clampedR, clampedB];
       } catch (err) {
         return null;
       }
@@ -3980,6 +4228,7 @@ function createFloatingPanel(deps) {
         editingMacroId: editingMacroId,
         expandedStepIndices: Object.assign({}, expandedStepIndices),
         highlightingBounds: highlightingBounds ? highlightingBounds.slice() : null,
+        highlightDisplayMode: highlightDisplayMode,
         stopPending: stopPending,
         result: currentResult
       };
